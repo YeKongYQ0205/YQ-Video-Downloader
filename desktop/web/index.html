@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>YQ视频下载器</title>
+  <link rel="icon" href="icon-small.png">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="model.js"></script>
+  <script defer src="updates.js"></script>
+  <script defer src="settings.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0-8h18"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 18V5a1 1 0 0 1 1-1h6l3 3h6a1 1 0 0 1 1 1v2M3 19l2-7h17l-2 7a1 1 0 0 1-1 1H4z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 6h3m4 0h11M3 18h11m4 0h3M3 12h9m4 0h5"/><circle cx="8" cy="6" r="2"/><circle cx="14" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-delete" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8m-8 4h5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-tray" viewBox="0 0 24 24"><path d="M4 16v4h16v-4M6 8l6 6 6-6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 10 7-10 7z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 6v12M16 6v12" stroke-width="3.5"/></symbol>
+    <symbol id="i-portrait" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="m10 8 5 3.5-5 3.5z" fill="currentColor"/><path d="M10 19h4"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M3 12h18"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2" stroke-width="2.4"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3 9.3 9.3 0 1 0 21 14Z"/></symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 12h.1m7.9 0h.1m7.9 0h.1" stroke-width="3.4"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a7 6 0 0 1 7-6h2a7 6 0 0 1 7 6v1"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l3-3A5 5 0 0 0 13 3.5l-2 2M14 11a5 5 0 0 0-7-.5l-3 3A5 5 0 0 0 11 20.5l2-2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6"/></symbol>
+    <symbol id="i-done" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  </svg>
+  <header id="toolbar" class="homeBar">
+    <button class="quiet square" id="edit" aria-label="返回修改链接" title="返回修改链接 (Esc)" hidden><svg><use href="#i-back"/></svg></button>
+    <button class="quiet square" id="backHome" aria-label="返回首页" title="返回首页 (Esc)" hidden><svg><use href="#i-back"/></svg></button>
+    <button class="quiet square" id="backLogin" aria-label="返回上一页" title="返回上一页 (Esc)" hidden><svg><use href="#i-back"/></svg></button>
+    <button class="quiet square" id="closeSide" aria-label="返回上一页" title="返回上一页 (Esc)" hidden><svg><use href="#i-back"/></svg></button>
+    <h1 id="pageTitle" tabindex="-1" hidden></h1>
+    <span class="muted" id="resultCount" role="status" hidden></span>
+    <label class="filter" id="filterBox" hidden><svg><use href="#i-search"/></svg><input type="search" id="filter" aria-label="筛选视频" placeholder="筛选标题、来源或格式" maxlength="150"></label>
+    <nav aria-label="窗口工具">
+      <button class="quiet" id="openFolder" title="打开保存位置" hidden disabled><svg><use href="#i-open"/></svg>打开保存位置</button>
+      <button class="quiet square" id="resultsManager" title="查看下载管理，保留本次检索" aria-label="查看下载管理" hidden><svg><use href="#i-download"/></svg></button>
+      <button class="quiet" id="account" aria-controls="login" title="扫码登录 bilibili" hidden>
+        <span class="avatar"><svg><use href="#i-user"/></svg></span><span id="accountLabel">登录 bilibili</span>
+      </button>
+      <button class="quiet square" id="toolbarSettings" title="下载设置 (Ctrl+,)" aria-label="下载设置" aria-controls="side" hidden><svg><use href="#i-settings"/></svg></button>
+      <button class="quiet square" id="tray" aria-label="收起到系统托盘" title="收起到系统托盘" hidden><svg><use href="#i-tray"/></svg></button>
+    </nav>
+  </header>
+  <div id="workspace">
+    <section id="login" aria-labelledby="pageTitle" hidden>
+      <div class="loginBanner"><img src="bili-banner.png" alt="bilibili"></div>
+      <div class="scanArea">
+        <div class="scanBlock">
+          <div class="scanTV" aria-hidden="true"></div>
+          <div class="codePaper">
+            <canvas id="qrCode" role="img" aria-label="bilibili 登录二维码" hidden></canvas>
+            <div class="spinner" id="qrLoading" aria-hidden="true"></div>
+            <svg id="qrScanned" aria-hidden="true" hidden><use href="#i-done"/></svg>
+            <button class="subtle" id="qrRetry" hidden><svg><use href="#i-refresh"/></svg>刷新二维码</button>
+          </div>
+          <div class="scanHelp" role="status" aria-live="polite">
+            <h2 id="qrTitle">扫码登录</h2>
+            <p id="qrPrompt"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+    <main id="main">
+      <section class="center" id="setup">
+        <svg class="stateIcon"><use href="#i-video"/></svg>
+        <h1 id="setupTitle">正在连接下载引擎</h1>
+        <p id="setupMessage"></p>
+        <button id="reconnect" class="primary" hidden>重新连接</button>
+      </section>
+      <section id="compose" hidden>
+        <div class="home">
+          <h1 class="wordmark"><img src="icon.png" alt="">YQ视频下载器</h1>
+          <div class="editor" id="editor">
+            <svg class="linkIcon" aria-hidden="true"><use href="#i-link"/></svg>
+            <textarea id="links" rows="1" spellcheck="false" autocomplete="off" maxlength="100000" aria-describedby="hint" aria-label="视频或列表链接" placeholder="粘贴视频链接、列表链接或抖音分享文案"></textarea>
+            <button class="quiet square" id="clear" title="清空输入框" aria-label="清空输入框" hidden><svg><use href="#i-close"/></svg></button>
+            <button class="quiet square" id="paste" title="从剪贴板添加链接" aria-label="粘贴链接"><svg><use href="#i-clip"/></svg></button>
+            <button class="primary" id="start" title="开始检索 (Ctrl+Enter)"><svg><use href="#i-search"/></svg>开始检索</button>
+          </div>
+          <div class="row inputHelp">
+            <span id="hint" role="status">每次最多 50 个链接，自动去重</span>
+            <kbd id="searchKey">Ctrl + Enter 检索</kbd>
+          </div>
+          <nav class="shortcuts" aria-label="常用功能">
+            <button id="settings" title="设置 (Ctrl+,)" aria-controls="side"><span><svg><use href="#i-settings"/></svg></span>设置</button>
+            <button id="manager" aria-controls="transfers"><span><svg><use href="#i-download"/></svg><b id="batchCount" hidden></b></span>下载管理</button>
+            <button id="homeFolder" title="打开保存位置" disabled><span><svg><use href="#i-folder"/></svg></span>保存位置</button>
+            <button id="homeDouyin" title="在桌面版中打开抖音，登录或添加当前作品"><span><svg><use href="#i-portrait"/></svg></span>抖音网页</button>
+          </nav>
+          <button id="batchNotice" class="link" hidden></button>
+        </div>
+      </section>
+      <section class="pane" id="results" hidden>
+        <div class="center" id="searching">
+          <div class="spinner" aria-hidden="true"></div>
+          <h2 id="searchStatus" role="status">正在检索视频</h2>
+          <progress id="searchProgress" aria-label="检索进度"></progress>
+          <button id="stopSearch" class="subtle">停止检索</button>
+        </div>
+        <div id="searchWarning" class="warning" hidden></div>
+        <div id="overview" hidden>
+          <div class="cover" id="collectionCover" hidden>
+            <svg aria-hidden="true"><use href="#i-video"/></svg>
+            <img alt="" referrerpolicy="no-referrer" crossorigin="anonymous" hidden>
+          </div>
+          <div class="overviewText">
+            <div class="row" id="collectionHeading" hidden>
+              <h2 id="collectionTitle" dir="auto"></h2>
+              <button id="collectionToggle" class="quiet" aria-expanded="true" aria-controls="collectionIntro collectionCover">
+                <span>收起</span><svg aria-hidden="true"><use href="#i-down"/></svg>
+              </button>
+            </div>
+            <div class="overviewMeta">
+              <span id="collectionSource" hidden></span>
+              <details id="biliSummary" hidden>
+                <summary id="biliBrief"><span role="status"></span><svg aria-hidden="true"><use href="#i-down"/></svg></summary>
+                <p id="biliHelp"></p>
+              </details>
+            </div>
+            <p id="collectionIntro" dir="auto" hidden></p>
+          </div>
+        </div>
+        <div class="center" id="empty" hidden>
+          <svg class="stateIcon"><use href="#i-video"/></svg>
+          <h2>未找到视频</h2><p id="emptyText"></p>
+          <div class="actions"><button id="revise">返回修改链接</button><button id="openDouyinError" class="primary" hidden>打开抖音网页</button></div>
+        </div>
+        <div class="columns" id="columns" aria-hidden="true" hidden>
+          <span></span><span id="indexHeading">序号</span><span id="titleHeading">视频标题</span><span>时长</span>
+          <span class="audioTrack">音轨</span><span id="formatHeading">画质</span><span class="encoding">视频编码</span>
+          <span class="fileSize">大小</span><span></span>
+        </div>
+        <div id="videos" class="list" hidden aria-label="检索到的视频"></div>
+        <p id="noMatches" class="center" hidden>没有符合筛选条件的视频</p>
+        <div class="actionBar" id="selection" hidden>
+          <label class="all"><input type="checkbox" id="all"><span id="allLabel">全选</span></label>
+          <span class="muted" id="selectedCount" aria-live="polite"></span>
+          <div class="row" id="reviewLine" hidden>
+            <button class="quiet" id="planSummary" aria-haspopup="dialog" aria-controls="spaceDialog">
+              <svg><use href="#i-info"/></svg><span id="planText" role="status"></span>
+            </button>
+            <button class="quiet square" id="refreshPlan" aria-label="重新检查保存空间和重复项" title="重新检查保存空间和重复项"><svg><use href="#i-refresh"/></svg></button>
+          </div>
+          <button id="outputOptions" class="quiet" aria-controls="mediaOptions">
+            下载内容<span id="outputLabel"></span><svg aria-hidden="true"><use href="#i-down"/></svg>
+          </button>
+          <div class="actions">
+            <button class="link" id="resolveAll" title="解析所有可选视频，保留当前勾选" hidden>解析全部</button>
+            <button id="resolve" title="请先勾选视频" disabled><svg><use href="#i-scan"/></svg><span>解析已选</span></button>
+            <button id="download" class="primary" disabled><svg><use href="#i-download"/></svg>下载选中项</button>
+          </div>
+        </div>
+      </section>
+      <section id="transfers" class="split" hidden>
+        <nav class="rail" aria-label="下载管理">
+          <button class="quiet" id="activeTab" aria-controls="queue" aria-pressed="true"><svg><use href="#i-download"/></svg>下载中<span id="activeCount"></span></button>
+          <button class="quiet" id="finishedTab" aria-controls="finishedList" aria-pressed="false"><svg><use href="#i-done"/></svg>已完成<span id="finishedCount"></span></button>
+          <button class="quiet" id="newBatch" title="新建下载" hidden><svg><use href="#i-add"/></svg><span>新建下载</span></button>
+          <div id="batchBrowser" hidden>
+            <div class="row batchHeading"><strong>下载批次</strong><span id="batchTotal"></span></div>
+            <div id="batchList" role="group" aria-label="切换下载批次"></div>
+            <select id="batchSelect" aria-label="切换下载批次"></select>
+          </div>
+        </nav>
+        <div class="pane">
+          <div class="row stats">
+            <h2 id="stage" role="status">正在下载</h2>
+            <span id="summary"></span><span id="speed"></span>
+          </div>
+          <div id="downloadError" role="alert" class="warning" hidden></div>
+          <div class="list" id="queue">
+            <div id="items"></div>
+            <p class="muted" id="moreWaiting" hidden></p>
+          </div>
+          <nav id="queuePages" aria-label="待处理项分页" hidden>
+            <span id="pageLabel" class="muted"></span>
+            <button class="quiet" id="prevPage" aria-controls="items">上一页</button>
+            <select id="queuePage" aria-label="跳转至待处理项" aria-controls="items"></select>
+            <button class="quiet" id="nextPage" aria-controls="items">下一页</button>
+          </nav>
+          <div class="list" id="finishedList" hidden><div id="finishedRows"></div></div>
+          <div class="center" id="emptyQueue" hidden>
+            <svg id="art" aria-hidden="true" viewBox="0 0 180 122">
+            <g transform="rotate(-12 83 58)">
+              <rect x="34" y="20" width="99" height="68" rx="10" fill="var(--art-back)" stroke="var(--art-edge)"/>
+              <path d="M45 29h77M45 79h77" stroke="var(--art-cut)" stroke-width="5" stroke-dasharray="6 8"/>
+            </g>
+            <g transform="rotate(7 95 62)">
+              <rect x="53" y="31" width="100" height="68" rx="10" fill="var(--art-front)" stroke="var(--art-edge)"/>
+              <path d="M64 40h77M64 90h77" stroke="var(--art-cut)" stroke-width="5" stroke-dasharray="6 8"/>
+              <path d="M96 53Q93 51 93 55V75Q93 79 96 77L114 67Q117 65 114 63Z" fill="var(--art-play)" stroke="none"/>
+            </g>
+            <circle cx="54" cy="85" r="19" fill="var(--brand)" stroke="var(--inset)" stroke-width="4"/>
+            <path d="M54 77v16m-8-8h16" stroke="white" stroke-width="3.4"/>
+          </svg>
+            <h2 id="emptyQueueTitle"></h2>
+            <button id="emptyAction" class="subtle"></button>
+          </div>
+          <div class="actionBar" id="batchActions">
+            <button class="quiet" id="openBatch"><svg><use href="#i-folder"/></svg>打开本批文件夹</button>
+            <div class="actions">
+              <button class="quiet" id="clearDone" title="清空本批记录，保留下载文件" hidden>清空已完成列表</button>
+              <button class="quiet" id="cancel"><svg><use href="#i-close"/></svg><span>取消下载</span></button>
+              <button id="retryFailed" title="只重试本批的失败项，保留手动暂停的项目" hidden>仅重试失败</button>
+              <button id="toggle"><svg><use href="#i-pause"/></svg><span>全部暂停</span></button>
+              <button class="primary" id="again" hidden><svg><use href="#i-add"/></svg><span>新建下载</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <aside id="side" class="split" aria-labelledby="pageTitle" hidden>
+      <nav class="rail" aria-label="设置分类">
+        <button class="quiet" id="downloadTab" aria-controls="downloadOptions" aria-pressed="true"><svg><use href="#i-download"/></svg>下载设置</button>
+        <button class="quiet" id="mediaTab" aria-controls="mediaOptions" aria-pressed="false"><svg><use href="#i-video"/></svg>下载内容</button>
+        <button class="quiet" id="accountTab" aria-controls="accountOptions" aria-pressed="false"><svg><use href="#i-user"/></svg>bilibili 账号</button>
+        <button class="quiet" id="douyinTab" aria-controls="douyinOptions" aria-pressed="false"><svg><use href="#i-portrait"/></svg>抖音视频</button>
+        <button class="quiet" id="generalTab" aria-controls="generalOptions" aria-pressed="false"><svg><use href="#i-screen"/></svg>通用设置</button>
+        <button class="quiet" id="aboutTab" aria-controls="aboutOptions" aria-pressed="false"><svg><use href="#i-info"/></svg>关于软件</button>
+      </nav>
+      <div class="options">
+        <section id="downloadOptions">
+          <h2>下载设置</h2>
+          <p id="locked" class="muted" hidden>更改保存位置、下载内容、画质和文件命名只影响新批次。</p>
+          <div class="folderGroup">
+            <div class="row setting"><h3>保存位置</h3><button class="link" id="choose">更改</button></div>
+            <button id="directory" title="打开保存位置"><svg><use href="#i-folder"/></svg><span id="path" dir="auto"></span></button>
+            <div class="row"><span class="muted" id="folderHint">每批创建独立文件夹</span><button id="defaultFolder" class="link" hidden>恢复默认</button></div>
+          </div>
+          <div class="row option" id="contentShortcut">
+            <h3>下载内容</h3>
+            <button class="quiet" id="outputSettings" aria-controls="mediaOptions">
+              <span id="outputSummary"></span><svg aria-hidden="true"><use href="#i-down"/></svg>
+            </button>
+          </div>
+          <div class="row option">
+            <div><label class="setting" for="concurrency">并发下载数</label><p>所有批次共用 1 至 8 个下载名额</p></div>
+            <div class="stepper">
+              <button class="quiet square" id="less" aria-label="减少并发数"><svg><use href="#i-minus"/></svg></button>
+              <input type="number" id="concurrency" aria-label="并发下载数，1 至 8" min="1" max="8" step="1" value="5">
+              <button class="quiet square" id="more" aria-label="增加并发数"><svg><use href="#i-add"/></svg></button>
+            </div>
+          </div>
+          <div class="option" id="repeatOptions">
+            <div class="row">
+              <label class="setting" for="repeatPolicy">重复下载</label>
+              <select id="repeatPolicy" aria-describedby="repeatHint">
+                <option value="ask">每次询问</option>
+                <option value="match">仅跳过相同规格</option>
+                <option value="copy">全部另存一份</option>
+              </select>
+            </div>
+            <p id="repeatHint"></p>
+          </div>
+          <div class="option" id="namingOptions">
+            <div class="row">
+              <label class="setting" for="namePreset">文件命名</label>
+              <div class="actions">
+                <button class="link" id="editName" aria-expanded="false" aria-controls="nameEditor">编辑规则</button>
+                <select id="namePreset">
+                  <option value="standard">默认命名</option>
+                  <option value="episode">剧集 · 保留集号</option>
+                  <option value="course">课程 · 本批序号</option>
+                  <option value="archive">视频归档</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </div>
+            </div>
+            <div id="nameEditor" hidden>
+              <div class="row">
+                <label class="nameSpec"><input type="checkbox" id="nameSpec">附加画质和编码</label>
+                <div class="actions">
+                  <button class="link" id="nameRaw" aria-controls="naming" aria-pressed="false">直接输入</button>
+                  <button class="link" id="nameDefault">恢复默认</button>
+                </div>
+              </div>
+              <input type="text" id="naming" aria-label="文件命名模板" placeholder="留空沿用默认命名" maxlength="80" autocomplete="off" spellcheck="false" aria-describedby="namingHelp namePreview" hidden>
+              <div id="nameBlocks">
+                <div id="nameSequence" role="group" aria-label="已选字段，按左右方向键移动，按删除键移除"></div>
+                <div class="row" id="blockTools">
+                  <span class="muted" id="blockHint">点击下方字段添加</span>
+                  <div class="actions">
+                    <button id="nameLeft" class="quiet" title="左移选中项 (←)">左移</button>
+                    <button id="nameRight" class="quiet" title="右移选中项 (→)">右移</button>
+                    <button id="nameRemove" class="quiet" title="移除选中项 (Delete)">移除</button>
+                  </div>
+                </div>
+              </div>
+              <div id="nameTokens" role="group" aria-label="插入命名字段"></div>
+              <div id="nameSeparators" role="group" aria-label="插入分隔符"></div>
+              <p id="namingHelp">集号沿用原集号或分 P，序号按本批实际下载顺序排列。</p>
+            </div>
+            <p id="namePreview" role="status"></p>
+          </div>
+        </section>
+        <section id="mediaOptions" aria-labelledby="outputTitle" hidden>
+          <div class="mediaScroll">
+            <div class="mediaBody">
+              <div class="row mediaHead">
+                <h2 id="outputTitle">下载内容</h2>
+                <button class="link" id="resetOutput">恢复默认</button>
+              </div>
+              <div class="row option profileRow">
+                <label class="setting" for="mediaPreset">下载预设</label>
+                <div class="actions">
+                  <button class="link" id="removeProfile" hidden>移除</button>
+                  <button class="link" id="saveProfile" aria-haspopup="dialog">存为预设</button>
+                  <select id="mediaPreset" aria-label="下载预设"></select>
+                </div>
+              </div>
+              <div class="option modeGroup">
+                <div class="row">
+                  <h3 id="modeLabel">下载模式</h3>
+                  <div class="segments" role="group" aria-labelledby="modeLabel" aria-describedby="outputHint">
+                    <label><input type="radio" name="mode" id="modeVideo" value="" checked><span>视频含声音</span></label>
+                    <label><input type="radio" name="mode" id="modeAudio" value="audio"><span>仅音频</span></label>
+                    <label><input type="radio" name="mode" id="modeExtras" value="extras"><span>仅附件</span></label>
+                  </div>
+                </div>
+                <p id="outputHint"></p>
+              </div>
+              <div id="trackOptions">
+                <div class="row option">
+                  <h3 id="qualityLabel">首选画质</h3>
+                  <div class="segments" role="group" aria-labelledby="qualityLabel">
+                    <label><input type="radio" name="quality" value="best"><span>最高</span></label>
+                    <label><input type="radio" name="quality" value="1080"><span>1080p</span></label>
+                    <label><input type="radio" name="quality" value="720"><span>720p</span></label>
+                  </div>
+                </div>
+                <div class="row option">
+                  <label for="codec" class="setting">首选视频编码</label>
+                  <select id="codec">
+                    <option value="">自动</option>
+                    <option>H.264</option>
+                    <option value="H.265">H.265 (HEVC)</option>
+                    <option>AV1</option>
+                  </select>
+                </div>
+              </div>
+              <div class="option" id="audioOptions">
+                <div class="row">
+                  <label for="audioQuality" class="setting">首选音质</label>
+                  <select id="audioQuality" aria-describedby="audioHint">
+                    <option value="best">最高可用</option>
+                    <option value="192">优先 192 kbps</option>
+                    <option value="128">优先 128 kbps</option>
+                    <option value="64">优先 64 kbps</option>
+                  </select>
+                </div>
+                <p id="audioHint"></p>
+              </div>
+              <label class="row option setting">保存封面原图<input type="checkbox" id="cover" role="switch"></label>
+              <label class="row option setting">下载字幕（SRT）<input type="checkbox" id="withSubtitles" role="switch" aria-controls="subtitleOptions"></label>
+              <fieldset id="subtitleOptions" aria-describedby="subtitleHint" hidden>
+                <legend>字幕语言</legend>
+                <div>
+                  <label><input type="checkbox" name="subtitles" value="auto" id="subAuto">自动</label>
+                  <label><input type="checkbox" name="subtitles" value="zh-Hans" id="subHans">简体中文</label>
+                  <label><input type="checkbox" name="subtitles" value="zh-Hant" id="subHant">繁体中文</label>
+                  <label><input type="checkbox" name="subtitles" value="en" id="subEn">英语</label>
+                  <label><input type="checkbox" name="subtitles" value="ja" id="subJa">日语</label>
+                  <label><input type="checkbox" name="subtitles" value="ko" id="subKo">韩语</label>
+                </div>
+                <p id="subtitleHint">自动选择一份，优先中文。也可手动选择多种语言。暂不支持抖音字幕。</p>
+              </fieldset>
+            </div>
+          </div>
+        </section>
+        <section id="accountOptions" hidden>
+          <h2>bilibili 账号</h2>
+          <label class="row setting option">使用 bilibili 登录状态<input id="biliSession" type="checkbox" role="switch" aria-describedby="biliStatus"></label>
+          <div class="row loginRow">
+            <span class="avatar"><svg><use href="#i-user"/></svg></span>
+            <span id="biliStatus" role="status">当前使用游客画质</span>
+            <button class="subtle" id="biliLogin" aria-controls="login">扫码登录</button>
+            <button id="biliLogout" aria-haspopup="dialog" hidden>退出登录</button>
+          </div>
+          <p>桌面版与浏览器的登录状态相互独立。登录后，返回视频列表重新解析，即可查看账号可用的画质。</p>
+          <p id="biliHint" hidden>关闭开关会保留登录状态，暂停使用账号。</p>
+        </section>
+        <section id="douyinOptions" hidden>
+          <h2>抖音视频</h2>
+          <label class="row setting option">允许读取抖音视频<input id="douyinAccess" type="checkbox" role="switch" aria-describedby="douyinInfo"></label>
+          <div class="row loginRow">
+            <span class="avatar"><svg><use href="#i-portrait"/></svg></span>
+            <span id="douyinStatus" role="status">网页读取已关闭</span>
+            <button class="subtle" id="openDouyin">打开抖音网页</button>
+          </div>
+          <p id="douyinInfo">粘贴分享文案即可检索单条视频。需要登录或验证时，请在抖音网页完成后重试。</p>
+          <p>登录状态由桌面版单独保存。关闭开关会停止读取并关闭抖音窗口，退出账号请在网页中操作。</p>
+        </section>
+        <section id="generalOptions" hidden>
+          <h2>通用设置</h2>
+          <div class="row option">
+            <h3 id="themeLabel">外观</h3>
+            <div class="segments theme" role="group" aria-labelledby="themeLabel">
+              <label><input type="radio" name="theme" value="system"><span><svg><use href="#i-screen"/></svg>系统</span></label>
+              <label><input type="radio" name="theme" value="dark"><span><svg><use href="#i-moon"/></svg>深色</span></label>
+              <label><input type="radio" name="theme" value="light"><span><svg><use href="#i-sun"/></svg>浅色</span></label>
+            </div>
+          </div>
+          <label class="row setting option">下载完成后通知<input id="notify" type="checkbox" role="switch"></label>
+          <div class="option" id="autoOptions">
+            <label class="row setting">自动解析视频<input id="autoResolve" type="checkbox" role="switch" aria-controls="scopeOption" aria-describedby="resolveHint"></label>
+            <p id="resolveHint"></p>
+            <div class="row" id="scopeOption" hidden>
+              <label for="resolveScope">解析范围</label>
+              <select id="resolveScope">
+                <option value="selected">仅已选项目</option>
+                <option value="all">全部可选项目</option>
+              </select>
+            </div>
+          </div>
+        </section>
+        <section id="aboutOptions" aria-labelledby="aboutTitle" hidden>
+          <h2 id="aboutTitle">关于软件</h2>
+          <div class="row option aboutBrand">
+            <img src="icon.png" alt="" width="56" height="56">
+            <div><h3>YQ视频下载器</h3><p id="aboutVersion"></p></div>
+            <button class="subtle" id="aboutUpdate" aria-haspopup="dialog"><svg><use href="#i-refresh"/></svg><span>检查更新</span></button>
+          </div>
+          <div class="option">
+            <label class="row setting">自动检查更新<input id="aboutAutoUpdate" type="checkbox" role="switch" aria-describedby="aboutUpdateHint"></label>
+            <p id="aboutUpdateHint">启动后及运行期间检查新版本，发现更新时提醒。</p>
+          </div>
+          <div class="row option">
+            <div><h3>使用说明</h3><p>查看下载、文件命名和常见问题的本地说明。</p></div>
+            <button class="link" id="viewManual" aria-haspopup="dialog">阅读说明<svg><use href="#i-down"/></svg></button>
+          </div>
+          <div class="row option">
+            <div><h3>意见反馈</h3><p>在 GitHub 提交问题和建议。请勿附带登录信息。</p></div>
+            <button class="link" id="sendFeedback">前往反馈<svg><use href="#i-external"/></svg></button>
+          </div>
+          <div class="row option">
+            <div><h3>版本记录</h3><p>浏览项目发布的正式版本与更新说明。</p></div>
+            <button class="link" id="aboutReleases">查看版本<svg><use href="#i-external"/></svg></button>
+          </div>
+        </section>
+        <div class="row mediaActions" id="settingsActions">
+          <p id="outputPreview" role="status"></p>
+          <div class="actions">
+            <button id="cancelOutput">取消</button>
+            <button id="applyOutput" class="primary" title="保存设置 (Ctrl+S)">保存设置</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+  <footer id="statusBar">
+    <span id="connection" role="status">连接中</span>
+    <button class="quiet" id="resultsFolder" title="打开保存位置" hidden disabled><svg><use href="#i-open"/></svg>打开保存位置</button>
+    <span id="footText"></span>
+    <span class="signature"><img src="icon-small.png" alt=""><span id="footerBrand">YQ视频下载器</span><span id="version"></span></span>
+    <button class="quiet" id="checkUpdate" aria-haspopup="dialog">
+      <svg aria-hidden="true"><use href="#i-refresh"/></svg>
+      <span id="checkLabel">检查更新</span>
+    </button>
+  </footer>
+  <dialog id="profileDialog" aria-labelledby="profileTitle" aria-describedby="profileHelp">
+    <form id="profileForm">
+      <h2 id="profileTitle">存为下载预设</h2>
+      <p id="profileHelp">保存下载模式、画质、编码、音质、封面和字幕。保存位置与命名规则保持不变。</p>
+      <label for="profileName" class="setting">预设名称</label>
+      <input id="profileName" maxlength="24" autocomplete="off" placeholder="例如，通勤听课" autofocus aria-describedby="profileError">
+      <p id="profileError" role="status"></p>
+      <div class="actions">
+        <button type="button" id="dismissProfile">取消</button>
+        <button class="primary" id="addProfile" type="submit" disabled>添加预设</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="guideDialog" aria-labelledby="guideTitle">
+    <div class="row">
+      <h2 id="guideTitle">使用说明</h2>
+      <button class="quiet square" id="closeGuide" aria-label="关闭使用说明" autofocus><svg><use href="#i-close"/></svg></button>
+    </div>
+    <select id="guideSection" aria-label="章节"></select>
+    <div id="guideBody" tabindex="0"></div>
+  </dialog>
+  <dialog id="updateDialog" aria-labelledby="updateTitle" aria-describedby="updateText">
+    <div class="updateHead">
+      <img src="icon.png" alt="" width="44" height="44">
+      <div><h2>YQ视频下载器</h2><span id="updateVersion"></span></div>
+      <button class="quiet square" id="closeUpdate" aria-label="关闭更新窗口" autofocus><svg><use href="#i-close"/></svg></button>
+    </div>
+    <section class="updateBody">
+      <h3 id="updateTitle" role="status"></h3>
+      <p id="updateText"></p>
+      <progress id="updateProgress" aria-label="安装包下载进度" hidden></progress>
+      <div id="updateNotes" hidden></div>
+    </section>
+    <label class="autoRow"><input type="checkbox" id="autoUpdate" checked><span id="autoUpdateLabel">自动检查更新并提醒我</span></label>
+    <p id="updateWarning" role="alert" hidden></p>
+    <div class="actions">
+      <button class="link" id="releasePage">查看发布页</button>
+      <button class="quiet" id="uninstall" hidden>卸载程序</button>
+      <button id="updateAction" class="primary">检查更新</button>
+    </div>
+  </dialog>
+  <div id="note" role="alert" hidden><span></span><button class="quiet square" id="dismiss" aria-label="关闭提示"><svg><use href="#i-close"/></svg></button></div>
+  <dialog id="destinationDialog" aria-labelledby="destinationTitle" aria-describedby="destinationSummary">
+    <div class="row destinationHead">
+      <h2 id="destinationTitle">确认下载位置</h2>
+      <button class="quiet square" id="closeDestination" aria-label="关闭" title="关闭 (Esc)"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="destinationBody">
+      <svg class="destinationArt" viewBox="0 0 236 48" aria-hidden="true">
+        <path d="M13 37a10 10 0 0 1-1-20 13 13 0 0 1 25 0 10 10 0 0 1-1 20Z"/>
+        <path d="M24 16v14m-6-6 6 6 6-6"/>
+        <path class="route" d="M60 23h116" stroke-dasharray="2 7"/>
+        <path d="m111 18 5 5-5 5m10-10 5 5-5 5"/>
+        <path d="M194 37V12a3 3 0 0 1 3-3h11l5 5h15a3 3 0 0 1 3 3v20a3 3 0 0 1-3 3h-31a3 3 0 0 1-3-3Zm0-17h37"/>
+      </svg>
+      <div class="row destinationLabel">
+        <h3 id="destinationLabel">保存位置</h3>
+        <span class="muted" id="destinationHint">每批创建独立文件夹</span>
+        <button class="link" id="useDefaultFolder" hidden>使用默认位置</button>
+      </div>
+      <div class="row destinationField">
+        <button id="destinationSelect" class="destinationPath" role="combobox" aria-haspopup="listbox"
+                aria-expanded="false" aria-controls="destinationList" aria-labelledby="destinationLabel destinationPath">
+          <svg aria-hidden="true"><use href="#i-folder"/></svg>
+          <span id="destinationPath" dir="auto"></span>
+          <svg aria-hidden="true"><use href="#i-down"/></svg>
+        </button>
+        <button id="browseDestination" aria-haspopup="dialog">浏览</button>
+      </div>
+      <div id="destinationSpace" role="status"></div>
+      <div id="destinationWarning" class="warning" role="alert" hidden></div>
+      <div class="destinationContent"><h3>下载内容</h3><span id="destinationSummary"></span></div>
+      <p id="destinationExample" hidden></p>
+      <div class="row" id="batchRepeat" hidden>
+        <label for="batchPolicy" id="batchPolicyLabel">本次重复下载</label>
+        <select id="batchPolicy" aria-label="仅本次的重复下载策略"></select>
+      </div>
+    </div>
+    <div class="row destinationFoot">
+      <label><input type="checkbox" id="rememberFolder">设为默认下载位置</label>
+      <div class="actions">
+        <button id="cancelDestination">取消</button>
+        <button class="primary" id="confirmDestination" autofocus><svg><use href="#i-download"/></svg><span>开始下载</span></button>
+      </div>
+    </div>
+    <div id="destinationList" role="listbox" aria-labelledby="destinationLabel" hidden></div>
+    <template id="destinationOption">
+      <div role="option">
+        <svg aria-hidden="true"><use href="#i-folder"/></svg>
+        <span dir="auto"></span><small></small>
+        <svg aria-hidden="true"><use href="#i-check"/></svg>
+      </div>
+    </template>
+  </dialog>
+  <dialog id="spaceDialog" aria-labelledby="spaceTitle" aria-describedby="spaceHelp">
+    <h2 id="spaceTitle">下载前检查</h2>
+    <p id="planContent"></p>
+    <p id="spaceWarning" class="warning" hidden></p>
+    <p id="spaceTotal"></p>
+    <div class="spaceDetails">
+      <h3 id="outputSpace"></h3><p id="outputLocation"></p>
+      <h3 id="tempSpace"></h3><p id="tempLocation"></p>
+      <h3 id="exampleLabel">首个文件名预览</h3><p id="planExample"></p>
+    </div>
+    <p id="spaceHelp"></p>
+    <div class="actions"><button id="closePlan" autofocus>返回列表</button></div>
+  </dialog>
+  <dialog id="repeatDialog" aria-labelledby="repeatTitle" aria-describedby="repeatHelp">
+    <h2 id="repeatTitle"></h2>
+    <ul id="repeatList" aria-label="已保存的项目"></ul>
+    <p id="repeatHelp"></p>
+    <div class="actions">
+      <button class="quiet" id="returnToList" autofocus>返回列表</button>
+      <button id="downloadAgain">全部另存一份</button>
+      <button id="skipSaved">跳过已保存项</button>
+      <button class="primary" id="applyRepeat" disabled>按选择下载</button>
+    </div>
+  </dialog>
+  <dialog id="leaveSettings" aria-labelledby="leaveTitle" aria-describedby="leaveHelp">
+    <h2 id="leaveTitle">保存对设置的更改？</h2>
+    <p id="leaveHelp"></p>
+    <div class="actions">
+      <button id="keepEditing" class="quiet" autofocus>继续编辑</button>
+      <button id="discardSettings">放弃更改</button>
+      <button id="saveSettings" class="primary">保存并返回</button>
+    </div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <h2 id="confirmTitle"></h2><p id="confirmText"></p>
+    <div class="actions"><button id="keep" autofocus>返回</button><button id="other" hidden>暂停并退出</button><button id="accept" class="primary"></button></div>
+  </dialog>
+  <div id="menu" role="menu" aria-label="下载项操作" hidden>
+    <button role="menuitem" id="details"><svg><use href="#i-info"/></svg><span>下载详情</span></button>
+    <button role="menuitem" id="remove"><svg><use href="#i-delete"/></svg>删除下载项</button>
+  </div>
+  <template id="resultRow">
+    <article class="video result">
+      <input type="checkbox" class="pick">
+      <span class="index"></span>
+      <div class="media">
+        <div class="cover"><svg><use href="#i-video"/></svg><img alt="" loading="lazy" referrerpolicy="no-referrer" crossorigin="anonymous" hidden></div>
+        <div class="caption"><h3 class="title" dir="auto"></h3><div class="meta"></div></div>
+      </div>
+      <span class="duration"></span>
+      <div class="audioTrack">
+        <div class="picker" hidden>
+          <span class="selectedFormat" aria-hidden="true"></span><svg aria-hidden="true"><use href="#i-down"/></svg>
+          <select aria-label="选择音轨"></select>
+        </div>
+        <span class="kind"></span>
+      </div>
+      <div class="quality">
+        <div class="picker" hidden>
+          <span class="selectedFormat" aria-hidden="true"></span><svg aria-hidden="true"><use href="#i-down"/></svg>
+          <select aria-label="选择画质"></select>
+        </div>
+        <span class="kind"></span>
+      </div>
+      <div class="encoding">
+        <div class="picker" hidden>
+          <span class="selectedFormat" aria-hidden="true"></span><svg aria-hidden="true"><use href="#i-down"/></svg>
+          <select aria-label="选择视频编码"></select>
+        </div>
+        <span class="kind"></span>
+      </div>
+      <span class="fileSize"></span>
+      <button class="quiet square rowToggle" aria-expanded="false"><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+      <div class="rowDetails" hidden></div>
+    </article>
+  </template>
+  <template id="finishedRow">
+    <article class="video receipt">
+      <span class="index"></span>
+      <div class="cover"><svg><use href="#i-video"/></svg><img alt="" loading="lazy" referrerpolicy="no-referrer" crossorigin="anonymous" hidden><span class="duration"></span></div>
+      <div class="caption"><h3 class="title" dir="auto"></h3><div class="meta"></div></div>
+      <span class="saved"><svg><use href="#i-check"/></svg>已保存</span>
+    </article>
+  </template>
+  <template id="transferRow">
+    <article class="video transfer">
+      <div class="cover"><svg><use href="#i-video"/></svg><img alt="" referrerpolicy="no-referrer" crossorigin="anonymous" hidden><span class="duration"></span></div>
+      <div class="caption">
+        <h3 class="title" dir="auto"></h3>
+        <div class="meter"><progress max="100" aria-label="当前分段下载进度"></progress><span class="percent"></span></div>
+        <div class="meta"></div>
+        <p class="itemIssue" hidden></p>
+      </div>
+      <button class="itemToggle"><svg><use href="#i-pause"/></svg><span>暂停</span></button>
+      <button class="quiet square itemMenu" aria-label="更多操作" title="更多操作" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-more"/></svg></button>
+      <div class="itemDetails" hidden></div>
+    </article>
+  </template>
+</body>
+</html>

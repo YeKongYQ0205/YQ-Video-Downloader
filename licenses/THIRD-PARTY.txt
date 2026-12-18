@@ -1,0 +1,56 @@
+YQ视频下载器 Desktop {version} — component notices
+
+Windows desktop edition. The standalone executables
+below are separate programs invoked with command-line arguments and standard streams.
+
+yt-dlp.exe — official Windows x64 binary, unmodified, 2026.12.12.
+https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12
+https://github.com/yt-dlp/yt-dlp/tree/2026.12.12
+https://github.com/yt-dlp/yt-dlp/blob/2026.12.12/README.md#licensing
+Main project: Unlicense. Bundled executable includes other components under their own licenses;
+the PyInstaller distribution is subject to GPLv3+. See yt-dlp-LICENSE.txt and GPL-3.0.txt.
+SHA-256 4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6
+
+FFmpeg & FFprobe — n8.1.4-41-gffe6cbcbb3-20261216, unmodified Windows x64 LGPL build.
+Copyright (c) the FFmpeg developers. https://ffmpeg.org/
+Binary upstream: https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases
+Archive: ffmpeg-n8.1-latest-win64-lgpl-8.1.zip, asset 891104819.
+Archive SHA-256 6f763ca5672d0f90b13d3457894a0d4fceb988e384b45aceafb9c3d019257328
+Source: https://github.com/FFmpeg/FFmpeg/tree/ffe6cbcbb3
+Build scripts, configuration and dependency sources: https://github.com/FFmpeg-Builds/FFmpeg-Builds
+Run native\ffmpeg.exe -buildconf for the exact configuration. See LGPL-3.0.txt and GPL-3.0.txt.
+These tools can be built and replaced separately. No FFmpeg library is linked into the desktop host.
+
+Go 1.27.5 runtime and standard library: https://go.dev/src/ — see Go-LICENSE.txt.
+golang.org/x/net/html v0.65.0 — https://github.com/golang/net/tree/v0.65.0/html
+The x/net and x/sys modules share the license in x-sys-LICENSE.txt.
+golang.org/x/sys v0.51.0: https://github.com/golang/sys/tree/v0.51.0 — see x-sys-LICENSE.txt.
+
+QR Code generator library (compiled from TypeScript)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
+
+bilibili login artwork
+Logo, characters and artwork remain the property of their respective rights holders.
+Original login page: https://passport.bilibili.com/login
+Original files:
+https://s1.hdslb.com/bfs/static/2233-monorepo/passport/static/image/rl_top.0c828138.png
+https://s1.hdslb.com/bfs/static/2233-monorepo/passport/static/image/tv.8ac84c7e.gif
+https://s1.hdslb.com/bfs/static/2233-monorepo/passport/static/image/2233pic.9f3dd7a4.png

@@ -1,0 +1,115 @@
+#requires -Version 7.3
+# Explicit, manual GitHub Releases workflow. Default mode is read-only.
+using namespace System.Security.Cryptography
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Assets,
+    [string]$SourceArchive,
+    [ValidateSet('Verify','Draft','Publish')][string]$Mode='Verify',
+    [string]$ConfirmTag
+)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$product=Import-PowerShellDataFile -LiteralPath "$PSScriptRoot\Product.psd1"
+$repo=$product.Repository
+$version=$product.Version
+$tag="v$version"
+if ($SourceArchive -and $Mode -ne 'Verify') { throw 'Source archives are verified separately and never auto-uploaded.' }
+if ($repo -cne 'YeKongYQ0205/YQ-Video-Downloader') { throw 'Unexpected repository.' }
+if ($Mode -ne 'Verify' -and $ConfirmTag -cne $tag) { throw "Specify -ConfirmTag $tag to authorize the selected operation." }
+$assets=(Resolve-Path -LiteralPath $Assets).Path
+$setup="YQVideoDownloader-Setup-$version-x64.exe"
+$download='YQVideoDownloader-Download.exe'
+$names=@($download,'latest.json','Guide.zh-CN.txt','THIRD-PARTY.txt','SHA256SUMS.txt',$setup)
+$items=@(Get-ChildItem -LiteralPath $assets -Force)
+if (Compare-Object -ReferenceObject $names -DifferenceObject @($items.Name) -CaseSensitive) { throw 'Only the six named release assets are accepted.' }
+if ($items | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) { throw 'Release items must be ordinary files.' }
+$expected=Get-Content -LiteralPath "$assets\SHA256SUMS.txt"
+$digests=@{}
+foreach ($name in $names) {
+    $digest=(Get-FileHash -LiteralPath (Join-Path $assets $name)).Hash.ToLowerInvariant()
+    if ($name -cne 'SHA256SUMS.txt' -and "$digest  $name" -cnotin $expected) { throw "Invalid local file: $name" }
+    $digests[$name]=$digest
+}
+if ($expected.Count -ne 5) { throw 'Unexpected checksum file.' }
+foreach ($exe in @($setup,$download)) {
+    # Inno pads its display string. Compare the four numeric version fields.
+    if ((Get-Item -LiteralPath (Join-Path $assets $exe)).VersionInfo.FileVersionRaw -ne [version]"$version.0") { throw "Unexpected version in $exe" }
+}
+$envelope=Get-Content -LiteralPath "$assets\latest.json" -Raw | ConvertFrom-Json
+$bytes=[Convert]::FromBase64String($envelope.payload)
+$signature=[Convert]::FromBase64String($envelope.signature)
+$key=[CngKey]::Import([IO.File]::ReadAllBytes("$PSScriptRoot\verification-key.bin"),[CngKeyBlobFormat]::GenericPublicBlob)
+$rsa=[RSACng]::new($key)
+try {
+    if (!$rsa.VerifyData($bytes,$signature,[HashAlgorithmName]::SHA256,[RSASignaturePadding]::Pkcs1)) { throw 'Invalid update signature.' }
+} finally { $rsa.Dispose();$key.Dispose() }
+$info=[Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+if ($info.schema -ne 1 -or $info.product -cne $product.ProductId -or $info.version -cne $version -or
+    $info.repository -cne $repo -or $info.sha256 -cne $digests[$setup] -or $info.size -ne (Get-Item -LiteralPath "$assets\$setup").Length -or
+    $info.notes -cne ($product.Notes -join [char]10)) { throw 'Release metadata mismatch.' }
+Write-Host "Verified signed $tag, local installer and asset checksums."
+$env:GH_PROMPT_DISABLED='1'
+$env:GH_NO_UPDATE_NOTIFIER='1'
+function Invoke-YQGitHub([string[]]$Options) {
+    $result=& gh @Options
+    if ($LASTEXITCODE -ne 0) { throw 'GitHub CLI request failed.' }
+    return $result
+}
+$account=Invoke-YQGitHub @('api','user','--jq','.login')
+if ($account -cne $repo.Split('/')[0]) { throw 'Unexpected GitHub account.' }
+$releases=@(Invoke-YQGitHub @('api',"repos/$repo/releases?per_page=100") | ConvertFrom-Json | ForEach-Object { $_ })
+$existing=$releases | Where-Object {$_.tag_name -ceq $tag} | Select-Object -First 1
+if ($Mode -ne 'Verify') {
+    if ($existing -and !$existing.draft) { throw 'This version is already public. Use a new version number.' }
+    foreach ($entry in $releases) {
+        if (!$entry.draft -and !$entry.prerelease -and $entry.tag_name -match '^v(\d+\.\d+\.\d+)$' -and
+            [version]$Matches[1] -ge [version]$version) { throw 'Only increasing release versions are accepted.' }
+    }
+}
+if ($Mode -eq 'Draft' -and !$existing) {
+    $notes=($product.Notes | ForEach-Object { "- $_" }) -join [Environment]::NewLine
+    $notes+=[Environment]::NewLine+[Environment]::NewLine+"[下载小型下载器](https://github.com/$repo/releases/download/$tag/$download)　·　[完整安装包](https://github.com/$repo/releases/download/$tag/$setup)"
+    Invoke-YQGitHub @('release','create',$tag,'--repo',$repo,'--draft','--title',"YQ视频下载器 $tag · Windows 11",'--notes',$notes)
+}
+if ($Mode -eq 'Verify' -and !$existing) { Write-Host 'No matching GitHub release yet. No files were uploaded.'; return }
+$release=Invoke-YQGitHub @('release','view',$tag,'--repo',$repo,'--json','databaseId,isDraft,isPrerelease,tagName,assets') | ConvertFrom-Json
+if ($release.tagName -cne $tag -or $release.isPrerelease -or ($Mode -ne 'Verify' -and !$release.isDraft)) { throw 'Unexpected release state.' }
+if ($Mode -eq 'Draft') {
+    foreach ($name in $names) {
+        if ($release.assets | Where-Object { $_.name -ceq $name }) { continue }
+        Invoke-YQGitHub @('release','upload',$tag,'--repo',$repo,(Join-Path $assets $name))
+    }
+}
+$remote=Invoke-YQGitHub @('api',"repos/$repo/releases/$($release.databaseId)/assets") | ConvertFrom-Json
+if ($Mode -eq 'Verify') {
+    $archiveName="YQVideoDownloader-Source-$version.zip"
+    $sourceAsset=@($remote | Where-Object { $_.name -ceq $archiveName })
+    if ($sourceAsset.Count -gt 1 -or ($SourceArchive -and $sourceAsset.Count -ne 1)) { throw 'Source archive count mismatch.' }
+    if ($sourceAsset.Count -eq 1) {
+        $uploaded=$sourceAsset[0]
+        if ($uploaded.state -ne 'uploaded' -or $uploaded.size -le 0 -or $uploaded.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Invalid source asset.' }
+        if ($SourceArchive) {
+            $localArchive=Get-Item -LiteralPath $SourceArchive
+            $sourceHash='sha256:'+(Get-FileHash -LiteralPath $localArchive.FullName).Hash.ToLowerInvariant()
+            if ($localArchive.Name -cne $archiveName -or $localArchive.Length -ne $uploaded.size -or $sourceHash -cne $uploaded.digest) { throw 'Source archive mismatch.' }
+            Write-Host "Verified source archive size and SHA-256."
+        } else {
+            Write-Host "Separate source ZIP present. Supply -SourceArchive to verify its bytes."
+        }
+        $remote=@($remote | Where-Object { $_.name -cne $archiveName })
+    }
+}
+if (@($remote).Count -ne $names.Count) { throw 'Asset count mismatch.' }
+foreach ($name in $names) {
+    $asset=$remote | Where-Object { $_.name -ceq $name }
+    if ($null -eq $asset -or $asset.state -ne 'uploaded' -or $asset.digest -cne ('sha256:'+$digests[$name]) -or
+        $asset.size -ne (Get-Item -LiteralPath (Join-Path $assets $name)).Length) { throw "Remote asset mismatch: $name" }
+}
+Write-Host "All $($names.Count) GitHub asset hashes and sizes match."
+if ($Mode -eq 'Publish') {
+    Invoke-YQGitHub @('release','edit',$tag,'--repo',$repo,'--draft=false','--latest')
+    $live=Invoke-YQGitHub @('api',"repos/$repo/releases/latest") | ConvertFrom-Json
+    if ($live.tag_name -cne $tag -or $live.draft -or $live.prerelease) { throw 'Latest release verification failed.' }
+    Write-Host $live.html_url
+} else { Write-Host "Draft = $($release.isDraft). No publication requested." }

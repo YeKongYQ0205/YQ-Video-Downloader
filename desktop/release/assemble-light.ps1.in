@@ -1,0 +1,122 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param(
+    [string]$Runtime,
+    [string]$Destination,
+    [switch]$NoUI
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$version = '@@VERSION@@'
+$hashes = [ordered]@{
+@@HASHES@@
+}
+$tools = @('runtime/yt-dlp.exe', 'runtime/ffmpeg.exe', 'runtime/ffprobe.exe')
+
+function Select-YQLightFolder([string]$Prompt) {
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $dialog.Description = $Prompt
+        $dialog.ShowNewFolderButton = $false
+        if ($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) { return $dialog.SelectedPath }
+    } finally { $dialog.Dispose() }
+}
+
+function Get-YQLightPath([string]$Value) {
+    if ($Value -notmatch '^[a-zA-Z]:[\\/][^:]*$') { throw '请选择本地磁盘上的完整路径。' }
+    $path = [IO.Path]::GetFullPath($Value)
+    $root = [IO.Path]::GetPathRoot($path)
+    if ([IO.DriveInfo]::new($root).DriveType -notin 'Fixed','Removable','Ram') {
+        throw '请选择本机硬盘或移动存储设备。'
+    }
+    if ($path.Length -gt $root.Length) { $path = $path.TrimEnd('\') }
+    return $path
+}
+
+function Assert-YQLightFolder([string]$Path) {
+    $dir = [IO.DirectoryInfo]::new($Path)
+    while ($null -ne $dir) {
+        if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "目录不存在或包含重定向，请选择普通本地文件夹。$Path"
+        }
+        $dir = $dir.Parent
+    }
+}
+
+function Assert-YQLightFile([string]$File, [string]$Name) {
+    Assert-YQLightFolder ([IO.Path]::GetDirectoryName($File))
+    $item = [IO.FileInfo]::new($File)
+    if (!$item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash -ne $hashes[$Name]) {
+        throw "文件缺失或校验未通过，请改用完整免安装包。$Name"
+    }
+}
+
+try {
+    if ($NoUI -and (!$Runtime -or !$Destination)) { throw '无界面模式需要同时指定 -Runtime 和 -Destination。' }
+    if (!$NoUI) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [Windows.Forms.Application]::EnableVisualStyles()
+    }
+    if (!$Runtime) {
+        $Runtime = Select-YQLightFolder '请选择旧版 YQ视频下载器所在目录，也可以直接选择其中的 runtime 文件夹。'
+        if (!$Runtime) { return }
+    }
+    if (!$Destination) {
+        $parent = Select-YQLightFolder "请选择保存位置。将在其中新建「YQ视频下载器-桌面版 v$version」。"
+        if (!$parent) { return }
+        $Destination = [IO.Path]::Combine($parent, "YQ视频下载器-桌面版 v$version")
+    }
+    $runtimeDir = Get-YQLightPath $Runtime
+    if ([IO.Path]::GetFileName($runtimeDir) -ine 'runtime') {
+        $runtimeDir = [IO.Path]::Combine($runtimeDir, 'runtime')
+    }
+    $destinationDir = Get-YQLightPath $Destination
+    $package = Get-YQLightPath $PSScriptRoot
+    $parent = [IO.Path]::GetDirectoryName($destinationDir)
+    if (!$parent) { throw '请指定一个全新的子目录。' }
+    Assert-YQLightFolder $runtimeDir
+    Assert-YQLightFolder $package
+    Assert-YQLightFolder $parent
+    foreach ($protected in @([IO.Path]::GetDirectoryName($runtimeDir), $package)) {
+        if ($destinationDir.StartsWith($protected.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw '请选择旧程序和轻量更新包目录以外的保存位置。'
+        }
+    }
+    if (Test-Path -LiteralPath $destinationDir) { throw '目标已存在，请换一个保存位置。' }
+
+    # 先核验全部输入，再创建本次专属的临时目录。不从旧版递归复制任何其他文件。
+    Write-Host '正在核对旧版媒体工具与更新包…'
+    $inputs = @{}
+    foreach ($name in $hashes.Keys) {
+        if ($name -in $tools) {
+            $file = [IO.Path]::Combine($runtimeDir, [IO.Path]::GetFileName($name))
+        } else {
+            $file = [IO.Path]::Combine($package, 'files', $name)
+        }
+        Assert-YQLightFile $file $name
+        $inputs[$name] = $file
+    }
+    $stage = [IO.Path]::Combine($parent, '.YQ-' + [guid]::NewGuid().ToString('N') + '.partial')
+    if (Test-Path -LiteralPath $stage) { throw '临时目录已存在，请重试。' }
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    foreach ($sub in 'runtime','licenses') {
+        [IO.Directory]::CreateDirectory([IO.Path]::Combine($stage, $sub)) | Out-Null
+    }
+    Write-Host '正在复制并校验完整的新版文件…'
+    foreach ($name in $hashes.Keys) {
+        $newFile = [IO.Path]::Combine($stage, $name)
+        [IO.File]::Copy($inputs[$name], $newFile, $false)
+        Assert-YQLightFile $newFile $name
+    }
+    # 只将本次已核对完成的目录改名。若期间出现同名目标，Move 会失败并保留两者。
+    [IO.Directory]::Move($stage, $destinationDir)
+    $message = "桌面版 v$version 的 $($hashes.Count) 个文件已全部校验通过。请退出旧版，再手动打开新目录中的 YQ视频下载器.exe。"
+    $message += [Environment]::NewLine + $destinationDir
+    if ($NoUI) { Write-Output $message }
+    else { [Windows.Forms.MessageBox]::Show($message, 'YQ视频下载器 · 组装完成') | Out-Null }
+} catch {
+    if ($NoUI) { throw }
+    [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'YQ视频下载器 · 未完成') | Out-Null
+    exit 1
+}
