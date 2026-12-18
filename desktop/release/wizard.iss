@@ -5,10 +5,12 @@ var
   CloseButton: TNewButton;
   PrimaryButton: TBitmapButton;
   ProgressTrack: TBitmapImage;
+  NativeNextClick: TNotifyEvent;
   PageWidth, PageHeight, Gutter, ButtonTop, ButtonHeight: Integer;
   Background, Surface, Ink, Edge, Track: TColor;
 
 const
+  WizardWidth = 576;
   Brand = $6952ED;
   Primary = $4C2FC8;
 
@@ -69,19 +71,6 @@ begin
   WizardForm.NextButton.Visible := False;
 end;
 
-procedure Advance(Sender: TObject);
-begin
-  if WizardForm.NextButton.Enabled then WizardForm.NextButton.OnClick(WizardForm.NextButton);
-end;
-
-procedure WizardKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
-begin
-  if (Key <> 13) or (Shift <> []) or not PrimaryButton.Visible then Exit;
-  if not (WizardForm.DirEdit.Focused or PrimaryButton.Focused or DesktopShortcut.Focused) then Exit;
-  Key := 0;
-  Advance(Sender);
-end;
-
 procedure StyleLabel(LabelControl: TNewStaticText; Points: Integer; Bold: Boolean);
 begin
   LabelControl.Font.Name := 'Microsoft YaHei UI';
@@ -95,6 +84,26 @@ begin
     LabelControl.Color := Background;
     LabelControl.Font.Color := Ink;
   end;
+end;
+
+#include "location.iss"
+
+procedure Advance(Sender: TObject);
+begin
+  if not WizardForm.NextButton.Enabled then Exit;
+  // Inno validates the path before calling NextButtonClick. Leave typing
+  // uninterrupted until the user commits the path, including with Enter.
+  if WizardForm.CurPageID = wpSelectDir then
+    WizardForm.DirEdit.Text := InstallationPath(WizardForm.DirEdit.Text);
+  NativeNextClick(WizardForm.NextButton);
+end;
+
+procedure WizardKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key <> 13) or (Shift <> []) or not PrimaryButton.Visible then Exit;
+  if not (WizardForm.DirEdit.Focused or PrimaryButton.Focused or DesktopShortcut.Focused) then Exit;
+  Key := 0;
+  Advance(Sender);
 end;
 
 procedure PlaceBrand(Host: TSetupForm; Logo: TBitmapImage);
@@ -142,7 +151,7 @@ var
 begin
   SetColors;
   Gutter := ScaleX(36);
-  PageWidth := ScaleX(576) - 2 * Gutter;
+  PageWidth := ScaleX(WizardWidth) - 2 * Gutter;
   PageHeight := ScaleY(122);
   ButtonTop := ScaleY(234);
   ButtonHeight := ScaleY(36);
@@ -188,6 +197,7 @@ begin
     DirBrowseButton.SetBounds(X, Y, ScaleX(75), ButtonHeight);
     DirBrowseButton.Caption := '更改';
     DirBrowseButton.Cursor := crHand;
+    DirBrowseButton.OnClick := @BrowseInstallationPath;
     DesktopShortcut := TNewCheckBox.Create(WizardForm);
     DesktopShortcut.Parent := SelectDirPage;
     DesktopShortcut.SetBounds(0, ScaleY(76), PageWidth, ScaleY(24));
@@ -221,6 +231,8 @@ begin
 
     PlaceButton(NextButton, Gutter + PageWidth - ScaleX(112), ScaleX(112));
     NextButton.Font.Style := [fsBold];
+    NativeNextClick := NextButton.OnClick;
+    NextButton.OnClick := @Advance;
     PrimaryButton := TBitmapButton.Create(WizardForm);
     PrimaryButton.Parent := WizardForm;
     PrimaryButton.AutoSize := False;

@@ -2,7 +2,8 @@ YQ视频下载器 · Windows 11 桌面版 v{version}（x64）
 
 安装与启动
 • 小型下载器 YQVideoDownloader-Download.exe 从 GitHub 下载最新正式版。使用本地构建时，请直接打开随附的完整安装包或免安装版。
-• 运行完整安装包 YQVideoDownloader-Setup-{version}-x64.exe。在「安装位置」输入路径或点击「更改」选择空文件夹，点击「立即安装」。完成后可立即启动，也可从开始菜单打开。
+• 运行完整安装包 YQVideoDownloader-Setup-{version}-x64.exe。首次安装默认使用 D:\YQDownloader。可直接输入路径，或点击「更改」选择空文件夹。选中盘符时会自动补上 YQDownloader，例如选择 E 盘后安装到 E:\YQDownloader。选择具体文件夹时保留所选路径。
+• 确认位置后点击「立即安装」。完成后可立即启动，也可从开始菜单打开。
 • 更新时默认沿用上次的安装位置。要换目录，请退出程序，选择新位置并确认卸载原程序。视频、个人设置和未完成的任务保留在原处。视频保存位置可在「下载设置」中单独更改。
 • 免安装版可直接运行「YQ视频下载器.exe」。请先完整解压，保持 EXE、同名配置文件和 runtime 在一起。
 桌面版不需要浏览器扩展、开发者模式或原包的安装脚本，无需管理员权限。需要 Windows 的 .NET Framework 4.8 和 WebView2 运行时。

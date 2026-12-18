@@ -6,12 +6,12 @@
 
 | 安装方式（任选一种） | 下载文件 |
 | --- | --- |
-| **完整安装包（推荐）**　下载后直接安装 | [YQVideoDownloader-Setup-1.0.0-x64.exe](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.0/YQVideoDownloader-Setup-1.0.0-x64.exe) |
+| **完整安装包（推荐）**　下载后直接安装 | [YQVideoDownloader-Setup-1.0.1-x64.exe](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.1/YQVideoDownloader-Setup-1.0.1-x64.exe) |
 | **在线安装助手**　联网下载并校验最新正式版 | [YQVideoDownloader-Download.exe](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/YQVideoDownloader-Download.exe) |
 
 运行需要 .NET Framework 4.8 或更高版本及 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。
 
-安装包未做 Windows 代码签名，系统可能显示「未知发布者」。[查看文件校验值](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.0/SHA256SUMS.txt)
+安装包未做 Windows 代码签名，系统可能显示「未知发布者」。[查看文件校验值](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.1/SHA256SUMS.txt)
 
 ## 主要功能
 
@@ -29,4 +29,4 @@
 
 请仅下载有权保存的内容。可用画质、音轨和字幕取决于视频来源及账号权限。
 
-[使用说明（TXT）](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/Guide.zh-CN.txt) · [版本记录](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases) · [v1.0.0 源码](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.0/YQVideoDownloader-Source-1.0.0.zip) · [构建指南](https://github.com/YeKongYQ0205/YQ-Video-Downloader/blob/main/desktop/README.md) · [问题反馈](https://github.com/YeKongYQ0205/YQ-Video-Downloader/issues)
+[使用说明（TXT）](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/Guide.zh-CN.txt) · [版本记录](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases) · [v1.0.1 源码](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v1.0.1/YQVideoDownloader-Source-1.0.1.zip) · [构建指南](https://github.com/YeKongYQ0205/YQ-Video-Downloader/blob/main/desktop/README.md) · [问题反馈](https://github.com/YeKongYQ0205/YQ-Video-Downloader/issues)

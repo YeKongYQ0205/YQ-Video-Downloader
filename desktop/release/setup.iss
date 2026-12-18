@@ -1,12 +1,11 @@
 #define Title "YQ视频下载器"
 #define ExeName "YQ视频下载器.exe"
+#define InstallFolder "YQDownloader"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\" + ApplicationId + "_is1"
 #ifdef TestRoot
-  #define InstallDir TestRoot + "\Program"
   #define MenuDir TestRoot + "\Menu"
   #define DesktopDir TestRoot + "\Desktop"
 #else
-  #define InstallDir "{localappdata}\Programs\YQVideoDownloader"
   #define MenuDir "{userprograms}\YQ视频下载器"
   #define DesktopDir "{userdesktop}"
 #endif
@@ -29,7 +28,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 PrivilegesRequired=lowest
-DefaultDirName={#InstallDir}
+DefaultDirName=D:\{#InstallFolder}
 UsePreviousAppDir=yes
 DisableDirPage=no
 AppendDefaultDirName=no

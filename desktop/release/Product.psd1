@@ -1,12 +1,12 @@
 @{
-    Version = '1.0.0'
+    Version = '1.0.1'
     Repository = 'YeKongYQ0205/YQ-Video-Downloader'
     ProductId = 'YQ.VideoDownloader.Windows.x64'
     AppId = 'YQVideoDownloaderDesktop'
     SigningKeyName = 'YQ.VideoDownloader.LocalSigning'
     Notes = @(
-        '支持哔哩哔哩分 P 视频、番剧选集和抖音单条视频，可批量添加链接。'
-        '可逐条选择画质、视频编码和音轨，也可单独保存 M4A 音频、SRT 字幕或封面。暂不支持抖音字幕。'
-        '支持自定义命名、重复下载检查、多批次管理、暂停和失败重试。来源支持时可断点续传。'
+        '放大「选择安装位置」窗口，使它与安装主窗口同宽。可拖动边框调整大小，也可最大化。'
+        '首次安装默认使用 D:\YQDownloader，更新时沿用原安装位置。'
+        '选择盘符时自动补上 YQDownloader，例如选择 E 盘后显示 E:\YQDownloader。选择具体文件夹时保留所选路径。'
     )
 }

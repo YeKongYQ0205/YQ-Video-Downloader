@@ -28,7 +28,7 @@
 `prepare-tools.ps1` 将 yt-dlp、FFmpeg 和 FFprobe 放入本地 `native` 目录。网络中断后会尝试续传，重新运行时也可复用临时缓存。脚本会按 [SHA256SUMS.txt](../SHA256SUMS.txt) 核对完整文件，遇到已有的不同文件会停止。若上游历史包已下架，或已有同版本的安装版，可以改用本地应用的 `runtime` 目录作为来源。
 
 ```powershell
-.\desktop\prepare-tools.ps1 -FromRuntime "$env:LOCALAPPDATA\Programs\YQVideoDownloader\runtime"
+.\desktop\prepare-tools.ps1 -FromRuntime "D:\YQDownloader\runtime"
 ```
 
 构建脚本会将 Go 1.27.5 和 WebView2 SDK 1.0.4402.50 下载到临时构建缓存，验证归档摘要和 Microsoft DLL 签名。`-Cache` 可以指定其他目录。应用不依赖独立的本机网页服务。
@@ -43,9 +43,11 @@ Get-ChildItem -LiteralPath "$stage\assets"
 
 该命令下载并校验 Inno Setup 7.1.1，运行测试并生成本地安装包、小型下载器、校验文件及说明。它使用全新的输出目录，默认不会签署更新清单，也不会上传任何文件。独立下载器的默认下载来源仍是项目的 GitHub 正式版。要测试自己的本地构建，请使用本地生成的 Setup 文件。
 
-[setup.iss](release/setup.iss) 负责目录校验与安装流程，[wizard.iss](release/wizard.iss) 负责安装位置、进度和完成页。首次安装可选择新建或空目录，更新默认复用原位置。交互式更换位置时，向导确认后检查新目录的空间和写入权限，再调用已安装程序的卸载器。静默安装不会替用户确认更换位置。视频保存位置由应用单独管理。
+[setup.iss](release/setup.iss) 负责目录校验与安装流程，[wizard.iss](release/wizard.iss) 负责安装位置、进度和完成页，[location.iss](release/location.iss) 负责可调整大小的目录选择窗口。首次安装默认使用 `D:\YQDownloader`。选择盘符根目录时，向导会补上 `YQDownloader`，选择具体文件夹时保留所选路径。安装目标须为新建或空目录。
 
-安装测试使用隔离目录、独立应用标识和临时卸载项，验证默认路径、含中文和空格的自定义路径、快捷方式、非空目录保护、运行中保护、覆盖安装、卸载和用户文件保留。带上 `-TestUI` 会操作独立的测试向导，检查取消迁移、旧文件被占用后重试和换目录安装，并在自选路径中测试应用。测试结束后检查临时卸载项是否已移除。
+更新默认复用原位置。交互式更换位置时，向导确认后检查新目录的空间和写入权限，再调用已安装程序的卸载器。静默安装不会替用户确认更换位置。视频保存位置由应用单独管理。
+
+安装测试使用隔离目录、独立应用标识和临时卸载项，验证含中文和空格的自定义路径、快捷方式、非空目录保护、运行中保护、覆盖安装、卸载和用户文件保留。带上 `-TestUI` 会操作独立的测试向导，检查首次安装路径、目录窗口尺寸、盘符补全、重复选择和取消操作，再验证取消迁移、旧文件被占用后重试和换目录安装，并在自选路径中测试应用。测试结束后检查临时卸载项是否已移除。
 
 ## 离线组装免安装版
 

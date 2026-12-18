@@ -53,13 +53,14 @@ function Invoke-YQTestUninstall([string]$Step) {
         @(Get-ChildItem -LiteralPath $testRoot -Recurse -Filter '*.lnk').Count -ne 0) { throw 'Uninstall left application registrations' }
 }
 
-# Exercise both the original default and a different path with spaces and CJK text.
+# Check the real first-run path before installing anything in the private fixture.
+$moveTarget=Join-Path $testRoot '迁移 测试\YQ'
+if ($TestUI) { & "$PSScriptRoot\wizard-ui.ps1" -CheckLocation }
 $expectedUninstaller = Join-Path $install 'maintenance\unins000.exe'
-if ((Invoke-YQTestWizard $installer 'default') -ne 0) { throw 'Default installation failed.' }
+if ((Invoke-YQTestWizard $installer 'default' @('/DIR="'+$install+'"')) -ne 0) { throw 'Initial installation failed.' }
 Test-YQRegistration
 Test-YQInstalledFiles
 if ($TestUI) {
-    $moveTarget=Join-Path $testRoot '迁移 测试\YQ'
     $note=Join-Path $install 'my.note'
     [IO.File]::WriteAllText($note,'test-data')
     & "$PSScriptRoot\wizard-ui.ps1"
