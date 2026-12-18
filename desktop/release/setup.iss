@@ -93,13 +93,15 @@ ExitSetupMessage=确定要退出安装吗？
 FinishedHeadingLabel=安装完成
 SetupAppRunningError=请先退出 %1，包括托盘中的窗口。
 UninstallAppRunningError=请先退出 %1，包括托盘中的窗口。
-ConfirmUninstall=要卸载 %1 吗？%n%n将保留视频、个人设置和未完成的任务。
+ConfirmUninstall=确认卸载 %1？%n%n将移除程序及快捷方式，自动清除未完成的任务和临时文件。个人设置、下载历史记录和登录信息按上一步的选择处理。已下载的视频、音频和附件会保留。
 UninstalledAll=已卸载 %1。
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"
 
 [Files]
+Source: "{#SmallLogo}"; DestDir: "{app}\maintenance"; DestName: "brand.png"; Flags: ignoreversion
+Source: "{#LoginCleaner}"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "{#Payload}\{#ExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\{#ExeName}.config"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -130,6 +132,7 @@ Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Description: "启动 {#Title}
 
 [Code]
 #include "wizard.iss"
+#include "uninstall.iss"
 
 function CanCreateDesktopLink(): Boolean;
 begin
@@ -244,7 +247,7 @@ begin
   Result := '无法移除旧版，请关闭占用安装文件的程序后重试。';
   WizardForm.Enabled := False;
   try
-    if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', ExpandConstant('{tmp}'),
+    if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /YQMIGRATE=1 /YQCLEARLOGINS=0', ExpandConstant('{tmp}'),
       SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then Exit;
   finally
     WizardForm.Enabled := True;
@@ -264,7 +267,7 @@ begin
   if (Error = '') and (Previous <> '') and not PathSame(Previous, RemoveBackslashUnlessRoot(WizardDirValue)) then
   begin
     Result := SuppressibleMsgBox('要更换安装位置吗？' + #13#10#13#10 +
-      '将卸载原目录中的程序，保留视频、个人设置和未完成的任务。' + #13#10 +
+      '只移动程序，保留下载文件、未完成的任务和所有个人数据。' + #13#10 +
       MinimizePathName(Previous, WizardForm.Font, ScaleX(320)),
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
     if not Result then Exit;

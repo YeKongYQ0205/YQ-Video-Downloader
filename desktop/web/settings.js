@@ -183,6 +183,13 @@ function initMediaProfiles(read,fill,changed) {
     const standard=mediaPresets.standard;
     entries.set('standard',standard);
     select.replaceChildren(new Option(standard.name,'standard'));
+    // Keep room for the disclosure arrow even with a 24-character profile.
+    if ('HTMLSelectedContentElement' in window) {
+      const face=document.createElement('button');
+      face.type='button';
+      face.append(document.createElement('selectedcontent'));
+      select.prepend(face);
+    }
     if (!profiles.length) return;
     const mine=document.createElement('optgroup');
     mine.label='我的预设';
@@ -259,10 +266,92 @@ function initMediaProfiles(read,fill,changed) {
   };
 }
 
+// The about page owns both confirmation steps. Only a fresh reply from the
+// host can arm step two. Reopening the dialog always starts over.
+function initUninstall() {
+  const dialog=$('uninstallDialog'), consent=$('acknowledgeUninstall');
+  const review=$('reviewUninstall'), finish=$('finishUninstall');
+  const clear=$('clearLogins'), clearSettings=$('clearSettings'), clearHistory=$('clearHistory');
+  const choices=[clearSettings,clearHistory,clear];
+  function describeLoginChoice() {
+    text('clearLoginsHint',clear.checked?'仅清除本机 YQ 保存的登录状态，不影响浏览器。':'保留登录信息，重新安装后可能仍可直接使用账号。');
+  }
+  for(const choice of choices) choice.onchange=()=>{
+    describeLoginChoice();
+    consent.checked=false;
+    finish.disabled=true;
+  };
+  let ticket='';
+  function step(last) {
+    text('uninstallTitle',last?'确认退出并卸载？':'卸载 YQ视频下载器？');
+    text('uninstallStep','v'+updates.version+'  ·  '+(last?'最后确认':'第 1 步，共 2 步'));
+    show('uninstallDraft',!!$('links').value.trim());
+    show('uninstallConsent',last);
+    review.hidden=last;
+    review.disabled=last;
+    finish.hidden=!last;
+    finish.disabled=true;
+    consent.checked=false;
+  }
+  function cancel() {
+    ticket='';
+    dialog.close();
+    post('cancelUninstall');
+  }
+  function allowed() {
+    const reason=maintenanceBlock();
+    if (!reason && updates.installed && model.side && !$('aboutOptions').hidden) return true;
+    if (dialog.open) cancel();
+    if (reason) note(reason);
+    return false;
+  }
+  $('uninstall').onclick=()=>{
+    if (document.querySelector('dialog[open]') || !allowed()) return;
+    ticket='';
+    for(const choice of choices) {
+      choice.checked=true;
+      choice.disabled=false;
+    }
+    consent.disabled=false;
+    describeLoginChoice();
+    step(false);
+    dialog.showModal();
+  };
+  dialog.oncancel=e=>{e.preventDefault();cancel();};
+  $('cancelUninstall').onclick=$('closeUninstall').onclick=cancel;
+  review.onclick=()=>{
+    if (!dialog.open || review.hidden || !allowed()) return;
+    review.disabled=true;
+    post('reviewUninstall');
+  };
+  consent.onchange=()=>{finish.disabled=!ticket || !consent.checked;};
+  finish.onclick=()=>{
+    if (!dialog.open || finish.hidden || !ticket || !consent.checked || !allowed()) return;
+    finish.disabled=consent.disabled=true;
+    for(const choice of choices) choice.disabled=true;
+    post('uninstall',{ticket,confirmed:true,clearSettings:clearSettings.checked,
+      clearHistory:clearHistory.checked,clearLogins:clear.checked});
+    ticket='';
+  };
+  return s=>{
+    if (s.ticket && dialog.open && review.disabled && !review.hidden && allowed()) {
+      ticket=s.ticket;
+      step(true);
+      $('cancelUninstall').focus();
+    } else if (!s.ticket) {
+      ticket='';
+      consent.disabled=false;
+      dialog.close();
+      if (s.message) note(s.message);
+    }
+  };
+}
+
 // 下载设置、下载内容、通用和更新偏好共享草稿。账号和站点授权仍由各自的确认流程管理。
 function initSettings() {
   const radios=name=>[...document.querySelectorAll('input[name='+name+']')];
   const modes=radios('mode'), qualities=radios('quality'), languages=radios('subtitles'), themes=radios('theme');
+  const closeActions=radios('closeAction');
   const count=$('concurrency'), leave=$('leaveSettings');
   const policyHelp={
     ask:'发现已保存的项目时，逐项选择跳过或另存一份。',
@@ -279,7 +368,8 @@ function initSettings() {
       subtitles:$('withSubtitles').checked?languages.filter(el=>el.checked).map(el=>el.value):[],
       audioQuality:$('audioQuality').value,profiles:profiles.profiles,
       autoResolve:$('autoResolve').checked,resolveScope:$('resolveScope').value,autoUpdate:$('aboutAutoUpdate').checked,
-      theme:themes.find(r=>r.checked).value,notify:$('notify').checked,concurrency:count.valueAsNumber,
+      theme:themes.find(r=>r.checked).value,closeAction:closeActions.find(r=>r.checked).value,
+      notify:$('notify').checked,concurrency:count.valueAsNumber,
       naming:$('naming').value.trim(),repeatPolicy:$('repeatPolicy').value};
   }
   function mark(value) {
@@ -337,6 +427,7 @@ function initSettings() {
     $('more').disabled=draft.concurrency>=8;
     $('naming').setAttribute('aria-invalid',String(!!nameError));
     text('repeatHint',policyHelp[draft.repeatPolicy]);
+    text('closeHint',draft.closeAction==='tray'?'隐藏后继续下载，右键点击托盘图标可退出。':'正在下载或有未保存的设置时，退出前会先询问。');
     text('audioHint',draft.audioQuality==='best'?'优先无损或高码率音轨，解析后可逐项改选。':
       '优先选择最接近 '+draft.audioQuality+' kbps 的独立音轨。手选优先，混流沿用原声。');
     text('outputHint',draft.mode==='audio'?'保存为 M4A。没有独立音轨时先下载视频再提取。':
@@ -349,7 +440,7 @@ function initSettings() {
     const media=!!mediaError || draft.mode!==prefs.mode || draft.quality!==prefs.quality || draft.codec!==prefs.codec ||
       draft.audioQuality!==prefs.audioQuality || JSON.stringify(draft.profiles)!==JSON.stringify(prefs.profiles) ||
       draft.cover!==prefs.cover || draft.subtitles.join()!==prefs.subtitles.join();
-    const general=draft.theme!==prefs.theme || draft.notify!==prefs.notify ||
+    const general=draft.theme!==prefs.theme || draft.closeAction!==prefs.closeAction || draft.notify!==prefs.notify ||
       draft.autoResolve!==prefs.autoResolve || draft.resolveScope!==prefs.resolveScope;
     const about=draft.autoUpdate!==prefs.autoUpdate;
     $('downloadTab').classList.toggle('modified',downloads);
@@ -378,6 +469,7 @@ function initSettings() {
     profiles.load(prefs.profiles);
     fillMedia(prefs);
     for (const radio of themes) radio.checked=radio.value===prefs.theme;
+    for (const radio of closeActions) radio.checked=radio.value===prefs.closeAction;
     $('notify').checked=prefs.notify;
     $('autoResolve').checked=prefs.autoResolve;
     $('resolveScope').value=prefs.resolveScope;
@@ -454,7 +546,7 @@ function initSettings() {
   $('saveSettings').onclick=()=>{const done=onLeave;leave.close();save(done);};
   // WebView can deliver the previous close event after a second prompt opens.
   leave.onclose=()=>{if (!leave.open) onLeave=null;};
-  for (const el of [...modes,...qualities,$('cover'),$('codec'),$('audioQuality'),$('notify'),$('repeatPolicy'),
+  for (const el of [...modes,...qualities,...closeActions,$('cover'),$('codec'),$('audioQuality'),$('notify'),$('repeatPolicy'),
     $('autoResolve'),$('resolveScope'),$('aboutAutoUpdate')]) el.onchange=update;
   for (const el of themes) el.onchange=()=>{syncTheme();update();};
   $('withSubtitles').onchange=e=>{

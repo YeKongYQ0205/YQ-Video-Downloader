@@ -103,7 +103,30 @@ namespace YQDesktop
                     if (phase == "media") await TestMediaOptions();
                     else if (phase == "destination" || phase == "destination-restart") await TestDownloadDestination();
                     else if (phase == "tracks") await TestAudioTracks();
-                    else if (phase == "layout") await TestLayouts();
+                    else if (phase == "layout")
+                    {
+                        await TestLayouts();
+                        Close();
+                        if (Visible || !tray.Visible) throw new Exception("Idle window did not hide to tray");
+                        trayMenu.Items[0].PerformClick();
+                        if (!Visible) throw new Exception("Tray command did not show main window");
+                        await ClickUI("#settings");
+                        await ClickUI("#aboutTab");
+                        // Stale view state must not allow a portable copy to launch another installation.
+                        await Script("receiveUpdate({phase:'info',version:updates.version,installed:true})");
+                        await ClickUI("#uninstall");
+                        await ClickUI("#reviewUninstall");
+                        await Wait("missing local uninstaller clears stale entry", @"!updates.installed && $('uninstallRow').hidden &&
+                            !$('uninstallDialog').open && $('note').textContent.includes('没有找到卸载程序')");
+                        if (uninstallTicket != null || Program.AfterExit != null) throw new Exception("Unexpected maintenance handoff");
+                        await Script("note()");
+                        await ClickUI("#generalTab");
+                        await ClickUI("input[name=closeAction][value=exit]+span");
+                        await ClickUI("#applyOutput");
+                        await Wait("explicit exit while idle", "!settings.dirty && prefs.closeAction==='exit'");
+                        await Snapshot("close-exit");
+                        if (closeToTray || exitConfirmed) throw new Exception("Unexpected idle exit guard");
+                    }
                     else if (phase == "plan") await TestPlans();
                     else if (phase == "multi-restart") await TestMultipleRestart();
                     else if (phase == "douyin-live") await TestLiveDouyin();
@@ -117,8 +140,10 @@ namespace YQDesktop
                     else await TestBiliSession();
                     await Wait("no renderer errors", "testErrors.length===0");
                     Log("PASS");
-                    exitConfirmed = true;
+                    // End the layout case with an ordinary X after saving the exit preference.
+                    exitConfirmed = phase != "layout";
                     Close();
+                    if (!closing) throw new Exception("Idle window did not exit");
                 }
                 else if (phase.StartsWith("online-")) await OnlineSession();
                 else if (phase == "first") await FirstSession();
@@ -407,8 +432,10 @@ namespace YQDesktop
             await Wait("batch-specific naming and default ask", @"$('batchPolicy').value==='ask' && !$('batchRepeat').hidden &&
                 $('destinationExample').textContent.includes('样例 - 01 - plan-a')");
             await Snapshot("phase1-batch");
+            await OpenPicker("#batchPolicy","batch-policy");
             await ClickUI("#confirmDestination");
             await Wait("no partial selection without a decision", "$('repeatDialog').open && $('applyRepeat').disabled && $('repeatList').childElementCount===2");
+            await OpenPicker("#repeatList select","duplicate-options");
             await Script(@"window.decideDuplicate=(n,value)=>{const el=$('repeatList').querySelectorAll('select')[n];
                 el.value=value;el.dispatchEvent(new Event('change'))};decideDuplicate(0,'skip')");
             await Wait("second item awaits a choice", "$('applyRepeat').disabled");
@@ -478,19 +505,104 @@ namespace YQDesktop
 
         private async Task InstalledSession()
         {
-            await Wait("installer detected", "updates.installed && !$('uninstall').hidden");
+            string id = Environment.GetEnvironmentVariable("YQ_TEST_KEY");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\AYQTest[a-f0-9]{32}\z") ||
+                BuildInfo.AppId!=id || Directory.GetParent(Program.Profile).Name!=id ||
+                !Application.ExecutablePath.StartsWith(Directory.GetParent(Program.Profile).FullName+"\\",StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Expected an isolated test installation");
+            await Wait("installer detected", "updates.installed && !$('uninstall').hidden && !$('offlineAbout').hidden");
             await ClickUI("#checkUpdate");
-            await Wait("maintenance accessible offline", "updates.phase==='current' && !$('uninstall').disabled");
-            await ClickUI("#uninstall");
-            await Wait("uninstall needs confirmation", "$('confirm').open && model.confirm?.type==='maintenance' && $('confirmText').textContent.includes('未完成任务')");
-            await Snapshot("installed-confirm");
-            await ClickUI("#keep");
-            await Wait("uninstall can be cancelled", "!$('confirm').open && $('updateDialog').open");
-            if (Program.AfterExit!=null || RegisteredUninstaller()==null) throw new Exception("Unexpected uninstall command");
+            await Wait("no uninstall button in updates", "updates.phase==='current' && !$('updateDialog').textContent.includes('卸载') && !$('updateDialog').querySelector('#uninstall')");
+            await Snapshot("updates");
             await ClickUI("#closeUpdate");
-            Log("PASS");
-            exitConfirmed=true;
+            await ClickUI("#offlineAbout");
+            await Wait("about accessible without engine", "!$('aboutOptions').hidden && $('aboutOptions').contains($('uninstall'))");
+            await Wait("installed about page fits at normal size", @"innerHeight<660 || innerWidth<970 ||
+                $('aboutOptions').scrollHeight<=$('aboutOptions').clientHeight+1",3);
+            await Snapshot("installed-about");
+            await ClickUI("#aboutAutoUpdate");
+            await ClickUI("#uninstall");
+            await Wait("settings must be saved first", "settings.dirty && !$('uninstallDialog').open && $('note').textContent.includes('设置')");
+            await ClickUI("#cancelOutput");
+            await Script("post('uninstall',{confirmed:true})");
+            await Wait("one-step legacy message rejected", "$('note').textContent.includes('确认已失效')");
+            await Script("note()");
+            await ClickUI("#uninstall");
+            await Wait("first review defaults to cancel and three checked options", @"$('uninstallDialog').open &&
+                $('uninstallSummary').textContent.includes('未完成的任务和临时文件') && $('uninstallSummary').textContent.includes('已下载的视频') &&
+                $('uninstallSummary').querySelectorAll('input').length===3 && $('clearSettings').checked && $('clearHistory').checked &&
+                document.activeElement===$('cancelUninstall') && $('finishUninstall').hidden && !$('reviewUninstall').hidden &&
+                $('clearLogins').checked && !$('acknowledgeUninstall').checked && $('clearLogins').labels[0].textContent.includes('bilibili 和抖音')");
+            await Snapshot("uninstall-first");
+            await ClickUI("#clearSettings");
+            await ClickUI("#clearHistory");
+            await ClickUI("#clearLogins");
+            await ClickUI("#reviewUninstall");
+            await Wait("all three choices survive review without confirming removal", @"!$('uninstallConsent').hidden &&
+                !$('clearSettings').checked && !$('clearHistory').checked &&
+                !$('clearLogins').checked && !$('acknowledgeUninstall').checked && $('finishUninstall').disabled");
+            await Snapshot("uninstall-keep");
+            await ClickUI("#closeUninstall");
+            await Wait("X cancels review", "!$('uninstallDialog').open && !$('aboutOptions').hidden");
+            await ClickUI("#uninstall");
+            await Script("$('uninstallDialog').dispatchEvent(new Event('cancel',{cancelable:true}))");
+            await Wait("Escape cancels review", "!$('uninstallDialog').open && !$('aboutOptions').hidden");
+            await ClickUI("#uninstall");
+            await Script("$('reviewUninstall').click();$('reviewUninstall').click();$('finishUninstall').click()");
+            await Wait("double click cannot confirm", @"!$('uninstallConsent').hidden && $('clearLogins').checked && $('finishUninstall').disabled &&
+                $('clearSettings').checked && $('clearHistory').checked &&
+                !$('acknowledgeUninstall').checked && document.activeElement===$('cancelUninstall')");
+            await Snapshot("uninstall-final");
+            await ClickUI("#acknowledgeUninstall");
+            await Wait("explicit acknowledgement enables uninstall", "!$('finishUninstall').disabled");
+            await ClickUI("#clearSettings");
+            await Wait("changing data choices resets confirmation", @"!$('acknowledgeUninstall').checked && $('finishUninstall').disabled &&
+                !$('clearSettings').checked && $('clearHistory').checked && $('clearLogins').checked");
+            await ClickUI("#cancelUninstall");
+            await Wait("cancel keeps application", "!$('uninstallDialog').open && !$('aboutOptions').hidden");
+            await ClickUI("#uninstall");
+            await ClickUI("#reviewUninstall");
+            await Wait("previous consent not retained", "!$('finishUninstall').hidden && $('finishUninstall').disabled");
+            await ClickUI("#acknowledgeUninstall");
             Close();
+            if (Visible || !tray.Visible || uninstallTicket!=null) throw new Exception("Hide did not invalidate the confirmation");
+            Restore();
+            await Wait("tray restore cancels pending uninstall", "!$('uninstallDialog').open");
+            if (Program.AfterExit!=null || RegisteredUninstaller()==null) throw new Exception("Unexpected uninstall command");
+            await ClickUI("#generalTab");
+            await ClickUI("input[name=theme][value=light]+span");
+            await ClickUI("#applyOutput");
+            await ClickUI("#aboutTab");
+            Size initialSize=Size;
+            Size=MinimumSize;
+            await Task.Delay(300);
+            await Script("$('links').value='https://fixture.example.test/';$('uninstall').scrollIntoView({block:'nearest'})");
+            await ClickUI("#uninstall");
+            await ClickUI("#reviewUninstall");
+            await Wait("minimum size confirmation fits with draft warning", @"!$('uninstallConsent').hidden && !$('uninstallDraft').hidden && document.documentElement.dataset.theme==='light' &&
+                $('uninstallDialog').scrollHeight<=$('uninstallDialog').clientHeight+1 && $('finishUninstall').getBoundingClientRect().bottom<=innerHeight",3);
+            await Snapshot("uninstall-small-light");
+            await ClickUI("#cancelUninstall");
+            await Script("$('links').value=''");
+            Size=initialSize;
+            await ClickUI("#generalTab");
+            await ClickUI("input[name=theme][value=dark]+span");
+            await ClickUI("#applyOutput");
+            await ClickUI("#aboutTab");
+            await ClickUI("#uninstall");
+            await ClickUI("#reviewUninstall");
+            await Wait("last confirmation", "!$('uninstallConsent').hidden && $('clearLogins').checked && $('clearSettings').checked && $('clearHistory').checked && $('finishUninstall').disabled");
+            if (Environment.GetEnvironmentVariable("YQ_TEST_KEEP_LOGINS") == "1")
+            {
+                await ClickUI("#clearLogins");
+                await ClickUI("#clearHistory");
+            }
+            await ClickUI("#acknowledgeUninstall");
+            await Snapshot("uninstall-checked");
+            Log("PASS");
+            await ClickUI("#finishUninstall");
+            await Task.Delay(5000);
+            throw new Exception("Confirmed uninstall did not exit");
         }
 
         private async Task OnlineSession()
@@ -592,7 +704,7 @@ namespace YQDesktop
             await TestLinkDrops();
             await ClickUI("#checkUpdate");
             await Wait("local update check", "$('updateDialog').open && updates.phase==='current' && $('version').textContent==='v'+updates.version");
-            await Wait("portable build omits uninstall entry", "$('uninstall').hidden && $('autoUpdate').checked");
+            await Wait("portable build omits uninstall entry", "$('uninstallRow').hidden && $('uninstall').hidden && !$('updateDialog').querySelector('#uninstall') && $('autoUpdate').checked");
             await ClickUI("#autoUpdate");
             await Snapshot("01-updates");
             await Script("receiveUpdate({phase:'available',latest:(Number(updates.version.split('.')[0])+1)+'.0.0',total:10485760,notes:'下载管理\\n改进下载体验'})");
@@ -667,7 +779,9 @@ namespace YQDesktop
             await ClickUI("#settings");
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value=dark]");
+            await ClickUI("input[name=closeAction][value=exit]+span");
             await ClickUI("#applyOutput");
+            await Wait("save explicit exit preference", "prefs.closeAction==='exit' && !settings.dirty");
             await ClickUI("#closeSide");
             await Search("/list?page=4", 2);
             await Wait("empty selection disables resolution", "$('resolve').disabled && $('resolve').title.includes('勾选')");
@@ -765,11 +879,13 @@ namespace YQDesktop
             await Wait("checkpoint restored on new launch", "model.state.status==='paused' && model.state.removed===1 && model.state.items?.length===1");
             await VerifyPartial("restart");
             await Wait("saved preferences", "prefs.quality==='720' && prefs.concurrency===4 && prefs.theme==='dark'");
+            await Wait("saved X behavior survives restart", "prefs.closeAction==='exit'");
+            if (closeToTray) throw new Exception("Restart ignored saved exit preference");
             await Wait("automatic update preference saved", "!$('autoUpdate').checked");
             await Wait("automation, quality and profiles survive restart", @"prefs.autoResolve && prefs.resolveScope==='all' &&
                 prefs.audioQuality==='128' && prefs.profiles.length===1 && prefs.profiles[0].name==='跨次听课' &&
                 prefs.profiles[0].mode==='audio' && prefs.profiles[0].audioQuality==='64'");
-            await Script("saveOptions({autoResolve:false,resolveScope:'selected',audioQuality:'best',profiles:[]})");
+            await Script("saveOptions({autoResolve:false,resolveScope:'selected',audioQuality:'best',profiles:[],closeAction:'tray'})");
             await Snapshot("09-restart");
             await ClickUI("#toggle");
             await Wait("resumed to completion", "model.state.status==='done' && model.state.completed===1", 65);
@@ -787,8 +903,10 @@ namespace YQDesktop
             await ClickUI("#clearDone");
             await Wait("clear final receipt returns to idle","model.state.status==='idle' && model.screen==='compose' && batches.size===0");
             await Wait("no renderer errors", "testErrors.length===0");
-            Log("PASS");
             Close();
+            if (Visible || !tray.Visible) throw new Exception("Expected X to hide idle window");
+            Log("PASS");
+            trayMenu.Items[2].PerformClick();
         }
 
         private async Task<string> SelectedCheckpoint()

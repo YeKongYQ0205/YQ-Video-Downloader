@@ -23,12 +23,12 @@ namespace YQDesktop
         };
         private readonly WebView2 web = new WebView2();
         private readonly NotifyIcon tray = new NotifyIcon();
-        private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        private readonly TrayMenu trayMenu;
         private readonly Label loading = new Label();
         private Engine engine;
         private bool busy, ready, closing, blocked, exitConfirmed, picking, settingsDirty;
         private int generation;
-        private bool darkTheme=true;
+        private bool darkTheme=true, closeToTray=true;
         private int pendingStarts;
         private readonly HashSet<string> notified = new HashSet<string>(StringComparer.Ordinal);
         private FormWindowState visibleState = FormWindowState.Normal;
@@ -58,9 +58,7 @@ namespace YQDesktop
             loading.BringToFront();
             tray.Icon = Icon;
             tray.Text = Program.Name;
-            trayMenu.Items.Add("显示主窗口", null, delegate { Restore(); });
-            trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add("退出", null, delegate { Restore(); Close(); });
+            trayMenu = new TrayMenu(Font, Restore, ExitFromTray);
             tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Restore(); };
             tray.BalloonTipClicked += delegate { Restore(); };
@@ -80,6 +78,7 @@ namespace YQDesktop
         private void UseTheme(bool dark)
         {
             darkTheme = dark;
+            trayMenu.SetTheme(dark);
             if (douyin != null) douyin.SetTheme(dark);
             int value = dark ? 1 : 0;
             DwmSetWindowAttribute(Handle, 20, ref value, sizeof(int));
@@ -93,7 +92,7 @@ namespace YQDesktop
             try
             {
                 CoreWebView2Environment.SetLoaderDllFolderPath(Program.Bin);
-                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, "WebView2"));
+                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, ProfilePaths.Main));
                 if (closing) return;
                 await web.EnsureCoreWebView2Async(env);
                 if (closing) return;
@@ -193,6 +192,7 @@ namespace YQDesktop
             string action = token as string;
             if (action == "ready" && !ready)
             {
+                closeToTray = !data.TryGetValue("closeAction", out token) || !object.Equals(token, "exit");
                 ready = true;
                 loading.Hide();
                 web.Focus();
@@ -248,6 +248,10 @@ namespace YQDesktop
                     return;
                 case "theme":
                     if (data.TryGetValue("dark", out token) && token is bool) UseTheme((bool)token);
+                    return;
+                case "closeAction":
+                    if (data.TryGetValue("value", out token) && (object.Equals(token,"exit") || object.Equals(token,"tray")))
+                        closeToTray = object.Equals(token,"tray");
                     return;
                 case "tray": HideInTray(); return;
                 case "exit":
@@ -395,9 +399,28 @@ namespace YQDesktop
         private void HideInTray()
         {
             if (picking) return;
+            CancelUninstall();
             tray.Visible = true;
             if (WindowState != FormWindowState.Minimized) visibleState = WindowState;
             Hide();
+        }
+
+        // This command always requests a real exit, regardless of the X preference.
+        // A cancelled prompt must not change the next window close.
+        private void ExitFromTray()
+        {
+            if (picking || busy || settingsDirty) Restore();
+            if (!CanExit()) return;
+            exitConfirmed = true;
+            Close();
+        }
+
+        private bool CanExit()
+        {
+            if (picking) return false;
+            if (!ready || (!busy && !settingsDirty)) return true;
+            Send(new { status = "closing", busy });
+            return false;
         }
 
         private void Restore()
@@ -427,13 +450,13 @@ namespace YQDesktop
         {
             if (!closing && e.CloseReason == CloseReason.UserClosing && !exitConfirmed)
             {
-                if (picking) { e.Cancel = true; return; }
-                if ((busy || settingsDirty) && ready)
+                if (closeToTray)
                 {
                     e.Cancel = true;
-                    Send(new { status = "closing", busy = busy });
+                    HideInTray();
                     return;
                 }
+                if (!CanExit()) { e.Cancel = true; return; }
             }
             closing = true;
             StopMaintenance();

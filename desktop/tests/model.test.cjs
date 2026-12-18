@@ -41,13 +41,20 @@ test('Internet shortcuts only contribute their HTTP(S) target, never metadata',(
   assert.ok(parse(shortcutUrl(prefix+'URL=https://user:pass@test.invalid/')).error);
 });
 test('Preferences reject invalid or untrusted values',()=>{
-  const defaults={concurrency:5,quality:'best',theme:'dark',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,subtitles:[],codec:'',
+  const defaults={concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,subtitles:[],codec:'',
     audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true,profiles:[]};
   assert.deepEqual(preferences(null),defaults);
   assert.deepEqual(preferences({concurrency:9,quality:'4K',theme:'alt',notify:'true',biliSession:'yes'}),defaults);
-  const set={...defaults,concurrency:8,quality:'1080',theme:'system',notify:true,biliSession:true,douyinAccess:true};
+  const set={...defaults,concurrency:8,quality:'1080',theme:'system',closeAction:'exit',notify:true,biliSession:true,douyinAccess:true};
   assert.deepEqual(preferences(set),set);
   assert.deepEqual(preferences({...set,access:'login',account:'example'}),set);
+});
+test('关闭行为仅接受显式退出，旧配置与无效值都隐藏到托盘',()=>{
+  for (const closeAction of [undefined,null,0,true,'tray','EXIT','quit',['exit']])
+    assert.equal(preferences({theme:'light',closeAction}).closeAction,'tray');
+  const legacy=preferences({notify:true,theme:'light'});
+  assert.equal(legacy.closeAction,'tray');
+  assert.deepEqual(preferences({...legacy,closeAction:'exit'}),{...legacy,closeAction:'exit'});
 });
 test('下载内容偏好仅保留有效编码和字幕，自动模式与手选语言互斥',()=>{
   const {outputLabel}=require('../web/model.js');

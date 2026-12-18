@@ -17,6 +17,7 @@ namespace YQDesktop
         private ReleaseInfo available;
         private string package;
         private string lastNotice;
+        private string uninstallTicket;
 
         // Never execute a command string from a message or the registry.
         private static string RegisteredUninstaller()
@@ -47,6 +48,58 @@ namespace YQDesktop
         private void MaintenanceWarning(string message)
         {
             Send(new { status="update", phase="warning", message });
+        }
+
+        private void CancelUninstall(string message = null)
+        {
+            uninstallTicket = null;
+            Send(new { status="uninstall", message });
+        }
+
+        private void ReviewUninstall(bool final, Dictionary<string,object> data)
+        {
+            string ticket = uninstallTicket;
+            uninstallTicket = null;
+            object value, clearLogins = null, clearSettings = null, clearHistory = null;
+            if (final && (ticket == null || !data.TryGetValue("ticket", out value) || !object.Equals(value,ticket)
+                || !data.TryGetValue("confirmed", out value) || !object.Equals(value,true)
+                || !data.TryGetValue("clearLogins", out clearLogins) || !(clearLogins is bool)
+                || !data.TryGetValue("clearSettings", out clearSettings) || !(clearSettings is bool)
+                || !data.TryGetValue("clearHistory", out clearHistory) || !(clearHistory is bool)))
+            {
+                CancelUninstall("确认已失效，请重新开始卸载。");
+                return;
+            }
+            if (!Visible || settingsDirty || busy || picking || updateOperation != null || exitConfirmed)
+            {
+                CancelUninstall("请先保存或取消设置更改、暂停下载，并等待当前操作完成。");
+                return;
+            }
+            string exe = RegisteredUninstaller();
+            if (exe == null)
+            {
+                CancelUninstall("没有找到卸载程序，请使用 Windows 设置中的「已安装的应用」。");
+                DescribeInstallation();
+                return;
+            }
+            if (!final)
+            {
+                uninstallTicket = Guid.NewGuid().ToString("N");
+                Send(new { status="uninstall", ticket=uninstallTicket });
+                return;
+            }
+            // Both confirmations have completed. Inno shows the branded progress
+            // window and errors, without a third Yes/No box or a forced restart.
+            var launch = new ProcessStartInfo(exe, "/SILENT /NORESTART /YQTHEME=" + (darkTheme ? "dark" : "light")
+                + " /YQCLEARLOGINS=" + ((bool)clearLogins ? "1" : "0")
+                + " /YQCLEARSETTINGS=" + ((bool)clearSettings ? "1" : "0")
+                + " /YQCLEARHISTORY=" + ((bool)clearHistory ? "1" : "0"))
+            {
+                UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(exe)
+            };
+            Program.AfterExit = delegate { using (Process.Start(launch)) { } };
+            exitConfirmed = true;
+            Dispatch(Close);
         }
 
         private void ShowGuide()
@@ -96,35 +149,29 @@ namespace YQDesktop
                 case "releaseHistory":
                     OpenProjectPage(action == "feedback");
                     return true;
-                case "installUpdate":
+                case "cancelUninstall":
+                    uninstallTicket = null;
+                    return true;
+                case "reviewUninstall":
                 case "uninstall":
+                    ReviewUninstall(action=="uninstall", data);
+                    return true;
+                case "installUpdate":
                     if (!data.TryGetValue("confirmed",out value) || !object.Equals(true,value)) return true;
-                    if (busy || picking || updateOperation != null)
+                    if (busy || picking || settingsDirty || updateOperation != null || exitConfirmed)
                     {
                         MaintenanceWarning("请先暂停下载或等待当前操作完成。");
                         return true;
                     }
-                    if (action == "uninstall")
+                    ReleaseInfo version = available;
+                    string path = package;
+                    if (version == null || !version.IsNew || !File.Exists(path))
                     {
-                        string exe = RegisteredUninstaller();
-                        if (exe == null) { MaintenanceWarning("没有找到卸载程序，请使用 Windows 设置中的「已安装的应用」。"); return true; }
-                        Program.AfterExit = delegate
-                        {
-                            using (Process.Start(new ProcessStartInfo(exe) { UseShellExecute=false, WorkingDirectory=Path.GetDirectoryName(exe) })) { }
-                        };
+                        package = null;
+                        Send(new { status="update",phase="error",message="安装包已失效，请重新检查更新。" });
+                        return true;
                     }
-                    else
-                    {
-                        ReleaseInfo version = available;
-                        string path = package;
-                        if (version == null || !version.IsNew || !File.Exists(path))
-                        {
-                            package = null;
-                            Send(new { status="update",phase="error",message="安装包已失效，请重新检查更新。" });
-                            return true;
-                        }
-                        Program.AfterExit = () => version.StartInstaller(path);
-                    }
+                    Program.AfterExit = () => version.StartInstaller(path);
                     exitConfirmed = true;
                     Dispatch(Close);
                     return true;

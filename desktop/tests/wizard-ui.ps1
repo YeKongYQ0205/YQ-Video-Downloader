@@ -1,9 +1,10 @@
 # Exercise only the child of the freshly compiled per-test Inno loader.
 # No global keystrokes, desktop clicks or interaction with other installations.
-param([switch]$CheckLocation)
+param([switch]$CheckLocation,[switch]$CheckRemoval,[switch]$Remove,[switch]$KeepAll)
 
 if ($testId -notmatch '^YQTest[a-f0-9]{32}$' -or [IO.Path]::GetFileName($testRoot) -ne $testId -or
-    $install -ne "$testRoot\Program" -or $moveTarget -ne "$testRoot\迁移 测试\YQ" -or
+    $install -ne $(if ($Remove) { "$testRoot\External" } else { "$testRoot\Program" }) -or
+    $moveTarget -ne "$testRoot\迁移 测试\YQ" -or
     [IO.Path]::GetDirectoryName($installer) -ne $testRoot -or
     [IO.Path]::GetFileName($installer) -ne "YQVideoDownloader-Setup-$($product.Version)-x64.exe") {
     throw 'Expected a private installer fixture.'
@@ -33,6 +34,8 @@ namespace YQTest {
             IntPtr hwnd,int msg,IntPtr w,IntPtr l,int flags,int ms,out IntPtr result);
         [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, int flags);
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+        [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+        [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         public struct Rect {
             public int Left, Top, Right, Bottom;
             public int Width { get { return Right-Left; } }
@@ -57,7 +60,7 @@ namespace YQTest {
                         var label=new StringBuilder(100);
                         GetClassName(child,label,100);
                         if (label.ToString()!=name) {
-                            if (!label.ToString().EndsWith("Button",StringComparison.Ordinal)) return true;
+                            if (!label.ToString().EndsWith("Button",StringComparison.Ordinal) && label.ToString()!="TNewCheckBox") return true;
                             IntPtr result;
                             if (SendMessageTimeout(child,13,(IntPtr)100,label,2,500,out result)==IntPtr.Zero ||
                                 label.ToString()!=name) return true;
@@ -74,6 +77,15 @@ namespace YQTest {
         }
         public void Click(string label) {
             if (!PostMessageW(Find(label),245,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Cannot click "+label);
+        }
+        public void CheckDataOptions(bool keep) {
+            foreach (var name in new[]{"清除个人设置（含下载预设和默认保存位置）","清除下载历史记录（含查重记录和最近保存位置）","清除本机 YQ 中 bilibili 和抖音的登录信息"}) {
+                var box=Find(name);
+                if (TreeMessage(box,0xF0,0,IntPtr.Zero)!=(IntPtr)1) throw new Exception("Wrong default: "+name);
+                if (!keep) continue;
+                TreeMessage(box,245,0,IntPtr.Zero);
+                if (TreeMessage(box,0xF0,0,IntPtr.Zero)!=IntPtr.Zero) throw new Exception("Cannot uncheck: "+name);
+            }
         }
         public void SetFolder(string path) {
             IntPtr result;
@@ -92,10 +104,19 @@ namespace YQTest {
             if (!GetClientRect(GetAncestor(Find(control),2),out r)) throw new Exception("Missing dialog");
             return r;
         }
+        public IntPtr Window(string control) { return GetAncestor(Find(control),2); }
+        public static Rect PixelSize(IntPtr window) {
+            IntPtr old=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            try {
+                Rect rect;
+                if (!GetClientRect(window,out rect)) throw new Exception("Missing dialog");
+                return rect;
+            } finally { SetThreadDpiAwarenessContext(old); }
+        }
         private static IntPtr TreeMessage(IntPtr tree,int message,int relation,IntPtr item) {
             IntPtr result;
             if (SendTreeMessage(tree,message,(IntPtr)relation,item,2,3000,out result)==IntPtr.Zero)
-                throw new TimeoutException("Folder tree is not responding");
+                throw new TimeoutException("Installer control is not responding");
             return result;
         }
         const int GetNextItem=0x110A, SelectItem=0x110B, Caret=9, Parent=3;
@@ -115,6 +136,56 @@ namespace YQTest {
     }
 }
 '@
+}
+
+if ($CheckRemoval -or $Remove) {
+    $exe=Join-Path $install 'maintenance\unins000.exe'
+    if ($exe -ne $expectedUninstaller -or (Get-ItemProperty -LiteralPath $reg).UninstallString.Trim('"') -ne $exe) {
+        throw 'Expected the registered uninstaller for this fixture.'
+    }
+    $steps=if ($Remove) { if ($KeepAll) {'keep'} else {'clear'} } else { 'cancel','decline' }
+    foreach ($step in $steps) {
+        $loader=Start-Process -FilePath $exe -ArgumentList '/NORESTART',('/LOG="'+$testRoot+'\'+$step+'.log"') -WorkingDirectory $testRoot -WindowStyle Hidden -PassThru
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 150
+            $child=Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($loader.Id) AND Name='_unins.tmp'" | Select-Object -First 1
+        } until ($child -or $loader.HasExited -or $clock.Elapsed.TotalSeconds -gt 20)
+        if (!$child) { throw 'No isolated uninstall process.' }
+        $wizard=[YQTest.Wizard]::new($child.ProcessId)
+        $wizard.CheckDataOptions($false)
+        if ($step -eq 'cancel') {
+            $window=$wizard.Window('继续')
+            $size=[YQTest.Wizard]::PixelSize($window)
+            $image=[Drawing.Bitmap]::new($size.Width,$size.Height)
+            $graphics=[Drawing.Graphics]::FromImage($image)
+            try {
+                $context=$graphics.GetHdc()
+                try { $captured=[YQTest.Wizard]::PrintWindow($window,$context,3) }
+                finally { $graphics.ReleaseHdc($context) }
+                if ($captured) { $image.Save("$testRoot\uninstall-review.png",[Drawing.Imaging.ImageFormat]::Png) }
+            } finally { $graphics.Dispose(); $image.Dispose() }
+            $wizard.CheckDataOptions($true)
+            $wizard.Click('取消')
+        } elseif ($step -eq 'decline') {
+            $wizard.Click('继续')
+            $wizard.Click('否(&N)')
+        } else {
+            if ($KeepAll) { $wizard.CheckDataOptions($true) }
+            $wizard.Click('继续')
+            $wizard.Click('是(&Y)')
+            $wizard.Click('确定')
+            if (!$loader.WaitForExit(15000) -or $loader.ExitCode -ne 0) {throw "Uninstall $step failed."}
+            Assert-YQTestRemoved
+            Write-Host "Verified external interactive uninstall ($step)."
+            return
+        }
+        if (!$loader.WaitForExit(15000) -or $loader.ExitCode -eq 0) { throw "Uninstall $step did not stop." }
+        Test-YQRegistration
+        Test-YQInstalledFiles
+    }
+    Write-Host 'Verified both cancellation paths for external interactive uninstall.'
+    return
 }
 
 $logName=if ($CheckLocation) {'first-run-ui.log'} else {'location-ui.log'}

@@ -1,3 +1,21 @@
+function New-YQLoginCleaner([string]$Folder,[hashtable]$Config,[switch]$Test) {
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    Write-YQBuildInfo -Product $Config -Target "$Folder\BuildInfo.cs"
+    $argsForCompiler=@('/nologo','/target:winexe','/platform:x64','/optimize+','/checked+','/codepage:65001','/warnaserror+',
+        "/out:$Folder\YQClearLogins.exe","/win32manifest:$cache\app.manifest",
+        '/reference:System.dll','/reference:System.Core.dll','/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',
+        "/reference:$portable\runtime\Microsoft.Web.WebView2.Core.dll",
+        "$Folder\BuildInfo.cs","$root\desktop\host\ProfilePaths.cs","$releaseDir\UninstallFiles.cs","$releaseDir\ClearLogins.cs")
+    if ($Test) {
+        $argsForCompiler+=@('/define:LOGIN_TEST',"$root\desktop\tests\LoginFixture.cs")
+        foreach ($dll in 'Microsoft.Web.WebView2.Core.dll','WebView2Loader.dll') {
+            Copy-Item -LiteralPath "$portable\runtime\$dll" -Destination $Folder
+        }
+    }
+    & $csc @argsForCompiler
+    if ($LASTEXITCODE -ne 0) { throw 'Login cleaner compiler failed' }
+}
+
 function Invoke-YQInstallerCompiler([string]$OutputDirectory, [string]$TestRoot, [string]$TestId) {
     $product = Import-PowerShellDataFile -LiteralPath "$releaseDir\Product.psd1"
     $appId = $product.AppId
@@ -11,6 +29,11 @@ function Invoke-YQInstallerCompiler([string]$OutputDirectory, [string]$TestRoot,
         $appId = $TestId
         $options += "--define=TestRoot=$TestRoot"
     }
+    $cleanerDir = if ($TestRoot) { Join-Path $TestRoot 'LoginTools' } else { Join-Path $stage 'Maintenance' }
+    $product.AppId=$appId
+    New-YQLoginCleaner -Folder $cleanerDir -Config $product -Test:([bool]$TestRoot)
+    $cleaner=Join-Path $cleanerDir 'YQClearLogins.exe'
+    $options+=@("--define=LoginCleaner=$cleaner","--define=LoginCleanerHash=$((Get-FileHash -LiteralPath $cleaner).Hash)")
     $options += @("--define=ApplicationId=$appId","$releaseDir\setup.iss")
     & "$compiler\ISCC.exe" @options
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }

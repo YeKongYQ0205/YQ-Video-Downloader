@@ -8,6 +8,7 @@ $install=Join-Path $testRoot 'Program'
 $installer=Join-Path $testRoot "YQVideoDownloader-Setup-$($product.Version)-x64.exe"
 if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $testRoot)) { throw 'Fixture already exists.' }
 New-Item -ItemType Directory -Path $testRoot | Out-Null
+. "$PSScriptRoot\uninstall-data.ps1"
 Invoke-YQInstallerCompiler $testRoot $testRoot $testId
 function Invoke-YQTestWizard([string]$Program,[string]$Step, [string[]]$Extra=@()) {
     $target=[IO.Path]::GetFullPath($Program)
@@ -24,7 +25,20 @@ function Test-YQInstalledFiles {
         if ((Get-FileHash -LiteralPath $path).Hash -ne $line.Substring(0,64)) { throw "Installed file mismatch: $path" }
     }
     if ((Get-FileHash -LiteralPath "$install\SHA256SUMS.txt").Hash -ne (Get-FileHash -LiteralPath "$portable\SHA256SUMS.txt").Hash) { throw 'Installed manifest mismatch.' }
-    Write-Host "Verified all $($manifest.Count+1) installed files"
+    if ((Get-FileHash -LiteralPath "$install\runtime\YQClearLogins.exe").Hash -ne
+        (Get-FileHash -LiteralPath "$testRoot\LoginTools\YQClearLogins.exe").Hash) { throw 'Installed login cleaner mismatch.' }
+    Write-Host "Verified all $($manifest.Count+1) portable files and the installed login cleaner."
+}
+function Test-YQLoginData([ValidateSet('--seed','--kept','--cleared','--settings-cleared','--logins-cleared')][string]$Action) {
+    $tools=Join-Path $testRoot 'LoginTools'
+    $worker=Start-Process -FilePath "$tools\YQClearLogins.exe" -ArgumentList $Action -WorkingDirectory $tools -WindowStyle Hidden -PassThru
+    if (!$worker.WaitForExit(70000) -or $worker.ExitCode -ne 0) { throw "Login fixture failed ($Action)." }
+    foreach ($site in 'BiliWebView2','DouyinWebView2') {
+        $mock=Join-Path $testRoot "LoginProfiles\$site\已下载的视频.mp4"
+        if ($Action -eq '--seed') { [IO.File]::WriteAllText($mock,'mock-video') }
+        if ([IO.File]::ReadAllText($mock) -ne 'mock-video') { throw 'A file stored beside the profile was changed.' }
+    }
+    Write-Host "Login fixture $Action verified both sites, main profile and mock downloads."
 }
 
 function Test-YQRegistration {
@@ -48,7 +62,10 @@ function Test-YQRegistration {
 }
 function Invoke-YQTestUninstall([string]$Step) {
     if ((Invoke-YQTestWizard $expectedUninstaller $Step) -ne 0) { throw 'Test uninstall failed' }
-    for ($count=0; $count -lt 20 -and (Test-Path -LiteralPath $expectedUninstaller);$count++) { Start-Sleep -Milliseconds 300 }
+    Assert-YQTestRemoved
+}
+function Assert-YQTestRemoved {
+    for ($count=0; $count -lt 200 -and (Test-Path -LiteralPath $expectedUninstaller);$count++) { Start-Sleep -Milliseconds 300 }
     if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $expectedUninstaller) -or
         @(Get-ChildItem -LiteralPath $testRoot -Recurse -Filter '*.lnk').Count -ne 0) { throw 'Uninstall left application registrations' }
 }
@@ -60,7 +77,26 @@ $expectedUninstaller = Join-Path $install 'maintenance\unins000.exe'
 if ((Invoke-YQTestWizard $installer 'default' @('/DIR="'+$install+'"')) -ne 0) { throw 'Initial installation failed.' }
 Test-YQRegistration
 Test-YQInstalledFiles
+Initialize-YQRemovalData
 if ($TestUI) {
+    Test-YQLoginData '--seed'
+    Test-YQLoginData '--kept'
+    # Force WebView2 to ignore the requested profile. The cleaner must refuse
+    # to operate on another folder and the uninstaller must stop before removal.
+    $previousFolder=$env:WEBVIEW2_USER_DATA_FOLDER
+    try {
+        $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $testRoot 'UnexpectedProfile'
+        if ((Invoke-YQTestWizard $expectedUninstaller 'refuse-redirect' @('/YQCLEARLOGINS=1','/YQCLEARHISTORY=1','/YQCLEARSETTINGS=1')) -eq 0) {
+            throw 'Uninstaller ignored login cleanup failure.'
+        }
+    } finally { $env:WEBVIEW2_USER_DATA_FOLDER=$previousFolder }
+    Test-YQRegistration
+    Test-YQInstalledFiles
+    Test-YQRemovalData
+    Test-YQLoginData '--kept'
+    & "$PSScriptRoot\wizard-ui.ps1" -CheckRemoval
+    Test-YQRemovalData
+    Test-YQLoginData '--kept'
     $note=Join-Path $install 'my.note'
     [IO.File]::WriteAllText($note,'test-data')
     & "$PSScriptRoot\wizard-ui.ps1"
@@ -69,11 +105,28 @@ if ($TestUI) {
     $expectedUninstaller=Join-Path $install 'maintenance\unins000.exe'
     Test-YQRegistration
     Test-YQInstalledFiles
+    Test-YQLoginData '--kept'
 }
+Test-YQRemovalData
 Invoke-YQTestUninstall 'remove-default'
+Test-YQRemovalData -Removed
 # Preflight may have created the new location before Setup recorded its files.
 if ((Test-Path -LiteralPath $install) -and
     (!$TestUI -or @(Get-ChildItem -LiteralPath $install -Force).Count)) { throw 'Default install left files.' }
+
+if ($TestUI) {
+    Test-YQLoginData '--kept'
+    $install=Join-Path $testRoot 'External'
+    $expectedUninstaller=Join-Path $install 'maintenance\unins000.exe'
+    foreach ($choice in 'keep','clear') {
+        if ((Invoke-YQTestWizard $installer "external-$choice" @('/DIR="'+$install+'"')) -ne 0) { throw 'Reinstallation failed.' }
+        Test-YQRegistration
+        Initialize-YQRemovalData
+        & "$PSScriptRoot\wizard-ui.ps1" -Remove -KeepAll:($choice -eq 'keep')
+        Test-YQRemovalData -Removed -Settings:($choice -eq 'clear') -History:($choice -eq 'clear')
+        if ($choice -eq 'keep') { Test-YQLoginData '--kept' } else { Test-YQLoginData '--cleared' }
+    }
+}
 
 $occupied = Join-Path $testRoot '已有文件'
 New-Item -ItemType Directory -Path $occupied | Out-Null
@@ -90,32 +143,53 @@ $expectedUninstaller = Join-Path $install 'maintenance\unins000.exe'
 New-Item -ItemType Directory -Path $install | Out-Null
 if ((Invoke-YQTestWizard $installer 'custom' @('/DIR="'+$install+'"')) -ne 0) { throw 'Custom installation failed.' }
 Test-YQInstalledFiles
+if ($TestUI) {
+    Test-YQLoginData '--seed'
+    Initialize-YQRemovalData
+    & "$PSScriptRoot\installed-ui.ps1" -KeepLogins
+    Assert-YQTestRemoved
+    Test-YQRemovalData -Removed -Settings
+    Test-YQLoginData '--settings-cleared'
+    if ((Invoke-YQTestWizard $installer 'custom-again' @('/DIR="'+$install+'"')) -ne 0) { throw 'Custom reinstallation failed.' }
+    Test-YQLoginData '--seed'
+}
+Initialize-YQRemovalData
 Test-YQOccupiedDirectory 'occupied-upgrade'
 $other = Join-Path $testRoot '未确认的安装位置'
 if ((Invoke-YQTestWizard $installer 'silent-move' @('/DIR="'+$other+'"')) -eq 0 -or
     (Test-Path -LiteralPath "$other\YQ视频下载器.exe")) { throw 'Silent setup relocated an existing installation.' }
 Write-Host 'Verified silent setup cannot confirm a location change.'
 Test-YQRegistration
-$preserve=@("$install\unrelated.note","$install\runtime\download.mp4","$testRoot\saved.settings","$testRoot\paused.queue")
-if ($TestUI) { & "$PSScriptRoot\installed-ui.ps1" }
+$preserve=@("$install\unrelated.note","$install\runtime\download.mp4")
 foreach ($item in $preserve) { [IO.File]::WriteAllText($item,'test-data') }
 $mutex = [Threading.Mutex]::new($false, "Local\$testId.AppRunning")
 try {
     if ((Invoke-YQTestWizard $installer 'busy') -eq 0) { throw 'Expected install to stop while a copy is running' }
-    if ((Invoke-YQTestWizard $expectedUninstaller 'busy-uninstall') -eq 0) { throw 'Expected uninstall to stop while a copy is running' }
+    if ((Invoke-YQTestWizard $expectedUninstaller 'busy-uninstall' @('/YQCLEARLOGINS=1')) -eq 0) { throw 'Expected uninstall to stop while a copy is running' }
     Write-Host 'Running app prevented install and uninstall.'
 } finally { $mutex.Dispose() }
+Test-YQRemovalData
 Test-YQInstalledFiles
 if ((Invoke-YQTestWizard $installer 'repair') -ne 0) { throw 'Repair installation failed' }
 Test-YQRegistration
 Test-YQInstalledFiles
 if (Test-Path -LiteralPath "$testRoot\Program\YQ视频下载器.exe") { throw 'Repair reverted to the default path.' }
 Write-Host 'Verified custom install location, shortcut targets, occupied directory protection and path reuse on repair.'
-Invoke-YQTestUninstall 'remove'
+Test-YQRemovalData
+if ($TestUI) {
+    Test-YQLoginData '--kept'
+    & "$PSScriptRoot\installed-ui.ps1"
+    Assert-YQTestRemoved
+    Test-YQRemovalData -Removed -Settings -History
+    Test-YQLoginData '--cleared'
+} else {
+    Invoke-YQTestUninstall 'remove'
+    Test-YQRemovalData -Removed
+}
 foreach ($item in $preserve) {
     if (!(Test-Path -LiteralPath $item) -or [IO.File]::ReadAllText($item) -ne 'test-data') { throw 'Unrelated item changed by installer' }
 }
 foreach ($file in (Get-ChildItem -LiteralPath $install -File -Recurse)) {
     if ($file.FullName -notin $preserve) { throw "Unexpected leftover: $($file.Name)" }
 }
-Write-Host 'Verified isolated uninstall, preserved mock download, unrelated file, settings and queue.'
+Write-Host 'Verified isolated uninstall, automatic task and temporary file cleanup, optional data and media preservation.'

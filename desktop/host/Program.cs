@@ -23,7 +23,7 @@ namespace YQDesktop
 #if UITEST
             Environment.GetEnvironmentVariable("YQ_TEST_PROFILE");
 #else
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DSH-Go", "VideoBatchDesktop");
+            ProfilePaths.DefaultRoot;
 #endif
         [STAThread]
         private static int Main()

@@ -177,6 +177,7 @@ function commitOptions(value) {
   prefs=value;
   showPreferences();
   if (prefs.theme!==previous.theme) syncTheme();
+  if (prefs.closeAction!==previous.closeAction) post('closeAction',{value:prefs.closeAction});
   if (prefs.concurrency!==previous.concurrency) post('limit',{concurrency:prefs.concurrency});
   if (prefs.autoUpdate!==previous.autoUpdate) $('autoUpdate').checked=prefs.autoUpdate;
   if (model.catalog && (prefs.autoResolve!==previous.autoResolve || prefs.resolveScope!==previous.resolveScope))
@@ -243,7 +244,7 @@ function settingsTab(tab) {
   settings.refreshActions();
 }
 function side(open,anchor) {
-  if (model.login || open && model.screen==='setup' || $('side').inert) return;
+  if (model.login || open && model.screen==='setup' && anchor!==$('offlineAbout') || $('side').inert) return;
   if (!open && settings.dirty) return settings.guard(()=>side(false));
   closeMenu();
   model.side=open;
@@ -257,7 +258,7 @@ function side(open,anchor) {
   }
   paintPage();
   if (open) {
-    settingsTab(anchor===$('outputOptions')?'media':anchor===$('account')?'account':'download');
+    settingsTab(anchor===$('offlineAbout')?'about':anchor===$('outputOptions')?'media':anchor===$('account')?'account':'download');
     $('pageTitle').focus();
   } else {
     model.returnTo?.focus({preventScroll:true});
@@ -1345,6 +1346,7 @@ function receive(s) {
   if (s.status==='folderDraft') {settings.receiveFolder(s);return;}
   if (s.status==='folderChoice') {receiveFolderChoice(s);return;}
   if (s.status==='update') {receiveUpdate(s);return;}
+  if (s.status==='uninstall') {receiveUninstall(s);return;}
   if (s.status==='guide') {showGuide(s.text);return;}
   if (s.status==='biliQR') {qrEvent(s);return;}
   if (s.status==='biliLogout') {
@@ -1463,6 +1465,7 @@ function receive(s) {
       text('setupTitle','下载引擎暂不可用');
       text('setupMessage',s.message || '请确保已完整解压桌面版，并保留 runtime 文件夹。');
       show('reconnect',true);$('reconnect').disabled=false;
+      show('offlineAbout',true);
     }
     if (lostFolder) note('下载引擎已断开，请在重新连接后再次选择保存位置。其他设置已保留。');
     else if (model.side && s.status!=='idle') note('下载引擎已断开。可继续编辑设置，返回后重新连接。');
@@ -1767,6 +1770,7 @@ $('reconnect').onclick=()=>{
   post('reconnect');
 };
 $('tray').onclick=()=>post('tray');
+$('offlineAbout').onclick=()=>side(true,$('offlineAbout'));
 for (const id of [...folderShortcuts,'directory']) $(id).onclick=()=>post('open');
 $('openBatch').onclick=()=>{if (batches.current) post('open',{id:batches.selected});};
 $('settings').onclick=$('toolbarSettings').onclick=e=>side(true,e.currentTarget);
@@ -1795,7 +1799,9 @@ document.addEventListener('pointerdown',e=>{
   if (model.menu && !$('menu').contains(e.target) && !model.menu.contains(e.target)) closeMenu();
 });
 document.addEventListener('keydown',e=>{
-  if (document.querySelector('dialog[open]') || e.isComposing) return;
+  // Esc belongs to the open WebView picker, not the page below it.
+  if (document.querySelector('dialog[open]') || e.isComposing || e.target.matches?.('option') ||
+      CSS.supports('selector(select:open)') && document.querySelector('select:open')) return;
   if (model.login) {
     if (e.key==='Escape') {e.preventDefault();stopLogin();}
     return;
@@ -1847,9 +1853,10 @@ try {
 } catch {}
 showPreferences();
 const settings=initSettings();
+const receiveUninstall=initUninstall();
 initUpdates();
 bridge.addEventListener('message',e=>receive(e.data));
-post('ready');
+post('ready',{closeAction:prefs.closeAction});
 post('douyinSession',{enabled:prefs.douyinAccess});
 syncBiliSession();
 syncTheme();

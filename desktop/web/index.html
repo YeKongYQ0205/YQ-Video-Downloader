@@ -25,6 +25,7 @@
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
     <symbol id="i-tray" viewBox="0 0 24 24"><path d="M4 16v4h16v-4M6 8l6 6 6-6"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.5 5.8a8.5 8.5 0 1 0 11 0"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 10 7-10 7z" fill="currentColor"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 6v12M16 6v12" stroke-width="3.5"/></symbol>
     <symbol id="i-portrait" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="m10 8 5 3.5-5 3.5z" fill="currentColor"/><path d="M10 19h4"/></symbol>
@@ -86,6 +87,7 @@
         <h1 id="setupTitle">正在连接下载引擎</h1>
         <p id="setupMessage"></p>
         <button id="reconnect" class="primary" hidden>重新连接</button>
+        <button id="offlineAbout" class="link" hidden>关于软件</button>
       </section>
       <section id="compose" hidden>
         <div class="home">
@@ -420,6 +422,16 @@
               <label><input type="radio" name="theme" value="light"><span><svg><use href="#i-sun"/></svg>浅色</span></label>
             </div>
           </div>
+          <div class="row option closeOption">
+            <div>
+              <h3 id="closeLabel">点击关闭按钮时</h3>
+              <p id="closeHint">隐藏后继续下载，右键点击托盘图标可退出。</p>
+            </div>
+            <div class="segments" role="group" aria-labelledby="closeLabel" aria-describedby="closeHint">
+              <label><input type="radio" name="closeAction" value="tray" checked><span><svg><use href="#i-tray"/></svg>隐藏到托盘</span></label>
+              <label><input type="radio" name="closeAction" value="exit"><span><svg><use href="#i-power"/></svg>退出</span></label>
+            </div>
+          </div>
           <label class="row setting option">下载完成后通知<input id="notify" type="checkbox" role="switch"></label>
           <div class="option" id="autoOptions">
             <label class="row setting">自动解析视频<input id="autoResolve" type="checkbox" role="switch" aria-controls="scopeOption" aria-describedby="resolveHint"></label>
@@ -455,6 +467,10 @@
           <div class="row option">
             <div><h3>版本记录</h3><p>浏览项目发布的正式版本与更新说明。</p></div>
             <button class="link" id="aboutReleases">查看版本<svg><use href="#i-external"/></svg></button>
+          </div>
+          <div class="row option" id="uninstallRow" hidden>
+            <div><h3>卸载软件</h3><p>卸载会清除未完成的任务和临时文件，保留已下载的视频和附件。</p></div>
+            <button class="link" id="uninstall" aria-haspopup="dialog" hidden>卸载程序<svg><use href="#i-delete"/></svg></button>
           </div>
         </section>
         <div class="row mediaActions" id="settingsActions">
@@ -514,8 +530,39 @@
     <p id="updateWarning" role="alert" hidden></p>
     <div class="actions">
       <button class="link" id="releasePage">查看发布页</button>
-      <button class="quiet" id="uninstall" hidden>卸载程序</button>
       <button id="updateAction" class="primary">检查更新</button>
+    </div>
+  </dialog>
+  <dialog id="uninstallDialog" aria-labelledby="uninstallTitle" aria-describedby="uninstallSummary">
+    <div class="updateHead">
+      <img src="icon.png" alt="" width="44" height="44">
+      <div><h2 id="uninstallTitle"></h2><span id="uninstallStep"></span></div>
+      <button class="quiet square" id="closeUninstall" aria-label="关闭卸载窗口"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="updateBody" id="uninstallSummary">
+      <p><svg><use href="#i-minus"/></svg><strong>将移除</strong>程序、快捷方式、未完成的任务和临时文件</p>
+      <p><svg><use href="#i-check"/></svg><strong>将保留</strong>已下载的视频、音频和附件</p>
+      <div id="uninstallChoices" role="group" aria-label="可选择清除的本机数据">
+        <label class="autoRow">
+          <input type="checkbox" id="clearSettings" checked>清除个人设置<span>含下载预设和默认保存位置</span>
+        </label>
+        <label class="autoRow">
+          <input type="checkbox" id="clearHistory" checked>清除下载历史记录<span>含查重记录和最近保存位置</span>
+        </label>
+        <label class="autoRow">
+          <input type="checkbox" id="clearLogins" checked aria-describedby="clearLoginsHint">清除 bilibili 和抖音的登录信息
+        </label>
+        <div id="clearLoginsHint" aria-live="polite"></div>
+      </div>
+    </div>
+    <p id="uninstallDraft" hidden>首页输入框里的链接不会保留，请先复制需要的链接。</p>
+    <label class="autoRow" id="uninstallConsent" hidden>
+      <input type="checkbox" id="acknowledgeUninstall">我确认要移除这台电脑上的 YQ视频下载器
+    </label>
+    <div class="actions">
+      <button id="cancelUninstall" autofocus>取消</button>
+      <button class="subtle" id="reviewUninstall">继续</button>
+      <button class="danger" id="finishUninstall" disabled hidden>退出并卸载</button>
     </div>
   </dialog>
   <div id="note" role="alert" hidden><span></span><button class="quiet square" id="dismiss" aria-label="关闭提示"><svg><use href="#i-close"/></svg></button></div>

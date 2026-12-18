@@ -65,11 +65,11 @@ $hashes=foreach ($name in $names) {
 $names+='SHA256SUMS.txt'
 $actual=@(Get-ChildItem -LiteralPath $assets -Force | ForEach-Object {$_.Name})
 if (Compare-Object -ReferenceObject $names -DifferenceObject $actual -CaseSensitive) { throw 'Release folder contains unexpected files.' }
-foreach ($file in @("$portable\YQ视频下载器.exe","$portable\runtime\YQEngine.exe") + @($names | ForEach-Object { Join-Path $assets $_ })) {
+foreach ($file in @("$portable\YQ视频下载器.exe","$portable\runtime\YQEngine.exe","$stage\Maintenance\YQClearLogins.exe") + @($names | ForEach-Object { Join-Path $assets $_ })) {
     $data=[IO.File]::ReadAllBytes($file)
     foreach ($encoding in @([Text.Encoding]::UTF8,[Text.Encoding]::Unicode)) {
         $s=$encoding.GetString($data)
-        foreach($unwanted in @($env:USERPROFILE,$root,'github_pat_','-----BEGIN PRIVATE KEY-----','-----BEGIN RSA PRIVATE KEY-----','YQ_TEST_PROFILE','YQ_TEST_ENGINE','TestMaintenance','ReleaseTests.exe')) {
+        foreach($unwanted in @($env:USERPROFILE,$root,'github_pat_','-----BEGIN PRIVATE KEY-----','-----BEGIN RSA PRIVATE KEY-----','YQ_TEST_PROFILE','YQ_TEST_ENGINE','YQ_TEST_KEEP_LOGINS','LoginFixture','TestMaintenance','ReleaseTests.exe')) {
             if ($s.IndexOf($unwanted,[StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "Private or test marker in $([IO.Path]::GetFileName($file))" }
         }
     }

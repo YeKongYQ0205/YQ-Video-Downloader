@@ -1,12 +1,14 @@
 # Run only from installer.ps1 with the unique test key and isolated application.
 # No process can launch the user's registered copy from this fixture.
+param([switch]$KeepLogins)
+
 if ($testId -notmatch '^YQTest[a-f0-9]{32}$' -or $install -ne (Join-Path $testRoot '自定义 位置\YQ视频下载器') -or
     [IO.Path]::GetFileName($testRoot) -ne $testId) { throw 'No isolated installation found' }
 $testProduct=$product.Clone()
 $testProduct.AppId=$testId
 $probe=Join-Path $install 'CheckInstalled.exe'
 $config="$probe.config"
-$profile=Join-Path $testRoot 'UI'
+$profile=Join-Path $testRoot $(if ($KeepLogins) { 'UI-Keep' } else { 'UI' })
 New-Item -Path $profile -ItemType Directory | Out-Null
 Write-YQBuildInfo -Product $testProduct -Target "$profile\BuildInfo.cs"
 $options=@('/nologo','/target:winexe','/platform:x64','/optimize+','/checked+','/codepage:65001','/warnaserror+',
@@ -37,6 +39,7 @@ Copy-Item -LiteralPath "$install\YQ视频下载器.exe.config" -Destination $con
 $env:YQ_TEST_PROFILE=$profile
 $env:YQ_TEST_KEY=$testId
 $env:YQ_TEST_PHASE='installed'
+$env:YQ_TEST_KEEP_LOGINS=if ($KeepLogins) { '1' } else { '0' }
 # Exercise the maintenance controls with the download engine unavailable.
 $env:YQ_TEST_ENGINE=Join-Path $profile 'MissingFixtureEngine.exe'
 $runner=Start-Process -FilePath $probe -WorkingDirectory $install -WindowStyle Hidden -PassThru

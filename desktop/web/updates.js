@@ -17,6 +17,7 @@ function receiveUpdate(s) {
     text('version','v'+s.version);
     text('aboutVersion','v'+s.version+'  ·  '+(s.installed?'安装版':'免安装版')+'  ·  Windows x64');
     text('updateVersion','当前版本 v'+s.version+(s.installed?'  ·  已安装':'  ·  免安装版'));
+    show('uninstallRow',s.installed);
     show('uninstall',s.installed);
     return;
   }
@@ -46,7 +47,6 @@ function paintUpdates() {
   $('aboutUpdate').querySelector('span').textContent=$('checkLabel').textContent;
   text('updateTitle',state[0]);text('updateText',state[1]);text('updateAction',state[2]);
   $('updateAction').classList.toggle('primary',!waiting&&!downloading);
-  $('uninstall').disabled=waiting||downloading;
   show('updateProgress',downloading||waiting);
   if (waiting) $('updateProgress').removeAttribute('value');
   if (downloading) { $('updateProgress').max=total; $('updateProgress').value=bytes; }
@@ -54,21 +54,20 @@ function paintUpdates() {
   text('updateNotes',found?notes:'');
 }
 
-function requestMaintenance(remove) {
-  if (settings.dirty) {
-    updateWarning('设置尚未保存，请先返回设置页保存或取消更改。');return;
-  }
-  if (model.pending || batches.running) {
-    updateWarning('请先暂停所有正在下载的批次，或等待当前操作完成。');return;
-  }
-  if (model.catalog) {
-    updateWarning('请先返回编辑页面，保存需要的链接后再继续。');return;
-  }
+function maintenanceBlock() {
+  if (settings.dirty) return '设置尚未保存，请先保存或取消更改。';
+  if (model.pending || batches.running) return '请先暂停所有正在下载的批次，或等待当前操作完成。';
+  if (model.catalog) return '请先返回编辑页面，保存需要的链接后再继续。';
+  if (['checking','downloading'].includes(updates.phase)) return '正在检查或下载更新，请稍后再试。';
+  return '';
+}
+
+function requestUpdateInstall() {
+  const reason=maintenanceBlock();
+  if (reason) return updateWarning(reason);
   const draft=$('links').value.trim() ? '\n输入框里的链接不会保留。' : '';
-  const message=remove?'卸载将移除已安装的程序和快捷方式。下载的视频、个人设置和未完成任务会保留。':
-    updates.installed?'安装向导将更新现有程序，保留视频、设置和未完成的任务。':'安装向导会新建安装版，保留当前免安装版和个人设置。';
-  ask('maintenance',remove?'退出并打开卸载程序？':'安装 v'+updates.latest+'？',message+draft,
-    remove?'打开卸载程序':'退出并安装',()=>post(remove?'uninstall':'installUpdate',{confirmed:true}));
+  const message=updates.installed?'安装向导将更新现有程序，保留视频、设置和未完成的任务。':'安装向导会新建安装版，保留当前免安装版和个人设置。';
+  ask('maintenance','安装 v'+updates.latest+'？',message+draft,'退出并安装',()=>post('installUpdate',{confirmed:true}));
 }
 
 // The manual is the same packaged plain-text document as the portable copy.
@@ -108,7 +107,7 @@ function initUpdates() {
   $('aboutReleases').onclick=()=>post('releaseHistory');
   $('aboutUpdate').onclick=()=>$('checkUpdate').click();
   const automatic=()=>{
-    if (!prefs.autoUpdate || dialog.open || !updates.version ||
+    if (!prefs.autoUpdate || dialog.open || $('uninstallDialog').open || !updates.version ||
         !['idle','current','error','available'].includes(updates.phase)) return;
     post('checkUpdate',{automatic:true});
   };
@@ -135,13 +134,12 @@ function initUpdates() {
   $('closeUpdate').onclick=()=>dialog.close();
   dialog.onclose=()=>{if (!dialog.open) $('autoUpdate').checked=prefs.autoUpdate;};
   $('releasePage').onclick=()=>post('releasePage');
-  $('uninstall').onclick=()=>requestMaintenance(true);
   $('updateAction').onclick=()=>{
     updateWarning();
     switch (updates.phase) {
       case 'checking': case 'downloading': post('cancelUpdate');break;
       case 'available': post('downloadUpdate');break;
-      case 'ready': requestMaintenance(false);break;
+      case 'ready': requestUpdateInstall();break;
       default: post('checkUpdate');
     }
   };

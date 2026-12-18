@@ -28,12 +28,46 @@ h3,legend,.setting{font-size:14px;font-weight:550}
 p,.muted{color:var(--muted)}
 svg{display:block;flex:none;fill:none;width:18px;height:18px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 button,input,select,textarea{font:inherit;color:inherit;margin:0;min-width:0}
+input,textarea{caret-color:var(--accent)}
+::selection{color:var(--ink);background:color-mix(in srgb,var(--accent) 28%,var(--surface))}
+input::placeholder,textarea::placeholder{color:var(--dim)}
 button,select,summary,label,input[type="radio"],input[type="checkbox"]{cursor:pointer}
 button,select{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:500;border:1px solid var(--line);border-radius:8px;background:var(--control);color:var(--body);height:36px;padding:0 14px;white-space:nowrap;transition:color .14s,background-color .14s,border-color .14s}
 button:hover:enabled,select:hover:enabled{background:var(--hover);color:var(--ink)}
 button:active:enabled{background:var(--edge)}
 button:disabled,input:disabled,select:disabled{opacity:.48;cursor:default}
 button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+/* Keep the browser's keyboard, type-ahead, grouping and focus behavior.
+   Dynamic track and queue selectors use the same popup as settings. */
+select option,select optgroup{color:var(--body);background:var(--surface);font:inherit}
+@supports (appearance:base-select) and selector(::picker(select)){
+  select,select::picker(select){appearance:base-select}
+  select{justify-content:space-between;text-align:left;overflow:hidden;text-overflow:ellipsis}
+  #mediaPreset>button{all:unset;display:block;min-width:0;flex:1;overflow:hidden}
+  #mediaPreset selectedcontent{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #mediaPreset::picker(select){width:anchor-size(width)}
+  select::picker-icon{content:"";width:7px;height:7px;flex:none;margin:-3px 3px 0 5px;
+    border:solid currentColor;border-width:0 1.7px 1.7px 0;transform:rotate(45deg);color:var(--muted)}
+  select:open{border-color:var(--accent);box-shadow:0 0 0 2px var(--tint);outline:none}
+  select:open::picker-icon{transform:rotate(225deg);margin-top:3px;color:var(--accent)}
+  select::picker(select){font:inherit;background:var(--surface);color:var(--body);
+    padding:5px;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px #0004;
+    margin-block:5px;max-height:min(310px,52vh);min-width:max(anchor-size(width),124px);
+    max-width:calc(100vw - 24px);overflow:auto;overscroll-behavior:contain;
+    scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+  select optgroup{padding:5px 0 0;color:var(--muted);font-size:12px}
+  select option{display:flex;align-items:center;gap:16px;min-height:36px;padding:7px 10px;cursor:pointer;
+    font-weight:500;font-size:14px;line-height:1.5;border-radius:6px;white-space:normal;overflow-wrap:anywhere}
+  select option:is(:focus,:hover):enabled{color:var(--ink);background:var(--hover)}
+  select option:checked:enabled{background:var(--tint);color:var(--accent);font-weight:600}
+  select option:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
+  select option:checked:focus-visible{outline:1px solid var(--accent);outline-offset:-1px}
+  select option:disabled{color:var(--dim);cursor:default}
+  select option::checkmark{content:"";order:1;margin-left:auto;flex:none;width:6px;height:11px;
+    transform:translate(-3px,-1px) rotate(45deg);border:solid currentColor;border-width:0 2px 2px 0}
+  .picker:has(:open){outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--tint)}
+  .picker:has(:open) svg{color:var(--accent);transform:rotate(180deg)}
+}
 button.quiet,button.link{background:none;border-color:transparent;padding:0 10px}
 button.quiet:enabled:hover{background:var(--control)}
 button.link{color:var(--accent);padding:0 4px;font-size:13px;height:30px}
@@ -209,7 +243,10 @@ body[data-page=compose] .signature :is(img,#footerBrand){display:none}
 #toolbar:has(.filter:not([hidden])) nav{margin-left:0}
 .filter{max-width:246px;min-width:140px;flex:1;gap:7px;margin-left:auto;background:var(--inset);border:1px solid var(--line);border-radius:8px;height:36px;padding:0 10px;color:var(--muted)}
 .filter input{background:none;width:100%;border:0;outline:0;font-size:13px;color:var(--body)}
-.filter input::placeholder{color:var(--dim)}
+.filter input::-webkit-search-cancel-button{appearance:none;cursor:pointer;width:18px;height:18px;margin:0 0 0 4px;border-radius:5px;
+  background:linear-gradient(45deg,transparent 44%,currentColor 45% 55%,transparent 56%) center/10px 10px no-repeat,
+    linear-gradient(-45deg,transparent 44%,currentColor 45% 55%,transparent 56%) center/10px 10px no-repeat;color:var(--muted)}
+.filter input::-webkit-search-cancel-button:hover{color:var(--ink);background-color:var(--hover)}
 .filter:focus-within{border-color:var(--ring)}
 .warning{border-radius:9px;background:var(--warn);color:var(--bad);padding:9px 14px;font-size:13px;user-select:text;overflow:auto;overflow-wrap:anywhere;max-height:18vh}
 #overview{display:flex;align-items:safe center;gap:18px;max-height:29vh;overflow:auto;scrollbar-gutter:stable}
@@ -296,7 +333,6 @@ body[data-page=compose] .signature :is(img,#footerBrand){display:none}
 .result[data-no-codec] :is(.picker,.kind,.meta){color:var(--bad)}
 .picker svg{width:15px;height:15px}
 .picker select{position:absolute;inset:0;width:100%;height:100%;opacity:0;padding:0;font-size:13px}
-.picker option{color:var(--ink);background:var(--surface)}
 .result[data-state=pending] .kind,.result:has(.pick:disabled) .kind{color:var(--muted)}
 .result[data-state=error] .kind,[data-state=failed] .meta{color:var(--bad)}
 [data-state="resolving"] .kind{color:var(--accent)}
@@ -385,9 +421,11 @@ dialog .actions button{height:38px;padding:0 14px}
 #profileError{margin:7px 0 18px;font-size:13px;color:var(--muted);min-height:20px}
 #profileError.invalid{color:var(--bad)}
 #scopeOption{margin-top:16px;font-size:13px;color:var(--body)}
-#autoOptions,#aboutOptions .option:last-child{border-bottom:none}
-#aboutOptions .option{padding-block:clamp(12px,calc(4vh - 10px),28px)}
-#aboutOptions .option:last-child{padding-bottom:0}
+#autoOptions,#aboutOptions .option:last-child,#aboutOptions .option:has(+#uninstallRow[hidden]){border-bottom:none}
+#aboutOptions .option{padding-block:clamp(9px,calc(4vh - 16px),28px)}
+#aboutOptions .option:last-child,#aboutOptions .option:has(+#uninstallRow[hidden]){padding-bottom:0}
+.closeOption .segments label:first-child{flex:1.45}
+#generalOptions .option{padding-block:clamp(13px,calc(4.5vh - 11px),34px)}
 .aboutBrand{justify-content:flex-start;gap:15px}
 .aboutBrand h3{font-size:18px;font-weight:650}
 .aboutBrand img{flex:none}
@@ -503,10 +541,10 @@ dialog .actions button{height:38px;padding:0 14px}
 #checkUpdate svg{width:15px;height:15px}
 #checkUpdate.new{background:var(--tint);color:var(--accent)}
 #checkUpdate.new::after{content:"";width:6px;height:6px;background:var(--brand);border-radius:50%}
-#updateDialog{width:min(456px,92vw);padding:22px 24px 20px;max-height:calc(100vh - 22px)}
+#updateDialog,#uninstallDialog{width:min(456px,92vw);padding:22px 24px 20px;max-height:calc(100vh - 22px)}
 .updateHead,.autoRow{display:flex;align-items:center;gap:12px}
 .updateHead span{color:var(--muted);font-size:13px}
-#closeUpdate{margin-left:auto;align-self:start;margin-top:-6px;margin-right:-9px}
+#closeUpdate,#closeUninstall{margin-left:auto;align-self:start;margin-top:-6px;margin-right:-9px}
 .updateBody{margin:19px 0 16px;padding:16px 17px;background:var(--inset);border:1px solid var(--edge);border-radius:11px}
 #updateTitle{font-size:16px;font-weight:600}
 #updateDialog[data-phase=current] #updateTitle,#updateDialog[data-phase=ready] #updateTitle{color:var(--good)}
@@ -516,9 +554,31 @@ dialog .actions button{height:38px;padding:0 14px}
 #updateProgress{width:100%;display:block;margin-top:13px}
 .autoRow{width:fit-content;color:var(--body);gap:9px;font-size:13px}
 #updateWarning{margin:10px 0 0;font-size:13px}
-#updateDialog .actions{margin-top:20px;gap:6px;flex-wrap:wrap}
+#updateDialog .actions,#uninstallDialog .actions{margin-top:20px;gap:8px;flex-wrap:wrap}
 #releasePage{padding:0;margin-right:auto}
-#uninstall{color:var(--muted);padding:0 10px;font-size:13px}
+#uninstall{color:var(--muted)}
+#uninstall:enabled:hover{color:var(--accent)}
+#uninstallSummary p{display:grid;grid-template-columns:18px auto 1fr;gap:9px;align-items:start;font-size:13px;margin:0;line-height:1.65}
+#uninstallSummary strong{font-weight:600;color:var(--ink)}
+#uninstallSummary svg{margin-top:2px;color:var(--accent)}
+#uninstallSummary p+p{margin-top:11px}
+#uninstallSummary p+p svg{color:var(--good)}
+#uninstallChoices{margin-top:13px;padding-top:13px;border-top:1px solid var(--edge)}
+#uninstallChoices label{width:100%;font-weight:550;color:var(--ink);cursor:pointer;min-height:24px}
+#uninstallChoices label+label{margin-top:7px}
+#uninstallChoices span{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted)}
+#clearLoginsHint{margin:5px 0 0 27px;color:var(--muted);font-size:12px;line-height:1.5}
+#uninstallDraft{color:var(--bad);font-size:13px;margin:0 0 14px}
+@media(max-height:480px){
+  #uninstallDialog{padding-block:14px}
+  #uninstallSummary{margin-block:12px;padding-block:11px}
+  #uninstallSummary p+p{margin-top:6px}
+  #uninstallChoices{margin-top:8px;padding-top:8px}
+  #uninstallChoices label+label{margin-top:3px}
+  #uninstallDialog .actions{margin-top:12px}
+  #uninstallDraft{margin-bottom:7px}
+}
+#uninstallDialog .actions button{min-width:88px}
 #updateAction{min-width:106px}
 
 /* Keep the QR on a white quiet zone, independent of the application theme. */
@@ -589,7 +649,7 @@ dialog .actions button{height:38px;padding:0 14px}
   #side .rail .modified::after{margin-left:0}
   #batchBrowser{min-width:0;max-width:48%;margin:0 0 0 auto;padding:0;border:0}
   #batchBrowser .batchHeading,#batchList{display:none}
-  #batchSelect{display:block;width:100%;height:31px;padding:0 6px;font-size:13px}
+  #batchSelect{display:inline-flex;width:100%;height:31px;padding:0 6px;font-size:13px}
   #stage{font-size:16px}
   #toolbar:has(#resultsManager:not([hidden])) #resultCount{display:none}
   .video.transfer{padding:11px 12px}
@@ -625,7 +685,9 @@ dialog .actions button{height:38px;padding:0 14px}
   .actionBar,.actions{gap:6px}
   .options .option p{display:none}
   .options #namingOptions p{display:block}
-  .options :is(#autoOptions,#audioOptions,#aboutOptions .option) p{display:block}
+  .options :is(#autoOptions,#audioOptions,#aboutOptions .option,.closeOption) p{display:block}
+  .closeOption{flex-wrap:wrap}
+  .closeOption .segments{margin-left:auto}
   #side .rail{padding-inline:8px;justify-content:space-between}
   #side .rail button[aria-pressed]{font-size:12px;gap:2px;padding-inline:4px}
   #side .rail button.modified::after{height:4px;width:4px}

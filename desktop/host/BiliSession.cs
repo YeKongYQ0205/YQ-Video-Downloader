@@ -93,7 +93,7 @@ namespace YQDesktop
 
         internal static Task<CoreWebView2Environment> CreateEnvironment()
         {
-            return CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, "BiliWebView2"));
+            return CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, ProfilePaths.Bili));
         }
 
         internal static void Restrict(CoreWebView2 core)

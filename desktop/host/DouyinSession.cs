@@ -111,7 +111,7 @@ namespace YQDesktop
         private async Task<CoreWebView2> Prepare(WebView2 view, bool interactive)
         {
             if (environment == null || environment.IsFaulted)
-                environment = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, "DouyinWebView2"));
+                environment = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Profile, ProfilePaths.Douyin));
             var env = await environment;
             if (disposed || view.IsDisposed) return null;
             await view.EnsureCoreWebView2Async(env);

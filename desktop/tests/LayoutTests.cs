@@ -39,6 +39,46 @@ namespace YQDesktop
             };
         }
 
+        // Click inside this isolated WebView only, so the real picker opens
+        // with a user gesture. No global mouse or keyboard input.
+        private async Task OpenPicker(string selector, string capture, bool chooseNext = false)
+        {
+            string node = "document.querySelector("+json.Serialize(selector)+")";
+            string rect = await Script("(()=>{const el="+node+";el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()");
+            var point = json.Deserialize<double[]>(rect);
+            foreach (string type in new[] { "mousePressed","mouseReleased" })
+                await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                    json.Serialize(new { type, x=point[0], y=point[1], button="left", clickCount=1 }));
+            await Wait("themed picker opens "+selector, node+".matches(':open') && getComputedStyle("+node+").appearance==='base-select'",3);
+            await Snapshot(capture);
+            foreach (string key in chooseNext ? new[] { "ArrowDown", "Enter" } : new[] { "Escape" })
+            {
+                foreach (string type in new[] { "rawKeyDown", "keyUp" })
+                    await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
+                        json.Serialize(new { type, key, code=key, windowsVirtualKeyCode=key=="Escape" ? 27 : key=="Enter" ? 13 : 40 }));
+            }
+            await Wait("picker closes without leaving page "+selector, "!document.querySelector('select:open')",3);
+        }
+
+        private void CaptureTrayMenu(string name)
+        {
+            trayMenu.Show(PointToScreen(new Point(30,30)));
+            try
+            {
+                trayMenu.Items[0].Select();
+                if (!trayMenu.Visible || trayMenu.Items[0].Width < 110*DeviceDpi/96 ||
+                    trayMenu.Items[0].Height < 28*DeviceDpi/96 || trayMenu.Items[2].Bounds.Bottom>trayMenu.Height)
+                    throw new System.Exception("Tray menu is clipped or too small: " + trayMenu.Size);
+                using (var image=new Bitmap(trayMenu.Width,trayMenu.Height))
+                {
+                    trayMenu.DrawToBitmap(image,trayMenu.ClientRectangle);
+                    image.Save(Path.Combine(Program.Profile,name+".png"),System.Drawing.Imaging.ImageFormat.Png);
+                }
+                Log("OK  themed "+name+" "+trayMenu.Size+" at "+trayMenu.DeviceDpi+" dpi");
+            }
+            finally { trayMenu.Close(); }
+        }
+
         private async Task TestSettingsDraft()
         {
             await Wait("settings draft starts on the home screen", "editing() && !model.pending");
@@ -49,9 +89,12 @@ namespace YQDesktop
                 }) && $('applyOutput').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1");
             await Wait("new application images loaded", "Array.from(document.querySelectorAll('img[src^=icon]')).every(i=>i.complete && i.naturalWidth>0)");
             await Snapshot("phase1-home");
+            CaptureTrayMenu("tray-dark");
             await ClickUI("#settings");
             await Wait("initial settings fit", "settingsFit() && !settings.dirty && $('repeatPolicy').value==='ask'");
             await Snapshot("phase1-settings");
+            await OpenPicker("#repeatPolicy","repeat-policy");
+            await OpenPicker("#namePreset","naming-options");
             await Script("changeSetting('namePreset','course');changeSetting('repeatPolicy','match')");
             await ClickUI("#editName");
             await ClickUI("#nameSpec");
@@ -94,9 +137,13 @@ namespace YQDesktop
                 document.querySelectorAll('#side .rail .modified').length===3");
             await Script("$('downloadOptions').scrollTop=$('downloadOptions').scrollHeight");
             await Snapshot("phase1-template-light");
+            CaptureTrayMenu("tray-light");
             if (!settingsDirty) throw new System.Exception("Native close guard was not armed");
             Close();
-            await Wait("native close protects unsaved settings", "$('leaveSettings').open && $('saveSettings').textContent.includes('继续')");
+            if (Visible || !tray.Visible) throw new System.Exception("X did not keep the draft in the tray");
+            await Wait("hide to tray leaves the draft intact", "settings.dirty && !$('leaveSettings').open && $('notify').checked");
+            trayMenu.Items[2].PerformClick();
+            await Wait("tray exit protects unsaved settings", "$('leaveSettings').open && $('saveSettings').textContent.includes('继续')");
             // Reopen before the previous dialog's queued close event fires.
             await Script("$('keepEditing').click();$('closeSide').click()");
             await Wait("ordinary back protects settings", "$('leaveSettings').open");
@@ -135,7 +182,18 @@ namespace YQDesktop
                 $('removeProfile').hidden && !$('cover').checked && !$('withSubtitles').checked &&
                 $('modeVideo').checked && $('audioQuality').value==='best' && !$('codec').value",3);
             await Snapshot("default-preset");
+            await OpenPicker("#mediaPreset","default-preset-open");
+            await OpenPicker("#codec","codec-open",true);
+            await Wait("keyboard selection changes the draft", "$('codec').value==='H.264' && settings.dirty && model.side",3);
+            await ClickUI("#resetOutput");
             await ClickUI("#generalTab");
+            await Wait("X defaults to tray", "prefs.closeAction==='tray' && document.querySelector('input[name=closeAction][value=tray]').checked");
+            await Snapshot("close-behavior");
+            await ClickUI("input[name=closeAction][value=exit]+span");
+            await Wait("X is a settings draft", "settings.dirty && $('generalTab').classList.contains('modified') && prefs.closeAction==='tray'");
+            if (!closeToTray) throw new System.Exception("Unsaved close preference reached the host");
+            await ClickUI("#cancelOutput");
+            await Wait("cancelling X changes restores tray", "!settings.dirty && document.querySelector('input[name=closeAction][value=tray]').checked");
             await Wait("automatic resolution is opt-in", "!$('autoResolve').checked && $('scopeOption').hidden",3);
             await ClickUI("#autoResolve");
             await Script("changeSetting('resolveScope','all')");
@@ -176,6 +234,7 @@ namespace YQDesktop
                 ($('subtitleHint').getBoundingClientRect().bottom<=document.querySelector('.mediaActions').getBoundingClientRect().top &&
                 document.querySelector('.mediaScroll').scrollTop===0)",3);
             await Snapshot("phase2-profile");
+            await OpenPicker("#mediaPreset","profiles-open");
             await ClickUI("#aboutTab");
             await Wait("about uses live desktop version", @"$('aboutVersion').textContent.includes('v'+updates.version) &&
                 $('aboutVersion').textContent.includes('免安装版') && $('aboutAutoUpdate').checked===prefs.autoUpdate");
@@ -188,6 +247,7 @@ namespace YQDesktop
             await Script("changeSetting('guideSection','选择下载内容')");
             await Wait("guide opens the requested section", "$('guideBody').textContent.includes('首选音质')");
             await Snapshot("phase2-manual");
+            await OpenPicker("#guideSection","guide-open");
             string pages = File.ReadAllText(Path.Combine(Program.Profile,phase + ".txt"));
             if (!pages.Contains("Project page https://github.com/" + BuildInfo.Repository + "/issues") ||
                 !pages.Contains("Project page " + ReleaseInfo.Releases))
@@ -206,6 +266,8 @@ namespace YQDesktop
             await ClickUI("#aboutTab");
             await Wait("light about page shares the theme", "document.documentElement.dataset.theme==='light' && !$('aboutOptions').hidden");
             await Snapshot("phase2-about-light");
+            await ClickUI("#mediaTab");
+            await OpenPicker("#audioQuality","audio-light");
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='dark']+span");
             await ClickUI("#aboutTab");
@@ -249,6 +311,17 @@ namespace YQDesktop
             await ClickUI("#resetOutput");
             await Wait("reset leaves personal entry intact", @"$('mediaPreset').value==='standard' && $('mediaPreset').options.length===2 &&
                 $('removeProfile').hidden && !settings.dirty");
+            await ClickUI("#closeSide");
+            await Script("saveOptions({profiles:[{name:'特别长的课程名称与视频编码及字幕封面下载预设',quality:'720'}]})");
+            await ClickUI("#settings");
+            await ClickUI("#mediaTab");
+            await Script("changeSetting('mediaPreset','mine-0')");
+            await OpenPicker("#mediaPreset","long-preset");
+            await Wait("long profile fits while preserving full title", @"$('mediaPreset').title.endsWith('封面下载预设') &&
+                $('mediaOptions').scrollWidth<=$('mediaOptions').clientWidth+1 && $('mediaPreset').getBoundingClientRect().right<=innerWidth &&
+                $('mediaPreset').scrollWidth<=$('mediaPreset').clientWidth+1 &&
+                $('mediaPreset').querySelector('selectedcontent').textContent===$('mediaPreset').title");
+            await ClickUI("#resetOutput");
             await ClickUI("#closeSide");
             await Script("saveOptions({profiles:[]})");
             await Wait("saved options unchanged after compatibility test", "JSON.stringify(prefs)===originalPreferences");
@@ -420,6 +493,7 @@ namespace YQDesktop
                 !$('videos').children[1].querySelector('.rowDetails').getClientRects().length &&
                 !$('videos').children[1].querySelector('.caption').innerText.includes('60 fps') && fitsPage()");
             await Snapshot("01-selected-codec");
+            await OpenPicker("#videos .result:nth-child(2) .encoding select","results-codec");
             await ClickUI("#videos .result:nth-child(2) .rowToggle");
             await Wait("technical details expand without changing selection", @"$('videos').children[1].querySelector('.rowDetails').getClientRects().length &&
                 $('videos').children[1].querySelector('.rowDetails').innerText.includes('60 fps') &&
@@ -656,6 +730,8 @@ namespace YQDesktop
                 outputNeed:703594496,outputFree:182*1024**3,tempNeed:587202560,tempFree:42*1024**3,estimated:true,
                 tempFolder:'C:\\Temp'}})");
             await Snapshot("02-small-results");
+            await OpenPicker("#videos .result:nth-child(2) .audioTrack select","results-audio");
+            await OpenPicker("#videos .result:nth-child(1) .quality select","results-quality");
             await Script(@"model.home.folder='D:\\YQ_Downloads';
                 model.home.recentFolders=Array.from({length:10},(_,i)=>'E:\\课程资料\\'+('摄影基础课与后期处理\\'.repeat(i===9?7:1))+'第'+(i+1)+'讲')");
             await AskDownloadLocation();
@@ -681,6 +757,7 @@ namespace YQDesktop
             await Wait("narrow video controls and actions fit", @"fitsPage() &&
                 $('applyOutput').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top");
             await Snapshot("02-small-media");
+            await OpenPicker("#mediaPreset","small-preset");
             await ClickUI("#cancelOutput");
             await ClickUI("#outputOptions");
             await Wait("reopen at the top of the saved settings", @"document.querySelector('.mediaScroll').scrollTop===0 &&
@@ -691,6 +768,7 @@ namespace YQDesktop
                 $('scopeOption').scrollWidth<=$('scopeOption').clientWidth+1 &&
                 document.querySelector('#side .rail').scrollWidth<=document.querySelector('#side .rail').clientWidth+1");
             await Snapshot("phase2-small-general");
+            await OpenPicker("#resolveScope","scope-small");
             await ClickUI("#aboutTab");
             await Wait("about fits at minimum width", @"fitsPage() && !$('aboutOptions').hidden &&
                 $('aboutOptions').scrollWidth<=$('aboutOptions').clientWidth+1 &&
@@ -740,6 +818,7 @@ namespace YQDesktop
             await Wait("narrow transfer actions fit", @"managerToolbar() && fitsPage() && $('activeCount').textContent==='6' &&
                 $('finishedCount').textContent==='2' && $('newBatch').getClientRects().length && $('batchSelect').clientWidth>70");
             await Snapshot("02-small-queue");
+            await OpenPicker("#batchSelect","batch-select");
             // Capture only these synchronous button clicks. No synthetic batch
             // command should reach the live engine or change any on-disk task.
             await Script(@"window.beforePaging=model.state;
@@ -765,6 +844,7 @@ namespace YQDesktop
                 $('items').childElementCount===50 && $('activeCount').textContent==='52' &&
                 $('queuePage').options.length===2 && $('queuePage').value==='1' &&
                 $('prevPage').disabled && !$('nextPage').disabled && $('moreWaiting').hidden");
+            await OpenPicker("#queuePage","queue-page");
             await Script(@"$('queue').scrollTop=$('queue').scrollHeight;queueClick('nextPage')");
             await Wait("next page targets the current batch", @"queueAction.action==='page' &&
                 queueAction.id==='demo' && queueAction.page===2 && model.pending==='page'");

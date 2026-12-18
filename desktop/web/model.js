@@ -3,7 +3,7 @@
 // The desktop view owns the selection. It only sends one-based catalog
 // positions and option numbers to the engine, never downloader arguments.
 const VideoBatch = (() => {
-  const defaults = {concurrency:5,quality:'best',theme:'dark',notify:false,biliSession:false,douyinAccess:false,
+  const defaults = {concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,
     audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true};
   const subtitleNames={auto:'自动', 'zh-Hans':'简体中文', 'zh-Hant':'繁体中文', en:'英语',ja:'日语',ko:'韩语'};
   function outputFields(value) {
@@ -88,6 +88,7 @@ const VideoBatch = (() => {
     p.resolveScope=value.resolveScope==='all'?'all':'selected';
     p.autoUpdate=typeof value.autoUpdate==='boolean'?value.autoUpdate:legacyUpdate!=='off';
     if (['system','dark','light'].includes(value.theme)) p.theme=value.theme;
+    if (value.closeAction==='exit') p.closeAction='exit';
     const naming=typeof value.naming==='string'?value.naming.trim():'';
     if (naming && validNaming(naming)) p.naming=naming;
     if (['match','copy'].includes(value.repeatPolicy)) p.repeatPolicy=value.repeatPolicy;

@@ -20,11 +20,9 @@ namespace YQDesktop
         private async Task CheckBatchWakeup()
         {
             Close();
-            await Wait("close offers tray while both batches are active",
-                "$('confirm').open && model.confirm?.type==='closing' && $('accept').textContent==='转到托盘'");
-            await ClickUI("#accept");
             for (int i = 0; i < 40 && Visible; i++) await Task.Delay(50);
             if (Visible || !tray.Visible) throw new Exception("Could not hide window in tray");
+            await Wait("X hides without pausing either batch", "!$('confirm').open && batches.running===2");
             var info = new ProcessStartInfo(Application.ExecutablePath) {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
             };
@@ -153,7 +151,7 @@ namespace YQDesktop
             if (Directory.Exists(checkpointC)) throw new Exception("Cancelled batch still owns temporary files");
             await SelectBatch(1);
             if (!busy) throw new Exception("Background batch lost the native exit guard");
-            Close();
+            trayMenu.Items[2].PerformClick();
             await Wait("close with a paused selection detects other active batch", "$('confirm').open && model.confirm?.type==='closing'");
             await Wait("no renderer errors", "testErrors.length===0");
             Log("PASS");

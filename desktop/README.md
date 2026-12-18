@@ -73,7 +73,10 @@ $zip = Join-Path $env:TEMP ('YQ-Light-' + [guid]::NewGuid().ToString('N') + '.zi
 - [LayoutTests.cs](tests/LayoutTests.cs) 仅编入测试程序。在标准及最小窗口中检查作品信息、混合来源、分列选择、详情展开、深浅主题、设置草稿、列表位置与焦点返回。设置 `$env:YQ_UI_CASE='layout'` 可单测这些操作、50 条链接、跨盘预览、52 项队列翻页及仅重试失败。界面截图保存在测试命令输出的 `test-profile` 目录。
 - `-TestOnline current` 通过实际更新入口核对当前版本。仅在源码版本与线上最新正式版相同时适用。
 - `-TestOnline previous` 在隔离环境中模拟可更新状态，检查真实更新提醒，下载一次完整安装包到隔离缓存，校验后在安装确认窗口返回。
-- 应用设置、WebView2 数据和未完成任务存放在 `%LOCALAPPDATA%\DSH-Go\VideoBatchDesktop`。卸载默认保留这些数据和下载的视频。
+- 安装版和免安装版共用 `%LOCALAPPDATA%\DSH-Go\VideoBatchDesktop`。确认卸载并通过运行中检查后，[卸载脚本](release/uninstall.iss) 校验并调用[清理程序](release/ClearLogins.cs)。沿用 1.0.3 的文件名以便覆盖升级。清理失败时提示重试或停止卸载。
+- [文件清理](release/UninstallFiles.cs) 自动移除 active 和合法批次目录中的 task.json、写入临时文件、parts 分片和暂存文件，以及更新临时目录内对应版本的缓存文件。仅在目录为空时移除目录，不读取记录中的下载路径。WebView2 的磁盘缓存也会清理。
+- 软件内和 Windows 交互卸载均提供三项默认勾选的清理选项。个人设置包括主界面 WebView2 的本地存储及 folder.json。下载历史记录包括 history.json 和 recent-folders.json。两个站点的登录信息使用各自 WebView2 配置的 `AllSite` 清理。已下载的成品和用户另存的安装包保留。
+- 静默卸载始终清理未完成任务和临时文件。三项可选数据分别通过 `/YQCLEARSETTINGS=1`、`/YQCLEARHISTORY=1`、`/YQCLEARLOGINS=1` 明确请求。更换安装位置时向导传入 `/YQMIGRATE=1` 跳过整套清理，另传 `/YQCLEARLOGINS=0` 兼容旧版。只有隔离测试构建包含[模拟登录数据](tests/LoginFixture.cs)的写入和验证逻辑。
 
 ## 单窗口多批次
 
@@ -91,6 +94,9 @@ $zip = Join-Path $env:TEMP ('YQ-Light-' + [guid]::NewGuid().ToString('N') + '.zi
 - [plan.go](../source/plan.go) 对勾选和格式做快照，异步预览只展示最新结果。启动下载时重新核对大小、磁盘和重复项。新任务在 batches 下使用单独目录，active 路径也支持恢复。
 - [settings.js](web/settings.js) 管理下载、媒体、通用和自动检查更新的设置草稿。自定义文件名预览与提交共享引擎的选择和命名逻辑。文件夹草稿只通过本机选择器生成的票据确认。WebView2 页面不能直接指定保存路径。
 - 「关于软件」与底部入口共用 [updates.js](web/updates.js) 的更新状态。启动时也会读取单独保存的自动检查开关。桌面程序嵌入 [使用说明.txt](使用说明.txt)，离线阅读按原文标题分节。反馈与版本记录的目标由 [Maintenance.cs](host/Maintenance.cs) 固定，离线测试只核对目标地址。
+- 关闭主窗口默认隐藏到托盘。只有已保存的 `closeAction=exit` 才会改为退出。[TrayMenu.cs](host/TrayMenu.cs) 在系统菜单上绘制主题颜色和图标。主动退出仍会检查正在下载的批次和未保存的设置。下拉菜单在支持 `base-select` 的 WebView2 中使用主题样式，旧运行时保留原生选择功能。
+- 安装版在「关于软件」中分两步确认卸载。宿主核对当前目录下的注册卸载程序并签发一次性确认码，取消、隐藏窗口或使用后失效。最终确认通过后，程序退出并启动带进度窗口的卸载器。Windows 交互入口由 [uninstall.iss](release/uninstall.iss) 先展示保留范围，再由安装引擎确认。静默维护和安装位置迁移沿用已有流程。
+- [安装测试](tests/installer.ps1) 会准备[模拟任务、历史、缓存和用户文件](tests/uninstall-data.ps1)，在离线测试页写入普通 Cookie、HttpOnly Cookie 及本地偏好，分别从 Windows 和应用内卸载，核对自动清理、选择性清理和文件保留。还会验证取消、托盘恢复、迁移、清理失败和运行中保护。运行 `-TestUI` 时另用 WebView2 内部输入检查展开的下拉框、键盘选择和 Esc 返回范围。
 - [history.go](../source/history.go) 只将通过核验的本地成品记入当前桌面配置下的 history.json。记录上限为 5000 条，不保存临时播放地址。提交时复核原文件属性、所需附件、轨道规格摘要和本地媒体信息，按实际下载项重新编号。缺失、被改动或规格无法确认的媒体不会自动跳过。
 - [outputs.go](../source/outputs.go) 按下载项记录成品。[retry.go](../source/retry.go) 区分失败和手动暂停。大批次分页只改变视图，跨批次继续共用下载名额。
 - 设置 `$env:YQ_UI_CASE='plan'` 后运行 `.\desktop\build.ps1 -TestUI`，检查自定义命名、解析全部、空间预览、重复提醒、跳过与重下。该场景用新的临时配置和回环地址，不读取用户的下载记录。

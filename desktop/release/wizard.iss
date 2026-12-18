@@ -14,10 +14,10 @@ const
   Brand = $6952ED;
   Primary = $4C2FC8;
 
-procedure SetColors;
+procedure SetColors(Dark: Boolean);
 begin
   // The desktop CSS colours in Delphi's BGR order.
-  if IsDarkInstallMode then
+  if Dark then
   begin
     Background := $1C1615;
     Surface := $261F1D;
@@ -49,24 +49,29 @@ begin
   end;
 end;
 
-procedure SetPrimaryCaption(const Text: String);
+procedure PaintButton(Button: TBitmapButton; const Text: String; Fill, Outline, TextColor: TColor);
 var
   W, H: Integer;
 begin
-  WizardForm.NextButton.Caption := Text;
-  if HighContrastActive then Exit;
-  PrimaryButton.Caption := Text;
-  W := PrimaryButton.Width - 4;
-  H := PrimaryButton.Height - 4;
-  DrawSurface(PrimaryButton.Bitmap, W, H, ScaleY(15), Primary, Primary);
-  with PrimaryButton.Bitmap.Canvas do
+  Button.Caption := Text;
+  W := Button.Width - 4;
+  H := Button.Height - 4;
+  DrawSurface(Button.Bitmap, W, H, ScaleY(15), Fill, Outline);
+  with Button.Bitmap.Canvas do
   begin
     Font.Name := 'Microsoft YaHei UI';
     Font.Size := 10;
     Font.Style := [fsBold];
-    Font.Color := clWhite;
+    Font.Color := TextColor;
     TextOut((W - TextWidth(Text)) div 2, (H - TextHeight(Text)) div 2, Text);
   end;
+end;
+
+procedure SetPrimaryCaption(const Text: String);
+begin
+  WizardForm.NextButton.Caption := Text;
+  if HighContrastActive then Exit;
+  PaintButton(PrimaryButton, Text, Primary, Primary, clWhite);
   PrimaryButton.Visible := True;
   WizardForm.NextButton.Visible := False;
 end;
@@ -149,7 +154,7 @@ var
   Field: TBitmapImage;
   X, Y: Integer;
 begin
-  SetColors;
+  SetColors(IsDarkInstallMode);
   Gutter := ScaleX(36);
   PageWidth := ScaleX(WizardWidth) - 2 * Gutter;
   PageHeight := ScaleY(122);
@@ -269,28 +274,32 @@ begin
   end;
 end;
 
+procedure PaintProgress(Bar: TBitmapImage; CurProgress, MaxProgress: Integer);
+var
+  W, H: Integer;
+begin
+  if (MaxProgress <= 0) or (CurProgress <= 0) then Exit;
+  W := Round(1.0 * Bar.Width * CurProgress / MaxProgress);
+  H := Bar.Height;
+  with Bar.Bitmap.Canvas do
+  begin
+    Pen.Color := Brand;
+    Brush.Color := Brand;
+    RoundRect(0, 0, W, H, H, H);
+  end;
+  Bar.Invalidate;
+end;
+
 procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
 var
   Value: String;
-  W, H: Integer;
 begin
   if MaxProgress <= 0 then Exit;
   Value := IntToStr(Trunc(100.0 * CurProgress / MaxProgress)) + '%';
   if Value = PercentText.Caption then Exit;
   PercentText.Caption := Value;
   PercentText.Left := PageWidth - PercentText.Width;
-  if ProgressTrack.Visible then
-  begin
-    W := Round(1.0 * PageWidth * CurProgress / MaxProgress);
-    H := ProgressTrack.Height;
-    with ProgressTrack.Bitmap.Canvas do
-    begin
-      Pen.Color := Brand;
-      Brush.Color := Brand;
-      RoundRect(0, 0, W, H, H, H);
-    end;
-    ProgressTrack.Invalidate;
-  end;
+  if ProgressTrack.Visible then PaintProgress(ProgressTrack, CurProgress, MaxProgress);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
