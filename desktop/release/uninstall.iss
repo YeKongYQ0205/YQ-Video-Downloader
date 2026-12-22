@@ -112,7 +112,7 @@ begin
     UninstallLabel(Dialog, '卸载前请确认', 98, 12, True);
     UninstallLabel(Dialog, '将移除程序、快捷方式、未完成的任务和临时文件。', 132, 10, False);
     UninstallLabel(Dialog, '已下载的视频、音频和附件会保留。', 158, 10, False);
-    SettingsChoice := RemovalChoice(Dialog, '清除个人设置（含下载预设和默认保存位置）', 194);
+    SettingsChoice := RemovalChoice(Dialog, '清除个人设置（含下载选项和默认保存位置）', 194);
     HistoryChoice := RemovalChoice(Dialog, '清除下载历史记录（含查重记录和最近保存位置）', 226);
     LoginChoice := RemovalChoice(Dialog, '清除本机 YQ 中 bilibili 和抖音的登录信息', 258);
     W := ScaleX(94);

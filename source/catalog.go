@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // A partial resolution's queue position can differ from its catalog row.
@@ -68,6 +69,10 @@ type videoCatalog struct {
 	groups    []inspection
 	updates   <-chan inspectionUpdate
 	cancel    context.CancelFunc
+	fromSpace bool
+	buffered  int
+	reopen    *historyEntry
+	reuseSpec bool
 
 	pickedFolder  string
 	recentFolders []string
@@ -118,11 +123,47 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 	var targets []inspectionTarget
 	switch req.Action {
 	case "search":
-		if c.id != "" || !validLinks(req.URLs) || !validOptions(req.Concurrency, req.Quality) {
+		if req.Record != "" && c.id == "" {
+			e, err := p.history().find(req.Record)
+			if err != nil {
+				notify(err.Error())
+				return true
+			}
+			if e.Details.Page == "" {
+				notify(errNoPage.Error())
+				return true
+			}
+			target := e.Details.Page
+			// Fetch every current part before selecting by CID. The old
+			// page number may now identify entirely different content.
+			if id := biliTarget(target); biliBV.MatchString(id) {
+				target = biliHome + "video/" + id
+			}
+			req.URLs = []string{target}
+			req.FromSpace = false
+			c.reopen = &e
+			c.reuseSpec = req.ReuseSpec
+		}
+		if req.FromSpace && (!validSpaceLinks(req.URLs) || c.id != "") {
+			notify("请返回个人空间重新选择作品，每批最多 1000 个。")
+			return true
+		}
+		if req.FromBasket && (req.FromSpace || req.Record != "" || !validQueue(req.URLs) || slices.ContainsFunc(req.URLs, func(raw string) bool {
+			kind, id := douyinTarget(raw)
+			return kind != "video" && kind != "note" || dyPageURL(kind, id) != raw
+		})) {
+			notify("请在暂存篮中重新选择作品，每批最多 1000 部。")
+			return true
+		}
+		if c.id != "" || !req.FromSpace && !req.FromBasket && !validLinks(req.URLs) || !validOptions(req.Concurrency, req.Quality) {
 			notify("请使用 1–50 个有效链接，并检查并发数。")
 			return true
 		}
 		c.id, c.phase = newTask(nil).ID, "searching"
+		c.fromSpace = req.FromSpace || req.FromBasket
+		if c.fromSpace {
+			req.Concurrency = min(req.Concurrency, 2)
+		}
 		c.groups = make([]inspection, len(req.URLs))
 		targets = make([]inspectionTarget, len(req.URLs))
 		for i, raw := range req.URLs {
@@ -181,12 +222,19 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 	c.completed++
 	if c.phase == "searching" {
 		c.groups[update.number] = update.result
+		if c.fromSpace {
+			c.buffered += len(update.result.rows)
+			if c.buffered > 2*maxExpandedLinks {
+				c.trimSpaceRows()
+			}
+		}
 		if c.completed < c.total {
 			send(c.snapshot())
 			return
 		}
 		c.stop()
 		collection := sharedCollection(c.groups)
+		needDouyin := slices.ContainsFunc(c.groups, func(g inspection) bool { return g.warning == dyPermission })
 		c.combine()
 		// Native Messaging has a per-message size limit. Stream bounded
 		// chunks even if every result has a long thumbnail URL.
@@ -201,6 +249,7 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 		c.completed, c.total = 0, len(c.rows)
 		v := c.snapshot()
 		v.Collection = collection
+		v.NeedDouyin = needDouyin
 		send(v)
 		return
 	}
@@ -213,6 +262,8 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 	} else {
 		next := result.rows[0].item
 		next.Link = row.item.Link
+		next.Preselected = row.item.Preselected
+		next.work = row.item.work
 		next.Series = cmp.Or(row.item.Series, next.Series)
 		next.Episode = cmp.Or(row.item.Episode, next.Episode)
 		next.Author = cmp.Or(next.Author, row.item.Author)
@@ -227,6 +278,9 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 			next.Title = row.item.Title
 		}
 		row.item = next
+		if c.reuseSpec && c.reopen != nil && c.reopen.Key == historyKey(row.target.url, row.target.index, row.target.cid) {
+			c.reopen.restoreVariant(&row.item)
+		}
 	}
 	if c.completed == c.total {
 		c.stop()
@@ -235,16 +289,65 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 	send(c.snapshot(row.item))
 }
 
+// A watch history may expand a whole season for each episode. Keep only
+// the first unique rows in input order plus explicitly requested episodes.
+// The latter are reserved even when an earlier request completes late.
+func (c *videoCatalog) trimSpaceRows() {
+	explicit := make(map[videoTarget]bool)
+	for _, group := range c.groups {
+		if group.preselect.url != "" {
+			explicit[group.preselect.identity()] = true
+		}
+	}
+	seen := make(map[videoTarget]bool)
+	for i, group := range c.groups {
+		keep := group.rows[:0]
+		for _, row := range group.rows {
+			key := row.target.identity()
+			if seen[key] {
+				continue
+			}
+			if len(seen) >= maxExpandedLinks && !explicit[key] {
+				c.warning = limitWarning
+				continue
+			}
+			seen[key] = true
+			keep = append(keep, row)
+		}
+		if len(keep) < len(group.rows) {
+			c.groups[i].rows = slices.Clone(keep)
+		}
+	}
+	c.buffered = len(seen)
+}
+
 func (c *videoCatalog) combine() {
 	// Gather explicit targets before deduplication. A season may arrive
 	// before one of its episode links. Reserve space even at the list limit.
 	requested := make(map[videoTarget]bool)
+	whole := make(map[string]bool)
 	for _, group := range c.groups {
 		if group.preselect.url != "" {
-			requested[group.preselect] = true
+			requested[group.preselect.identity()] = true
+		} else if c.fromSpace && group.collection != nil {
+			whole[group.collection.key] = true
 		}
 	}
-	seen := make(map[videoTarget]bool)
+	if c.reopen != nil {
+		clear(requested)
+		for _, group := range c.groups {
+			for _, row := range group.rows {
+				v := row.target
+				if c.reopen.Key == historyKey(v.url, v.index, v.cid) {
+					requested[v.identity()] = true
+				}
+			}
+		}
+		if len(requested) == 0 {
+			c.warning = "原分集未在当前列表中找到，未自动勾选。请核对后选择。"
+		}
+	}
+	seen := make(map[videoTarget]int)
 	failed := 0
 	for i, group := range c.groups {
 		if group.warning != "" {
@@ -257,18 +360,30 @@ func (c *videoCatalog) combine() {
 			}
 		}
 		for _, row := range group.rows {
-			if seen[row.target] {
+			key := row.target.identity()
+			if at, ok := seen[key]; ok {
+				// A stale Douyin share resolves to its owner's room. Keep its
+				// position, but only a separate online result can enable recording.
+				prev := &c.rows[at].item
+				if prev.Source == liveDouyin && prev.LiveState == "changed" && row.item.Source == liveDouyin &&
+					row.item.LiveState == "online" && row.item.LiveID == prev.LiveID {
+					row.item.Link, row.item.Preselected = prev.Link, prev.Preselected
+					c.rows[at] = row
+				}
 				continue
 			}
-			row.item.Preselected = requested[row.target]
+			// A work selected by its cover includes all parts. History can
+			// instead point to one episode, unless its season was also picked.
+			row.item.Preselected = requested[key] || c.fromSpace && (group.preselect.url == "" ||
+				group.collection != nil && whole[group.collection.key])
 			if row.item.Preselected {
-				delete(requested, row.target)
+				delete(requested, key)
 			}
 			if len(c.rows)+len(requested) >= maxExpandedLinks {
 				c.warning = limitWarning
 				continue
 			}
-			seen[row.target] = true
+			seen[key] = len(c.rows)
 			row.item.Link = len(c.rows) + 1
 			c.rows = append(c.rows, row)
 		}
@@ -290,8 +405,11 @@ func (c *videoCatalog) selectedFormats(req request) map[int]formatOption {
 		if _, duplicate := picked[n]; duplicate || n < 1 || n > len(c.rows) {
 			return nil
 		}
+		if req.Mode == "audio" && c.rows[n-1].item.ImageCount > 0 {
+			return nil
+		}
 		switch c.rows[n-1].item.Status {
-		case "preview", "protected":
+		case "preview", "protected", "live":
 			return nil
 		}
 		picked[n] = formatOption{}
@@ -333,80 +451,90 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 	if c.cancel != nil || c.id == "" || c.id != req.ID {
 		return task{}, false
 	}
-	if !validOutputOptions(req.Mode, req.Codec, req.Cover, req.Subtitles) || req.Mode != "" && len(req.Formats) > 0 {
+	if !validOutputOptions(req.Mode, req.Codec, req.Cover || req.Caption, req.Subtitles) || req.Mode != "" && len(req.Formats) > 0 {
 		return task{}, false
 	}
-	if req.Mode == "extras" && req.Naming == "" {
+	// 旧请求不带开关，沿用原命名。跳过重复项后以真正下载的数量判断是否为批量。
+	batch := len(req.Selected) > 1
+	if req.Naming == "" && batch && req.AutoNumber != nil && !*req.AutoNumber {
+		// 走本机命名和重名保护，避免下载器为多项强加前缀或接管同名文件。
 		req.Naming = "{标题}"
-		if len(req.Selected) > 1 {
+	} else if req.Mode == "extras" && req.Naming == "" {
+		req.Naming = "{标题}"
+		if batch {
 			req.Naming = "{序号} - {标题}"
 		}
 	}
 	picked := c.selectedFormats(req)
-	if picked == nil {
+	if picked == nil || !validNaming(req.Naming) {
 		return task{}, false
 	}
-	var urls, selectors []string
-	var indices []int
-	var cids []int64
-	var chosenCodecs []string
-	var specs []trackSpec
-	var estimates []sizeEstimate
-	var names []nameFields
-	if !validNaming(req.Naming) {
-		return task{}, false
+	// 按目录顺序写到同一组下标。未手选的格式保留空槽，兼容旧任务。
+	n := len(picked)
+	t := newTask(make([]string, n))
+	t.Expanded, t.Selection = true, make([]int, n)
+	t.Details, t.Estimates = make([]mediaDetails, n), make([]sizeEstimate, n)
+	t.Mode, t.Codec, t.Naming = req.Mode, req.Codec, req.Naming
+	t.Cover, t.Caption, t.Subtitles = req.Cover, req.Caption, slices.Clone(req.Subtitles)
+	if t.Naming != "" {
+		t.Names = make([]nameFields, n)
 	}
-	for i, row := range c.rows {
-		if selected, ok := picked[i+1]; ok {
-			urls = append(urls, row.target.url)
-			indices = append(indices, row.target.index)
-			choice := req.Formats[i+1]
-			if choice > 0 {
-				code := codecLabel(selected.Codec)
-				if code != "" {
-					if chosenCodecs == nil {
-						chosenCodecs = make([]string, len(picked))
-					}
-					chosenCodecs[len(urls)-1] = code
-				}
-			} else if req.Codec != "" {
-				choice = codecPreference(row.item.Options, req.Quality, req.Codec)
-			}
-			var estimate sizeEstimate
-			if req.AudioTracks[i+1] > 0 {
-				estimate = sizeEstimate{Bytes: selected.Size, Estimated: selected.Estimated || req.Mode == "audio", Merge: true}
-			} else {
-				estimate = outputEstimate(row.item, choice, req.Mode)
-			}
-			estimates = append(estimates, estimate)
-			if req.Naming != "" {
-				names = append(names, row.nameFields(i+1, choice, selected))
-			}
-			if row.target.cid != 0 {
-				if cids == nil {
-					cids = make([]int64, len(picked))
-				}
-				cids[len(urls)-1] = row.target.cid
-			}
-			// 只要本批次有手选格式，就为每一项保留对应槽位。未指定的项用空串表示自动选择。
-			if len(req.Formats) > 0 || len(req.AudioTracks) > 0 {
-				selectors = append(selectors, selected.selector)
-				specs = append(specs, selected.trackSpec())
-			}
+	if len(req.Formats) > 0 || len(req.AudioTracks) > 0 {
+		t.FormatIDs, t.Specs = make([]string, n), make([]trackSpec, n)
+	}
+	j := 0
+	for i := range c.rows {
+		selected, ok := picked[i+1]
+		if !ok {
+			continue
 		}
+		row := &c.rows[i]
+		t.URLs[j], t.Selection[j], t.Details[j] = row.target.url, row.target.index, row.details(selected)
+		choice := req.Formats[i+1]
+		if choice > 0 {
+			if code := codecLabel(selected.Codec); code != "" {
+				if t.ChosenCodecs == nil {
+					t.ChosenCodecs = make([]string, n)
+				}
+				t.ChosenCodecs[j] = code
+			}
+		} else if req.Codec != "" {
+			choice = codecPreference(row.item.Options, req.Quality, req.Codec)
+		}
+		if req.AudioTracks[i+1] > 0 {
+			t.Estimates[j] = sizeEstimate{Bytes: selected.Size, Estimated: selected.Estimated || req.Mode == "audio", Merge: true}
+		} else {
+			t.Estimates[j] = outputEstimate(row.item, choice, req.Mode)
+		}
+		if t.Names != nil {
+			t.Names[j] = row.nameFields(i+1, choice, selected)
+		}
+		if row.target.cid != 0 {
+			if t.CIDs == nil {
+				t.CIDs = make([]int64, n)
+			}
+			t.CIDs[j] = row.target.cid
+		}
+		if t.FormatIDs != nil {
+			t.FormatIDs[j], t.Specs[j] = selected.selector, selected.trackSpec()
+		}
+		j++
 	}
-	t := newTask(urls)
-	t.Expanded, t.Selection, t.FormatIDs, t.CIDs = true, indices, selectors, cids
-	t.Specs = specs
-	t.Estimates = estimates
-	t.Mode, t.Cover, t.Subtitles, t.Codec, t.ChosenCodecs = req.Mode, req.Cover, slices.Clone(req.Subtitles), req.Codec, chosenCodecs
-	t.Naming, t.Names = req.Naming, names
+	t.PrefixNumber = batch && req.AutoNumber != nil && *req.AutoNumber && t.Naming != "" && !strings.Contains(t.Naming, "{序号}")
 	t.disambiguate()
-	return t, validQueue(urls) && t.validSelection()
+	return t, validQueue(t.URLs) && t.validSelection()
 }
 
 // validSelection 检查已展开任务的切片长度、格式标识和条目范围，同时接受旧版整批任务。
 func (t task) validSelection() bool {
+	if len(t.Details) > 0 && len(t.Details) != len(t.URLs) || len(t.Recorded) > 0 && len(t.Recorded) != len(t.URLs) {
+		return false
+	}
+	for i, item := range t.Details {
+		if !item.valid(t.historyKey(i)) {
+			return false
+		}
+	}
 	if !t.validNames() || !t.validOutputOptions() {
 		return false
 	}

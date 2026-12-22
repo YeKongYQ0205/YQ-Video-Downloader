@@ -117,7 +117,7 @@ func TestAudioChoiceDouyin(t *testing.T) {
 	high.Audio = &douyinAudio{FileID: "best-pair", Size: 240000, URLs: []string{dyFile + "-high"}}
 	r.Tracks = []douyinTrack{low, high, high, r.Tracks[2]}
 	ctx := dySession(t.Context(), func(context.Context, douyinQuery) douyinResult { return r })
-	p, msg := douyinResolve(ctx, dyOne, "best", "", false)
+	p, msg := dyResolveOutput(ctx, dyOne, "best", "", false, "", "")
 	if msg != "" || len(p.item.AudioTracks) != 2 || p.item.AudioTracks[0].AudioRate != 192 || p.item.AudioTracks[1].AudioRate != 64 {
 		t.Fatal("missing paired audio choices", msg, p.item.AudioTracks)
 	}

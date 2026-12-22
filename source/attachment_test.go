@@ -163,7 +163,7 @@ func TestAttachmentNoOverwriteAndInterruptedReceipt(t *testing.T) {
 	if data, err := os.ReadFile(name); err != nil || string(data) != "mine" || len(files) != 1 {
 		t.Fatal("changed user data", err)
 	}
-	if saveAttachment(t.Context(), p, b, "../overrun.srt", []byte("x")) == "" {
+	if saveAttachmentIn(t.Context(), p, b, p.out(b), "../overrun.srt", []byte("x")) == "" {
 		t.Fatal("path escape")
 	}
 }

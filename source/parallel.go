@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
 	"slices"
@@ -14,32 +15,47 @@ import (
 // itemView 是检索卡片和下载卡片共用的数据。Link 在一份列表内从 1 开始，
 // Preselected 只用于初始勾选，Preferred 是从 1 开始的画质选项序号。
 type itemView struct {
-	direct      bool           // 已通过响应头确认是独立文件，不需要另算合并空间。
-	BiliAccess  string         `json:"biliAccess,omitempty"`
-	Preselected bool           `json:"preselected,omitempty"`
-	Link        int            `json:"link"`
-	Title       string         `json:"title,omitempty"`
-	Series      string         `json:"series,omitempty"`
-	Author      string         `json:"author,omitempty"`
-	Published   string         `json:"published,omitempty"`
-	Episode     string         `json:"episode,omitempty"`
-	Codec       string         `json:"codec,omitempty"`
-	Format      string         `json:"format,omitempty"`
-	Thumbnail   string         `json:"thumbnail,omitempty"`
-	Duration    string         `json:"duration,omitempty"`
-	Source      string         `json:"source,omitempty"`
-	Height      int            `json:"height,omitempty"`
-	Estimated   bool           `json:"estimated,omitempty"`
-	Options     []formatOption `json:"options,omitempty"`
-	AudioTracks []audioOption  `json:"audioTracks,omitempty"`
-	Preferred   int            `json:"preferred,omitempty"`
-	Status      string         `json:"status"`
-	Bytes       int64          `json:"bytes,omitempty"`
-	Size        int64          `json:"size,omitempty"`
-	Speed       int64          `json:"speed,omitempty"`
-	ETA         int64          `json:"eta,omitempty"`
-	Attempt     int            `json:"attempt"`
-	Message     string         `json:"message,omitempty"`
+	ImageCount     int    `json:"imageCount,omitempty"`
+	ImageDone      int    `json:"imageDone,omitempty"`
+	Missing        []int  `json:"missing,omitempty"`
+	MissingMask    string `json:"missingMask,omitempty"`
+	HasCaption     bool   `json:"hasCaption,omitempty"`
+	albumDigest    string
+	LiveID         string        `json:"liveID,omitempty"`
+	LiveState      string        `json:"liveState,omitempty"`
+	LiveQualities  []liveQuality `json:"liveQualities,omitempty"`
+	liveSession    string
+	liveAvatar     string
+	Priority       uint64         `json:"priority,omitempty"`
+	work           *workEdition   // Only complete, validated part/episode lists carry a count.
+	direct         bool           // 已通过响应头确认是独立文件，不需要另算合并空间。
+	BiliAccess     string         `json:"biliAccess,omitempty"`
+	Preselected    bool           `json:"preselected,omitempty"`
+	OriginalFormat int            `json:"originalFormat,omitempty"`
+	OriginalAudio  int            `json:"originalAudio,omitempty"`
+	Link           int            `json:"link"`
+	Title          string         `json:"title,omitempty"`
+	Series         string         `json:"series,omitempty"`
+	Author         string         `json:"author,omitempty"`
+	Published      string         `json:"published,omitempty"`
+	Episode        string         `json:"episode,omitempty"`
+	Codec          string         `json:"codec,omitempty"`
+	Format         string         `json:"format,omitempty"`
+	Thumbnail      string         `json:"thumbnail,omitempty"`
+	Duration       string         `json:"duration,omitempty"`
+	Source         string         `json:"source,omitempty"`
+	Height         int            `json:"height,omitempty"`
+	Estimated      bool           `json:"estimated,omitempty"`
+	Options        []formatOption `json:"options,omitempty"`
+	AudioTracks    []audioOption  `json:"audioTracks,omitempty"`
+	Preferred      int            `json:"preferred,omitempty"`
+	Status         string         `json:"status"`
+	Bytes          int64          `json:"bytes,omitempty"`
+	Size           int64          `json:"size,omitempty"`
+	Speed          int64          `json:"speed,omitempty"`
+	ETA            int64          `json:"eta,omitempty"`
+	Attempt        int            `json:"attempt"`
+	Message        string         `json:"message,omitempty"`
 }
 
 // parallelism 限制同时工作的下载项数。兼容旧记录的零值，至少按串行方式运行。
@@ -72,7 +88,11 @@ type linkUpdate struct {
 // 调度器收到更新后才把增量计入整批进度。
 func runInput(ctx context.Context, p locations, t task, v view, fetch downloadAttempt, updates chan<- linkUpdate) {
 	i := v.Link - 1
-	report := func(s view) { updates <- linkUpdate{state: s} }
+	var meter transferMeter
+	if i < len(t.Estimates) {
+		meter.expected = t.Estimates[i].Bytes
+	}
+	report := func(s view) { updates <- linkUpdate{state: meter.measure(s, time.Now())} }
 	ok := false
 	// 每次启动都必须发出一次终态，包括等待重试期间被取消的情况，否则并发名额无法归还。
 	defer func() { updates <- linkUpdate{state: v, done: true, ok: ok} }()
@@ -101,6 +121,12 @@ func runInput(ctx context.Context, p locations, t task, v view, fetch downloadAt
 		err := fetch(ctx, p, t, i, &v, report)
 		// 进程退出后核对该项的实际文件，不能只看归档行数。
 		v.Completed = p.verifiedCount(t, i)
+		// 成品已移入保存目录后，下载进程仍可能因暂停或移除而返回取消。
+		// 明确勾选的单项以完整回执为准，不能把旧版整表中的一个文件算作整表成功。
+		if err != nil && ctx.Err() != nil && len(t.Selection) != 0 && v.Completed == 1 && p.completeCount(t, i) == 1 {
+			ok, v.Message = true, ""
+			return
+		}
 		if err == nil && v.Completed > 0 && v.Completed >= v.Total {
 			ok = p.finishItem(ctx, t, i, &v, report)
 			return
@@ -150,9 +176,27 @@ func (v view) forPage(page int) view {
 			v.Items = append(v.Items, itemView{Link: e.link, Status: "queued"})
 		}
 	}
+	// One page can contain many large failed albums. Pack only the visible
+	// copies so the full retry list stays available to the engine and history.
+	for i := range v.Items {
+		r := &v.Items[i]
+		if len(r.Missing) <= 1024 || r.ImageCount < 1 || r.ImageCount > dyMaxImages {
+			continue
+		}
+		mask := make([]byte, (r.ImageCount+7)/8)
+		for _, n := range r.Missing {
+			if n > 0 && n <= r.ImageCount {
+				mask[(n-1)/8] |= 1 << ((n - 1) % 8)
+			}
+		}
+		r.MissingMask, r.Missing = hex.EncodeToString(mask), nil
+	}
 	// 小队列维持原来的编号顺序。翻页时把正在下载的项目固定在每页开头。
 	if v.Pages == 1 {
-		sort.Slice(v.Items, func(i, j int) bool { return v.Items[i].Link < v.Items[j].Link })
+		sort.Slice(v.Items, func(i, j int) bool {
+			a, b := v.Items[i], v.Items[j]
+			return a.Priority > b.Priority || a.Priority == b.Priority && a.Link < b.Link
+		})
 	}
 	return v
 }
@@ -173,21 +217,59 @@ func (v view) knownItems() []itemView {
 
 func (s view) item() itemView {
 	return itemView{
-		Link: s.Link, Title: s.Title, Status: s.Status, Attempt: s.Attempt,
+		ImageCount: s.ImageCount, ImageDone: s.ImageDone, Missing: s.Missing,
+		Priority: s.priority,
+		Link:     s.Link, Title: s.Title, Status: s.Status, Attempt: s.Attempt,
 		Format: s.Format, Thumbnail: s.Thumbnail, Duration: s.Duration,
 		Bytes: s.Bytes, Size: s.Size, Speed: s.Speed, ETA: s.ETA, Message: s.Message,
 	}
 }
 
 func snapshot(v view, active map[int]view, waiting []view, pending ...int) view {
-	q := &queueSnapshot{active: make([]itemView, 0, len(active)), waiting: make([]queueEntry, 0, len(waiting)+len(pending))}
-	v.queue = q
-	v.Paused, v.Failed, v.Speed = 0, 0, 0
+	queue := make([]queueEntry, 0, len(active)+len(waiting)+len(pending))
+	v.Paused, v.Failed = 0, 0
 	for _, s := range active {
 		// 申请了全局名额但尚未获准的项目仍是等待项，只显示在它所属的一页。
 		if s.Status == "queued" {
 			row := s.item()
-			q.waiting = append(q.waiting, queueEntry{row.Link, &row})
+			queue = append(queue, queueEntry{row.Link, &row})
+		}
+	}
+	rows := make([]itemView, len(waiting))
+	for i := range waiting {
+		switch waiting[i].Status {
+		case "paused":
+			v.Paused++
+		case "failed":
+			v.Failed++
+		}
+		rows[i] = waiting[i].item()
+		queue = append(queue, queueEntry{rows[i].Link, &rows[i]})
+	}
+	for _, i := range pending {
+		queue = append(queue, queueEntry{link: i + 1})
+	}
+	if len(queue) > len(pending) {
+		rank := func(w queueEntry) uint64 {
+			if w.row != nil {
+				return w.row.Priority
+			}
+			return 0
+		}
+		sort.Slice(queue, func(i, j int) bool {
+			a, b := queue[i], queue[j]
+			return rank(a) > rank(b) || rank(a) == rank(b) && a.link < b.link
+		})
+	}
+	return v.withActive(active, queue)
+}
+
+// 普通进度只更新活动项。已发出的快照仍可能在桌面消息队列中，等待页只读共享。
+func (v view) withActive(active map[int]view, waiting []queueEntry) view {
+	q := &queueSnapshot{active: make([]itemView, 0, len(active)), waiting: waiting}
+	v.queue, v.Speed = q, 0
+	for _, s := range active {
+		if s.Status == "queued" {
 			continue
 		}
 		q.active = append(q.active, s.item())
@@ -196,23 +278,7 @@ func snapshot(v view, active map[int]view, waiting []view, pending ...int) view 
 			v.Total = s.Total
 		}
 	}
-	for _, s := range waiting {
-		switch s.Status {
-		case "paused":
-			v.Paused++
-		case "failed":
-			v.Failed++
-		}
-		row := s.item()
-		q.waiting = append(q.waiting, queueEntry{row.Link, &row})
-	}
-	for _, i := range pending {
-		q.waiting = append(q.waiting, queueEntry{link: i + 1})
-	}
 	sort.Slice(q.active, func(i, j int) bool { return q.active[i].Link < q.active[j].Link })
-	if len(q.waiting) > len(pending) {
-		sort.Slice(q.waiting, func(i, j int) bool { return q.waiting[i].link < q.waiting[j].link })
-	}
 	v = v.forPage(1)
 	if len(v.Items) == 0 {
 		return v
@@ -244,7 +310,8 @@ func snapshot(v view, active map[int]view, waiting []view, pending ...int) view 
 	}
 	v.Link, v.Title, v.Status, v.Attempt = lead.Link, lead.Title, lead.Status, lead.Attempt
 	v.Format, v.Thumbnail, v.Duration = lead.Format, lead.Thumbnail, lead.Duration
-	v.Bytes, v.Size, v.ETA = lead.Bytes, lead.Size, lead.ETA
+	v.Bytes, v.Size = lead.Bytes, lead.Size
+	v.batchTime()
 	return v
 }
 
@@ -252,6 +319,7 @@ func snapshot(v view, active map[int]view, waiting []view, pending ...int) view 
 // 并在工作协程全部退出后把最终任务交回 session。
 func runDownloads(ctx context.Context, p locations, t task, events chan<- event, fetch downloadAttempt) {
 	t.Finished = slices.Clone(t.Finished)
+	t.Recorded = slices.Clone(t.Recorded)
 	t.Failures = slices.Clone(t.Failures)
 	paused := make([]bool, len(t.URLs))
 	copy(paused, t.Paused)
@@ -294,6 +362,8 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 	// active 和 cancels 使用从 0 开始的下标。waiting 存放暂停或显式恢复的项，pending 保存尚未启动的下标。
 	active := make(map[int]view, limit)
 	cancels := make(map[int]context.CancelFunc, limit)
+	tickets := make(map[int]*slot, limit)
+	var next *view
 	var waiting []view
 	var pending []int
 	for i, paused := range t.Paused {
@@ -304,6 +374,14 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			w := view{Status: "paused", Link: i + 1, Links: len(t.URLs)}
 			if msg := t.failure(i); msg != "" {
 				w.Status, w.Message = "failed", msg
+			}
+			// 单项重试也会重建整个队列。只在这里核对一次其余图集的回执，
+			// 后续进度和翻页沿用等待项，不重复访问图片目录。
+			if t.album(i) && ctx.Err() == nil {
+				row := itemView{Status: w.Status}
+				p.albumState(t, i, &row)
+				w.Title, w.Format = row.Title, row.Format
+				w.ImageCount, w.ImageDone, w.Missing = row.ImageCount, row.ImageDone, row.Missing
 			}
 			waiting = append(waiting, w)
 		} else {
@@ -327,11 +405,17 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			stop()
 		}
 	}
+	var frame view
 	for {
-		for ctx.Err() == nil && len(active) < limit {
+		// A pinned item outside the prefetch window must join the global
+		// queue immediately. The slot grant still gates every transfer.
+		for ctx.Err() == nil && (len(active) < limit || next != nil && t.pool != nil && t.Concurrency > 0) {
 			// 用户显式恢复的项目优先取得下一个空闲名额，无需等待整条长队列。
 			var s view
-			if j := slices.IndexFunc(waiting, func(w view) bool { return w.Status == "queued" }); j >= 0 {
+			first := next != nil
+			if first {
+				s, next = *next, nil
+			} else if j := slices.IndexFunc(waiting, func(w view) bool { return w.Status == "queued" }); j >= 0 {
 				s = waiting[j]
 				waiting = slices.Delete(waiting, j, j+1)
 			} else if len(pending) > 0 {
@@ -341,20 +425,27 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 				break
 			}
 			i := s.Link - 1
+			if t.retryLink == s.Link {
+				s.picture = t.retryPicture
+				t.retryLink, t.retryPicture = 0, 0
+			}
 			s.Status, s.Attempt, s.Completed, s.Message = "preparing", 1, 0, ""
 			t.setFailure(i, "")
 			var ticket *slot
 			if t.pool != nil {
 				s.Status = "queued"
-				ticket = t.pool.reserve(t.ID)
+				ticket, s.priority = t.pool.requestSlot(t.ID, first)
+				tickets[i] = ticket
 			}
 			active[i] = s
 			// 每个运行项有独立的取消函数，暂停单项不影响其他任务。取消父上下文则停止整批。
 			child, cancel := context.WithCancel(ctx)
 			cancels[i] = cancel
 			workers.Go(func() {
+				work := inputs
 				if ticket != nil {
 					defer ticket.release()
+					s.priority = 0
 					select {
 					case <-ticket.ready:
 					case <-child.Done():
@@ -364,9 +455,10 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 						return
 					}
 					s.Status = "preparing"
+					work.rateBytes = ticket.rateBytes
 					updates <- linkUpdate{state: s}
 				}
-				runInput(child, p, inputs, s, fetch, updates)
+				runInput(child, p, work, s, fetch, updates)
 			})
 		}
 		// 无活动项时仍可能有待处理的恢复指令，应先消费这些指令再决定是否退出。
@@ -374,13 +466,18 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			break
 		}
 		if ctx.Err() == nil && len(active) > 0 {
-			// 只有从检索结果中明确选出的条目才提前显示排队卡片。旧任务的一条链接可能代表整个列表。
-			var upcoming []int
-			if len(t.Selection) > 0 {
-				upcoming = pending
+			if frame.queue != nil {
+				frame = frame.withActive(active, frame.queue.waiting)
+			} else {
+				// 旧任务的一条链接可能代表整个列表，不提前展示排队卡片。
+				var upcoming []int
+				if len(t.Selection) > 0 {
+					upcoming = pending
+				}
+				frame = snapshot(v, active, waiting, upcoming...)
 			}
 			select {
-			case events <- event{state: snapshot(v, active, waiting, upcoming...)}:
+			case events <- event{state: frame}:
 			case <-ctx.Done():
 			}
 		}
@@ -388,12 +485,43 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 		var u linkUpdate
 		select {
 		case cmd, open := <-t.controls:
+			frame = view{} // 控制指令可能改变等待页或置顶顺序。
 			if !open {
 				t.controls = nil
 				continue
 			}
 			i := cmd.Link - 1
 			if ctx.Err() != nil || !t.unfinished(i) {
+				continue
+			}
+			if cmd.Priority {
+				if t.Paused[i] || t.failure(i) != "" {
+					continue
+				}
+				if s, started := active[i]; started {
+					if ticket := tickets[i]; ticket != nil && s.Status == "queued" {
+						if rank := ticket.promote(); rank != 0 {
+							s.priority = rank
+							active[i] = s
+						}
+					}
+					continue
+				}
+				var s view
+				if j := slices.Index(pending, i); j >= 0 {
+					pending = slices.Delete(pending, j, j+1)
+					s = view{Link: cmd.Link, Links: len(t.URLs), Status: "queued"}
+				} else if j := slices.IndexFunc(waiting, func(w view) bool { return w.Link == cmd.Link && w.Status == "queued" }); j >= 0 {
+					s = waiting[j]
+					waiting = slices.Delete(waiting, j, j+1)
+				} else {
+					continue
+				}
+				if t.pool == nil || t.Concurrency == 0 {
+					waiting = slices.Insert(waiting, 0, s)
+				} else {
+					next = &s
+				}
 				continue
 			}
 			// 删除先写入恢复记录。活动项必须等子进程退出后再清理，未启动项可以立即移出队列。
@@ -409,6 +537,7 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			}
 			if s, running := active[i]; running {
 				if cmd.Remove || cmd.Pause {
+					s.priority = 0
 					s.Status, s.Speed, s.ETA = "pausing", 0, 0
 					active[i] = s
 					cancels[i]()
@@ -416,9 +545,10 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			} else if cmd.Remove {
 				waiting = slices.DeleteFunc(waiting, func(w view) bool { return w.Link == cmd.Link })
 				pending = slices.DeleteFunc(pending, func(n int) bool { return n == i })
-				p.clearInput(t, i)
+				_ = p.clearRemoved(t, i+1) // 被占用时由批次停止、恢复或结算流程重试。
 			} else if j := slices.IndexFunc(waiting, func(w view) bool { return w.Link == cmd.Link }); j >= 0 {
 				waiting[j].Status, waiting[j].Message = "queued", ""
+				waiting[j].picture = cmd.Picture
 				t.setFailure(i, "")
 				if cmd.Pause {
 					waiting[j].Status = "paused"
@@ -438,6 +568,9 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 		case u = <-updates:
 		}
 		i := u.state.Link - 1
+		if u.done || active[i].Status == "queued" || u.state.Status == "queued" {
+			frame = view{} // 完成、交接名额时重建等待页和计数。
+		}
 		// 只有经过成品核验的终态才计入整批，下载器的归档进度不能先行记为成功。
 		if u.done && u.ok {
 			v.Completed += u.state.Completed
@@ -454,8 +587,9 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 		cancels[i]()
 		delete(cancels, i)
 		delete(active, i)
+		delete(tickets, i)
 		if t.removed(i) && !u.ok {
-			p.clearInput(t, i)
+			_ = p.clearRemoved(t, i+1)
 		} else if u.ok {
 			// 完成与暂停或删除同时发生时，以已保存成功为准，并撤销相应的删除标记。
 			if t.removed(i) {
@@ -464,6 +598,9 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 			}
 			t.Finished[i], t.Paused[i] = true, false
 			v.Finished = t.finishedLinks()
+			if err := p.history().recordFinished(&t, i); err != nil {
+				v.Warning = historyWarning
+			}
 			checkpoint()
 		} else if pausing {
 			// 原进程和合并子进程已经退出。若退出期间用户又点了恢复，
@@ -494,8 +631,8 @@ func runDownloads(ctx context.Context, p locations, t task, events chan<- event,
 	if ctx.Err() != nil {
 		return
 	}
-	for i, message := range t.Failures {
-		if message != "" {
+	for i := range t.Failures {
+		if message := t.failure(i); message != "" {
 			v.Link, v.Message = i+1, message
 			return
 		}

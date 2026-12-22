@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("YQ视频下载器")]
 [assembly: AssemblyProduct("YQ视频下载器 · 桌面版")]
-[assembly: AssemblyDescription("Windows 11 视频检索和批量下载")]
+[assembly: AssemblyDescription("哔哩哔哩与抖音作品批量下载、直播录制")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace YQDesktop

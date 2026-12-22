@@ -33,8 +33,14 @@ namespace YQDesktop
 
         private void ReportBili(string access)
         {
+            if (access != "login")
+            {
+                biliAccount = null;
+                biliImages = null;
+            }
             biliAccess = access;
-            Send(new { status = "biliSession", enabled = bili != null, access });
+            SyncFollowOwner();
+            Send(new { status = "biliSession", enabled = bili != null, access, account = biliAccount });
         }
 
         private async void CheckBili()
@@ -42,25 +48,44 @@ namespace YQDesktop
             var session = bili;
             int check = ++statusCheck;
             ReportBili("checking");
-            var result = await session.Request(null);
+            var result = await session.Request(new { space = "identity" });
             if (closing || session != bili || check != statusCheck) return;
             string access = result["access"] as string;
+            object value;
+            if (access == "login" && result.TryGetValue("account", out value))
+            {
+                biliAccount = value as Dictionary<string, object>;
+                biliImages = BiliSpace.Field(result, "images");
+            }
             ReportBili(access == "login" || access == "guest" ? access : "unknown");
+            // Starting the app offline must not require opening the account
+            // page again before an existing plan can resume. Never retry a
+            // confirmed guest session or a disabled account.
+            if (biliAccess == "unknown")
+            {
+                await Task.Delay(60000);
+                if (!closing && session == bili && check == statusCheck &&
+                    biliAccess == "unknown" && !signingOut && qrView == null) CheckBili();
+            }
         }
 
         private async void ReplyBili(Engine sender, string id, object query)
         {
             var session = bili;
+            int check = statusCheck;
             object result;
             if (session == null) result = new { access = "public" };
             else
             {
                 var reply = await session.Request(query);
                 if (closing || engine != sender) return;
-                result = session == bili ? (object)reply : new { access = "error" };
+                result = session == bili && check == statusCheck && !signingOut ? (object)reply : new { access = "error" };
                 string access = reply["access"] as string;
-                if (session == bili && access != biliAccess && (access == "login" || access == "guest"))
-                    ReportBili(access);
+                if (session == bili && check == statusCheck && !signingOut && access != biliAccess && biliAccess != "checking")
+                {
+                    if (access == "login") CheckBili();
+                    else if (access == "guest") ReportBili(access);
+                }
             }
             if (sender == null || closing) return;
             string message = json.Serialize(new { action = "biliResult", id, bili = result });
@@ -71,7 +96,7 @@ namespace YQDesktop
 
     // The login and playback views share only this profile. Both are local,
     // non-navigable documents. The main UI uses a different profile.
-    internal sealed class BiliSession : IDisposable
+    internal sealed partial class BiliSession : IDisposable
     {
         private const string Api = "https://api.bilibili.com";
         private const string Home = "https://www.bilibili.com/";
@@ -82,6 +107,7 @@ namespace YQDesktop
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Engine.MaxRequest, RecursionLimit = 12 };
         private readonly Dictionary<string, TaskCompletionSource<Dictionary<string, object>>> pending =
             new Dictionary<string, TaskCompletionSource<Dictionary<string, object>>>();
+        private readonly Dictionary<string, string> spaceReads = new Dictionary<string, string>();
         private readonly Task<CoreWebView2> ready;
         private bool disposed;
 
@@ -130,25 +156,27 @@ namespace YQDesktop
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += (sender, args) =>
             {
-                // Only fixed status, playback and subtitle metadata GETs are allowed.
+                // Space reads are allowed only for the exact path of a pending request.
                 if (!served && args.Request.Uri == page && args.ResourceContext == CoreWebView2WebResourceContext.Document)
                 {
                     served = true;
-                    args.Response = RequestPage(env, "host.bili.js");
+                    args.Response = RequestPage(env, "host.bili-space.js", "host.bili.js");
                     return;
                 }
                 string url = args.Request.Uri;
                 string path = url.StartsWith(Api + "/", StringComparison.Ordinal) ? url.Substring(Api.Length) : "";
                 bool play = PlayPath.IsMatch(path);
-                if (!served || disposed || args.Request.Method != "GET" || (!play && path != "/x/web-interface/nav"))
+                bool space = spaceReads.ContainsValue(path);
+                if (!served || disposed || args.Request.Method != "GET" || (!space && !play && path != "/x/web-interface/nav"))
                 {
                     args.Response = env.CreateWebResourceResponse(null, 403, "Forbidden", "");
                     return;
                 }
-                if (play) args.Request.Headers.SetHeader("Referer", Home);
+                if (play || space) args.Request.Headers.SetHeader("Referer",
+                    path.StartsWith("/x/space/wbi/", StringComparison.Ordinal) ? "https://space.bilibili.com/" : Home);
 #if UITEST
                 if (!DesktopWindow.LiveBili)
-                    args.Response = DesktopWindow.BiliFixture(env, path, play ? args.Request.Headers.GetHeader("Referer") : "");
+                    args.Response = DesktopWindow.BiliFixture(env, path, play || space ? args.Request.Headers.GetHeader("Referer") : "");
 #endif
             };
             core.WebMessageReceived += Receive;
@@ -192,7 +220,7 @@ namespace YQDesktop
 
         // A private correlation ID prevents late responses being attributed
         // to a restarted engine. Fail closed on timeout or account changes.
-        internal async Task<Dictionary<string, object>> Request(object query)
+        internal async Task<Dictionary<string, object>> Request(object query, string spacePath = null)
         {
             string id = Guid.NewGuid().ToString("N");
             var error = new Dictionary<string, object> { { "access", "error" } };
@@ -204,11 +232,12 @@ namespace YQDesktop
                 if (disposed || core == null || core.Source != page) return error;
                 var reply = new TaskCompletionSource<Dictionary<string, object>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 pending.Add(id, reply);
+                if (spacePath != null) spaceReads.Add(id, spacePath);
                 core.PostWebMessageAsJson(json.Serialize(new { id, query }));
                 if (await Task.WhenAny(reply.Task, deadline) == reply.Task) return await reply.Task;
             }
             catch (Exception) { /* Do not log URLs, response bodies or account data. */ }
-            finally { pending.Remove(id); }
+            finally { pending.Remove(id); spaceReads.Remove(id); }
             return error;
         }
 

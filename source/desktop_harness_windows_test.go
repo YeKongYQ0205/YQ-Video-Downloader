@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -41,7 +43,89 @@ func TestDesktopHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 	phase := os.Getenv("YQ_TEST_PHASE")
+	if phase == "episodes" {
+		seedEpisodes(t, p, root, clip)
+	}
+	if phase == "queue-v14" {
+		p.root = filepath.Join(root, "队列样例")
+		if err := p.saveRoot(p.root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if phase == "local-history" || phase == "history-restart" {
+		p.root = filepath.Join(root, "历史样例")
+		if err := p.saveRoot(p.root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "episodes.txt")); os.IsNotExist(err) && phase == "local-history" {
+			seedEpisodes(t, p, root, clip)
+		}
+	}
+	if phase == "space" {
+		// Seed one verified local video in this isolated UI profile. Existing
+		// receipts from the preceding phases remain available to the engine.
+		const video = biliHome + "video/BV0000000101"
+		task := newTask([]string{video})
+		// Keep badge fixtures outside the directory where the download
+		// tests count and inspect the three actual media outputs.
+		task.Root = filepath.Join(root, "投稿标记")
+		dir := p.out(task)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixture.mp4"), clip, 0600); err != nil {
+			t.Fatal(err)
+		}
+		file, err := outputInfo(dir, "fixture.mp4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := p.history()
+		rows, err := h.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, historyEntry{Key: historyKey(video, 0, 1101), Work: submissionKey(video), ID: task.ID, Root: task.Root, File: file})
+		if err := os.MkdirAll(p.stateRoot(), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveJSON(h.path, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
 	chooseFolder := pickFolder
+	if phase == "follow-live" || phase == "follow-restart" {
+		p.root = filepath.Join(root, "关注默认")
+		if err := p.saveRoot(p.root); err != nil {
+			t.Fatal(err)
+		}
+		useLiveFixtures(t, p, root, phase)
+		if phase == "follow-restart" {
+			b, err := p.loadFollowBook()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Inspect the file before the next engine can clear stale reservations.
+			if b.rule("100", "205").Plan != "" || b.rule("100", "207").Plan != "" || b.rule("100", "206").Plan != "always" {
+				t.Fatal("desktop exit did not clear only the one-shot reservations")
+			}
+		}
+		chooseFolder = func(initial string, window uintptr) (string, error) {
+			custom := filepath.Join(root, "关注单独")
+			return custom, os.MkdirAll(custom, 0700)
+		}
+	}
+	if phase == "douyin-record" || phase == "douyin-timer" {
+		useLiveFixtures(t, p, root, phase)
+		p.root = filepath.Join(root, "直播默认")
+		if err := p.saveRoot(p.root); err != nil {
+			t.Fatal(err)
+		}
+		chooseFolder = func(initial string, window uintptr) (string, error) {
+			custom := filepath.Join(root, "录制位置")
+			return custom, os.MkdirAll(custom, 0700)
+		}
+	}
 	if phase == "destination" || phase == "destination-restart" {
 		p.root = filepath.Join(root, "初始下载目录")
 		once, saved := filepath.Join(root, "本次位置"), filepath.Join(root, "新默认位置")
@@ -122,9 +206,13 @@ func TestDesktopHarness(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/media180":
+		case "/media180", "/shoreline140":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprint(w, "<html><head><title>Shoreline</title></head><body><video controls poster='/poster180.png'><source src='/one.mp4' type='video/mp4'><track kind='subtitles' src='/english.vtt' srclang='en' label='English'></video></body></html>")
+			name := "Shoreline"
+			if r.URL.Path == "/shoreline140" {
+				name += " 140"
+			}
+			fmt.Fprintf(w, "<html><head><title>%s</title></head><body><video controls poster='/poster180.png'><source src='/one.mp4' type='video/mp4'><track kind='subtitles' src='/english.vtt' srclang='en' label='English'></video></body></html>", name)
 		case "/poster180.png":
 			w.Header().Set("Content-Type", "image/png")
 			im := image.NewRGBA(image.Rect(0, 0, 32, 18))
@@ -168,6 +256,11 @@ func TestDesktopHarness(t *testing.T) {
 					delay = 380 * time.Millisecond
 				}
 				w = slowTestWriter{w, delay}
+				if phase == "first" && r.URL.Path == "/other.mp4" {
+					// The UI removes this transfer after exercising menus and
+					// confirmation. Keep it in flight even on a slow desktop.
+					w = &pendingTestWriter{ResponseWriter: w, ctx: r.Context()}
+				}
 			}
 			http.ServeContent(w, r, "sample.mp4", time.Time{}, bytes.NewReader(clip))
 		default:
@@ -193,9 +286,15 @@ func TestDesktopHarness(t *testing.T) {
 	if err := os.WriteFile(endpoint, []byte(strconv.Itoa(port)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if phase == "douyin" || phase == "douyin-pause" || phase == "douyin-resume" {
+	ctx := context.Background()
+	if phase == "douyin" || phase == "douyin-works" || phase == "douyin-gallery" || phase == "douyin-pause" || phase == "douyin-resume" {
 		p.root = filepath.Join(root, "抖音测试")
-		if phase != "douyin" {
+		if phase == "douyin-works" || phase == "douyin-gallery" {
+			p.root = filepath.Join(root, "抖音作品")
+			if err := p.saveRoot(p.root); err != nil {
+				t.Fatal(err)
+			}
+		} else if phase != "douyin" {
 			p.root = filepath.Join(root, "抖音续传")
 		}
 		vertical, err := os.ReadFile(filepath.Join(root, "vertical.mp4"))
@@ -203,8 +302,32 @@ func TestDesktopHarness(t *testing.T) {
 			t.Fatal(err)
 		}
 		transport := http.DefaultTransport
+		pic := attachmentPNG(t)
+		var tried [5]atomic.Int32
+		var galleryAttempts [1029]atomic.Int32
 		http.DefaultTransport = dyTestHTTP(func(r *http.Request) (*http.Response, error) {
+			if phase == "douyin-gallery" && strings.HasPrefix(r.URL.String(), dyPicRoot+"large") {
+				n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/large"))
+				if err != nil || n < 1 || n >= len(galleryAttempts) || r.URL.Query().Get("extra") != "ok" || len(r.URL.Query().Get("q")) != 660 {
+					return dyHTTPBody(400, nil), nil
+				}
+				if galleryAttempts[n].Add(1) == 1 && n != 1 && n != 1028 {
+					return dyHTTPBody(403, nil), nil
+				}
+				if n == 1027 {
+					return &http.Response{StatusCode: 200, ContentLength: int64(dyLargeGIFSize), Body: io.NopCloser(dyLargeGIF())}, nil
+				}
+				return dyHTTPBody(200, pic), nil
+			}
 			switch r.URL.String() {
+			case dyPicRoot + "cover.png", dyPicRoot + "2.png":
+				return dyHTTPBody(200, pic), nil
+			case dyPicRoot + "pic1", dyPicRoot + "pic2", dyPicRoot + "pic3", dyPicRoot + "pic4":
+				n := int(r.URL.Path[len(r.URL.Path)-1] - '0')
+				if tried[n].Add(1) == 1 && n%2 == 0 {
+					return dyHTTPBody(403, nil), nil
+				}
+				return dyHTTPBody(200, pic), nil
 			case "https://v.douyin.com/AbC123/":
 				reply := dyHTTPBody(302, nil)
 				reply.Header.Set("Location", "https://www.iesdouyin.com/share/video/"+dyOne+"/?from=app")
@@ -235,10 +358,13 @@ func TestDesktopHarness(t *testing.T) {
 				return dyHTTPBody(403, nil), nil
 			}
 		})
+		if phase == "douyin-works" || phase == "douyin-gallery" {
+			ctx = context.WithValue(ctx, attachmentTransportKey{}, http.DefaultTransport)
+		}
 		defer func() { http.DefaultTransport = transport }()
 	}
 	installBiliFixtures(t)
-	session(p, uintptr(owner), chooseFolder)
+	sessionContext(ctx, p, uintptr(owner), chooseFolder)
 }
 
 type slowDyReader struct{ io.ReadCloser }
@@ -256,4 +382,24 @@ type slowTestWriter struct {
 func (w slowTestWriter) Write(data []byte) (int, error) {
 	time.Sleep(w.delay)
 	return w.ResponseWriter.Write(data)
+}
+
+type pendingTestWriter struct {
+	http.ResponseWriter
+	ctx  context.Context
+	sent int
+}
+
+func (w *pendingTestWriter) Write(data []byte) (int, error) {
+	if w.sent >= 768<<10 {
+		select {
+		case <-w.ctx.Done():
+			return 0, w.ctx.Err()
+		case <-time.After(30 * time.Second):
+			return 0, io.ErrClosedPipe
+		}
+	}
+	n, err := w.ResponseWriter.Write(data)
+	w.sent += n
+	return n, err
 }

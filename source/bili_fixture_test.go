@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -49,10 +51,20 @@ func (f biliFixtureTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			data = `{"result":{"drm_type":2}}`
 		}
 	case "/x/web-interface/view":
-		if q.Get("bvid") == "BV1GJ411x7h7" || q.Get("aid") == "90001" {
+		if q.Get("bvid") == "BV1Qn411X7Q9" || q.Get("aid") == "91002" {
+			var pages []string
+			for i, title := range []string{"认识光线与构图", "如何选择镜头", "海边日出实拍", "夜景拍摄与长曝光", "人像的自然光", "构图练习与取舍", "逆光下的色彩", "街拍时机", "室内静物布光", "风光摄影后期", "统一照片色调", "作品整理与输出"} {
+				pages = append(pages, fmt.Sprintf(`{"page":%d,"cid":%d,"part":"%s","duration":%d}`, i+1, 2501+i, title, 450+i*29))
+			}
+			data = fmt.Sprintf(`{"data":{"bvid":"BV1Qn411X7Q9","aid":91002,"title":"摄影入门 · 从构图到后期","owner":{"name":"山川影像"},"pages":[%s]}}`, strings.Join(pages, ","))
+		} else if q.Get("bvid") == "BV1GJ411x7h7" || q.Get("aid") == "90001" {
 			data = `{"data":{"bvid":"BV1GJ411x7h7","title":"多段视频","pages":[
 				{"page":1,"cid":91,"part":"开场","duration":15},
 				{"page":2,"cid":92,"part":"正文","duration":61}]}}`
+		} else if q.Get("bvid") == "BV0000000101" {
+			data = `{"data":{"bvid":"BV0000000101","title":"投稿 101","pages":[{"page":1,"cid":1101,"duration":120}]}}`
+		} else if aid, err := strconv.Atoi(q.Get("aid")); err == nil && (aid >= 1 && aid <= 20 || aid >= 61 && aid <= 68 || aid >= 100 && aid <= 122) {
+			data = fmt.Sprintf(`{"data":{"bvid":"BV%010d","title":"投稿 %d","pages":[{"page":1,"cid":%d,"duration":120}]}}`, aid, aid, 1000+aid)
 		}
 	}
 	status := http.StatusOK
@@ -66,6 +78,44 @@ func installBiliFixtures(t *testing.T) {
 	previous := http.DefaultTransport
 	http.DefaultTransport = biliFixtureTransport{previous}
 	t.Cleanup(func() { http.DefaultTransport = previous })
+}
+
+func TestBiliPublicTemporaryResponse(t *testing.T) {
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		retry  bool
+	}{
+		{"gateway timeout", 504, "", true},
+		{"incomplete response", 200, `{"data":{"bvid":"BV1GJ411x7h7",`, true},
+		{"rate limit", 429, "", false},
+		{"access denied", 403, "", false},
+		{"multiple documents", 200, `{"data":{"bvid":"BV1GJ411x7h7"}}{"code":-403}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			http.DefaultTransport = liveTransportFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 1 {
+					return liveResponse(`{"code":0,"data":{"bvid":"BV1GJ411x7h7","title":"完整目录","pages":[{"page":1,"cid":91}]}}`), nil
+				}
+				res := liveResponse(test.body)
+				res.StatusCode = test.status
+				return res, nil
+			})
+			video, err := biliVideoPage(t.Context(), "BV1GJ411x7h7")
+			if test.retry {
+				if err != nil || calls != 2 || len(video.Data.Pages) != 1 || video.Data.Pages[0].CID != 91 {
+					t.Fatalf("temporary public response was not recovered: calls=%d err=%v", calls, err)
+				}
+			} else if err == nil || calls != 1 {
+				t.Fatalf("retried or accepted an invalid response: calls=%d err=%v", calls, err)
+			}
+		})
+	}
 }
 
 func TestBiliGuestSeason(t *testing.T) {

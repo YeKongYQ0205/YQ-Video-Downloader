@@ -178,6 +178,18 @@ func TestDesktopPlanRechecksDuplicateDecision(t *testing.T) {
 	}
 }
 
+func TestSkipPreservesOrderAndOriginalTrackChoices(t *testing.T) {
+	req := request{Selected: []int{3, 1, 2}, Formats: map[int]int{1: 3, 3: 2}, AudioTracks: map[int]int{1: 2, 2: 3}}
+	filtered := req.without([]int{1})
+	if !slices.Equal(filtered.Selected, []int{3, 2}) || len(filtered.Formats) != 1 || filtered.Formats[3] != 2 ||
+		len(filtered.AudioTracks) != 1 || filtered.AudioTracks[2] != 3 {
+		t.Fatal("skip changed another selection")
+	}
+	if !slices.Equal(req.Selected, []int{3, 1, 2}) || req.Formats[1] != 3 || req.AudioTracks[1] != 2 {
+		t.Fatal("skip changed the original request")
+	}
+}
+
 func TestRepeatPolicyAndPerItemReview(t *testing.T) {
 	p, sample := parallelFixture(t)
 	c := videoCatalog{id: "selection"}
@@ -198,7 +210,7 @@ func TestRepeatPolicyAndPerItemReview(t *testing.T) {
 	}
 	for i, name := range []string{"a.mp4", "b.mp4"} {
 		dst := filepath.Join(path.out(task), name)
-		if os.WriteFile(dst, []byte("complete"), 0600) != nil || path.recordMedia(task, i, dst, []int{1080, 720}[i], "H.264") != nil {
+		if os.WriteFile(dst, []byte("complete"), 0600) != nil || path.recordMedia(task, i, dst, []int{1080, 720}[i], "H.264", "") != nil {
 			t.Fatal("receipt")
 		}
 	}
@@ -238,7 +250,7 @@ func TestRepeatPolicyAndPerItemReview(t *testing.T) {
 	if n, plan, u := review(choice + `[1]}`); n != 2 || plan.Confirm || plan.Block != "" || plan.Example != "01 - 2" || plan.OutputNeed != 2400 || u != sample.URLs[1] {
 		t.Fatal("per-item preview", n, plan, u)
 	}
-	for _, invalid := range []string{"[3]", "[1,1]", "[0]", "[-1]", "[1,3]"} {
+	for _, invalid := range []string{"[3]", "[1,1]", "[2,1]", "[0]", "[-1]", "[1,3]"} {
 		if _, plan, _ := review(choice + invalid + "}"); !plan.Confirm && plan.Block == "" {
 			t.Fatal("forged skip", invalid)
 		}

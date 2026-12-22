@@ -1,0 +1,84 @@
+#transfers #historyPane{gap:10px;overflow:auto;scroll-padding-block:12px}
+.historyHeading,.historySummary,.historyDates{font-size:13px;color:var(--muted);justify-content:flex-start}
+.historyHeading h2{color:var(--ink)}
+#historyRefresh,#historyClear,#historyForget{margin-left:auto}
+#historyFilters{display:flex;flex-flow:column;gap:9px}
+.historySearch{display:grid;align-items:center;grid-template-columns:minmax(130px,1fr) minmax(96px,23%) minmax(96px,20%);gap:10px}
+.historyQuery,.historyDates input{border:1px solid var(--line);border-radius:8px;background:var(--field,var(--inset));padding-inline:10px;height:36px}
+.historyQuery,.historyDates,.historySummary label{display:flex;align-items:center;gap:9px}
+.historyQuery{color:var(--muted);cursor:text}
+.historyQuery:focus-within{outline:2px solid var(--ring);outline-offset:2px}
+#historyQuery{outline:0;flex:1;background:none;border:none;color:var(--ink);padding:0}
+#historyFilters select{padding:0 10px}
+.historyDates input{color:var(--body);height:32px;font-variant-numeric:tabular-nums;max-width:146px}
+.historyDates label,.historyDates input{flex-shrink:0}
+.historyDate{position:relative}
+.historyDate:not(:focus-within):has(input:not(.filled))::before{content:attr(data-label);pointer-events:none;position:absolute;inset:0 28px 0 10px;display:flex;align-items:center;color:var(--muted)}
+.historyDate input:not(.filled):not(:focus)::-webkit-datetime-edit{opacity:0}
+.historyDates button,.historySummary button,#historyPages button,#historyPages select{height:32px;font-size:13px;padding-inline:10px}
+.historySummary{padding-left:13px}
+.historySummary label{color:var(--body)}
+#historyForget:enabled{color:var(--bad)}
+#historyList{min-height:120px}
+#historyList[aria-busy=true]{cursor:progress}
+#historyEmpty{padding:22px;text-align:center}
+#historyPages{justify-content:center;gap:8px}
+.historyRow{display:flex;align-items:center;gap:13px;padding:13px 10px 13px 12px;line-height:1.5}
+.historyRow+.historyRow{border-top:1px solid var(--edge)}
+.historyRow:hover,.historyRow:focus-within{background:var(--control)}
+.historyRow:has(input:checked){background:var(--tint)}
+.historyRow:focus-visible{outline:2px solid var(--ring);outline-offset:-3px}
+.historyInfo{flex:1;min-width:0;color:var(--muted);font-size:13px;display:grid;gap:2px;grid-template-columns:minmax(0,1fr)}
+.historyInfo>div:nth-child(-n+2){display:flex;align-items:baseline;gap:12px}
+.historyInfo strong,.historySource,.historySpec,.historyPath{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.historyInfo strong{color:var(--ink);font-size:15px;font-weight:600}
+.historyInfo time,.historyState{margin-left:auto;flex:none;font-variant-numeric:tabular-nums}
+.historyState,.historyReason{color:var(--bad)}
+.historyRow[data-state=saved] .historyState{color:var(--good)}
+.historyRow[data-state=unverified] :is(.historyState,.historyReason){color:var(--body)}
+.historySpec{color:var(--body)}
+.historyPath,.historyReason{font-size:12px}
+.historyRow button{flex:none}
+#historyMenu{position:fixed;z-index:3;max-height:calc(100vh - 12px);overflow:auto;padding:5px;min-width:178px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 44px #0004}
+#historyMenu button{display:flex;justify-content:flex-start;gap:12px;padding:0 12px;width:100%;border:none;background:none}
+#historyMenu button:hover{background:var(--control)}
+#historyMenu [data-act="Forget"]{color:var(--bad)}
+#historyExtras{width:min(490px,94vw)}
+#historyExtras .row{gap:10px}
+#historyExtras select{flex:1}
+#historyExtras .row button{min-width:98px}
+#historyExtras p{font-size:13px;color:var(--muted);min-height:1.55em;margin:8px 0 16px}
+#extrasPath{max-height:20vh;overflow:auto;user-select:text}
+@media(max-width:820px){
+  .historySearch{gap:7px}
+  .historyRow{gap:9px}
+  #historyFilters select{font-size:13px;padding-inline:8px}
+  .historyDates{gap:6px}
+}
+@media(max-width:745px){
+  #transfers .rail{gap:4px}
+  #transfers .rail>button{padding-inline:7px;gap:4px}
+  #batchBrowser{flex:1}
+  #batchSelect{width:100%}
+}
+@media(max-width:665px){
+  #transfers .rail>button svg{display:none}
+}
+@media(max-width:545px){
+  #transfers .rail{padding-inline:6px;gap:2px}
+  #transfers .rail>button{padding-inline:4px;font-size:12px}
+  #transfers .rail>button[aria-pressed] span{margin-left:0}
+  .historyHeading span{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .historyDates{flex-wrap:wrap}
+  .historyDates input{width:117px;padding-inline:4px}
+  .historyDates label{display:none}
+  .historySearch{grid-template-columns:minmax(0,1fr) 94px 94px}
+  .historyInfo>div:nth-child(-n+2){gap:6px}
+  .historyInfo time{font-size:12px}
+}
+@media(max-height:575px){
+  #transfers #historyPane{gap:5px;padding-block:6px}
+  #historyFilters{gap:5px}
+  #historyRefresh,.historyDates input,.historyDates button,.historySummary button,#historyPages button,#historyPages select{height:29px}
+  .historyRow{padding-block:9px}
+}

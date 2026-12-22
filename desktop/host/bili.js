@@ -1,7 +1,7 @@
 'use strict';
 
 // Embedded only in the dedicated request view, never in the UI or login page.
-// The application can ask for account status, an episode or a specific BV part.
+// Space responses are reduced to display fields in bili-space.js.
 const biliOrigin='https://api.bilibili.com';
 const biliNumber=n=>Number.isSafeInteger(n) && n>0;
 const biliFlag=n=>n===true || n===1 || n==='1';
@@ -24,21 +24,25 @@ async function biliGet(path) {
     credentials:'include',cache:'no-store',redirect:'error',
     signal:AbortSignal.timeout(10000)
   });
-  if (!response.ok) throw Error();
+  // A rate limit may arrive as an HTTP response without a JSON body.
+  // Only the status is needed by the account view.
+  if (!response.ok) throw Object.assign(new Error(),{status:response.status});
   return response.json();
 }
 
 // Coalesce concurrent status checks. A status is only a UI hint: each play
 // request is fresh, including retries, and uses the browser's current session.
 let checkingBili;
-function biliStatus() {
+function biliNavigation() {
   if (!checkingBili) {
-    checkingBili=biliGet('/x/web-interface/nav').then(({data,code})=>
-      data?.isLogin===true ? 'login' : data?.isLogin===false || code===-101 ? 'guest' : 'unknown'
-    ).catch(()=>'unknown').finally(()=>{checkingBili=null;});
+    checkingBili=biliGet('/x/web-interface/nav').then(({data,code})=>({
+      access:code===-101 || data?.isLogin===false ? 'guest' : data?.isLogin===true ? 'login' : 'unknown',
+      data
+    })).catch(()=>({access:'unknown'})).finally(()=>{checkingBili=null;});
   }
   return checkingBili;
 }
+async function biliStatus() { return (await biliNavigation()).access; }
 
 // 只在下载时保留同一轨道的两个备用节点。解析只需确认有一个可用地址。
 function biliMediaURLs(track,download) {
@@ -166,7 +170,8 @@ async function biliPlayback({ep,bvid,cid,download,subtitles,audioOnly}={}) {
 const port=window.chrome.webview;
 port.addEventListener('message',async ({data:{id,query}})=>{
   if (typeof id!=='string' || !/^[0-9a-f]{32}$/.test(id)) return;
-  let result=query===null ? {access:await biliStatus()} : await biliPlayback(query);
+  let result=query===null ? {access:await biliStatus()} :
+    query?.space ? await biliSpaceRead(query) : await biliPlayback(query);
   // 给宿主消息头留出余量。长签名导致超限时，依次省去第二和第一备用地址，
   // 不裁掉整条轨道，也不改变用户原本可以选择的画质。
   const encoder=new TextEncoder();

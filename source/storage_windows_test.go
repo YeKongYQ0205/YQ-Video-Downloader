@@ -1,11 +1,79 @@
 package main
 
 import (
+	"bytes"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+func TestPrivateTransferFilesRejectSharedData(t *testing.T) {
+	p, b := parallelFixture(t)
+	if err := p.prepareParts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"movie.mp4.part", "movie.mp4.ytdl", filepath.Base(p.archive(0))} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			original := filepath.Join(dir, "saved")
+			if err := os.WriteFile(original, []byte("my file"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			slot := filepath.Join(dir, "work")
+			if err := os.Mkdir(slot, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(original, filepath.Join(slot, name)); err != nil {
+				t.Skip("hard links unavailable", err)
+			}
+			if checkPartTree(slot, true) == nil {
+				t.Error("shared file was accepted for writes by downloader")
+			}
+		})
+	}
+	original := filepath.Join(p.root, "saved")
+	if err := os.MkdirAll(p.root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte("my file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(original, p.archive(0)); err != nil {
+		t.Skip("hard links unavailable", err)
+	}
+	if p.prepareOutput(b, 0) == nil {
+		t.Error("shared archive accepted for a new transfer")
+	}
+}
+
+func TestDouyinProtectsSharedPartialFile(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("A"), 52)...)
+	for _, prefix := range [][]byte{[]byte("my file"), src[:32]} {
+		dir := t.TempDir()
+		original, path := filepath.Join(dir, "saved"), filepath.Join(dir, "video.part")
+		if err := os.WriteFile(original, prefix, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(original, path); err != nil {
+			t.Skip("hard links unavailable", err)
+		}
+		rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Range") != "" {
+				res := dyHTTPBody(206, src[32:])
+				res.Header.Set("Content-Range", "bytes 32-63/64")
+				return res, nil
+			}
+			return dyHTTPBody(200, src), nil
+		})
+		err := dyFetch(t.Context(), rt, dyPiece{size: 64, urls: []string{dyFile}}, path, func(int64) {})
+		got, readErr := os.ReadFile(original)
+		if err != dyStorage || readErr != nil || !bytes.Equal(got, prefix) {
+			t.Errorf("did not protect other file, bytes before=%d after=%d err=%v", len(prefix), len(got), err)
+		}
+	}
+}
 
 func TestStoreRejectsRedirectedDirectories(t *testing.T) {
 	p, _ := parallelFixture(t)
@@ -52,7 +120,9 @@ func TestStoreRejectsRedirectedDirectories(t *testing.T) {
 	if !c.remove(q, 0) {
 		t.Fatal("failed to mark slot removed")
 	}
-	q.clearInput(c, 0)
+	if q.clearRemoved(c, 1) == nil {
+		t.Fatal("accepted a redirected temporary slot")
+	}
 	if q.prepareParts() == nil || q.cleanup() == nil {
 		t.Fatal("followed a directory redirect inside a batch")
 	}

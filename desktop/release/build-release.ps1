@@ -5,6 +5,7 @@ param(
     [string]$Stage,
     [switch]$PackagePortable,
     [switch]$SignUpdates,
+    [string]$SigningKeyName,
     [switch]$TestUI
 )
 $ErrorActionPreference='Stop'
@@ -25,7 +26,11 @@ $compiler=Join-Path $cache 'Tools.InnoSetup.7.1.1\tools'
 . "$releaseDir\compiler.ps1"
 . "$releaseDir\wizard-art.ps1"
 
-if ($SignUpdates) { Initialize-YQReleaseKey -Name $product.SigningKeyName }
+if ($SignUpdates) {
+    # A local container may have a different name. Always verify its public key.
+    if ($SigningKeyName) { $product.SigningKeyName = $SigningKeyName }
+    Initialize-YQReleaseKey -Name $product.SigningKeyName
+}
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
 $archive=Join-Path $cache 'Tools.InnoSetup.7.1.1.nupkg'
 if (!(Test-Path -LiteralPath $archive)) {

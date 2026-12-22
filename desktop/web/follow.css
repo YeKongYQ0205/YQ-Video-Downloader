@@ -1,0 +1,190 @@
+/* Use the profile's header and theme, with a persistent filter and action bar. */
+#followSettings{font-size:13px}
+#followTop,#followBar,.followTabs,.followSearchBox,.followActions,.followName,.followStatus,
+.followOwner,.followAuto,.followFolder,.followPolicy>div,.followPrefActions{display:flex;align-items:center}
+#followTop,#followBar{flex:none;gap:12px;padding-inline:var(--space);font-size:13px}
+#followTop{justify-content:space-between;border-bottom:1px solid var(--edge)}
+.followTabs{gap:22px}
+.followTabs button{height:47px;background:transparent;border:0;border-radius:0;padding:0 3px;gap:6px}
+.followTabs button:is(:hover:enabled,[aria-pressed=true]){background:transparent;color:var(--accent)}
+.followTabs button[aria-pressed=true]{font-weight:650;box-shadow:inset 0 -2px var(--accent)}
+.followTabs small{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.followSearchBox{background:var(--inset);gap:7px;border:1px solid var(--line);border-radius:8px;padding:0 9px;height:31px;width:clamp(156px,22vw,258px);cursor:text}
+.followSearchBox input{flex:1;background:none;border:0;outline:0}
+.followSearchBox svg{color:var(--muted);width:16px}
+.followSearchBox:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--tint)}
+#followBar{min-height:44px;padding-block:6px;background:var(--surface);border-top:1px solid var(--edge)}
+#followBar p{font-size:12px}
+#followBar strong{margin-right:auto}
+#followBar button{height:34px}
+.followGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 18px;padding:20px var(--space)}
+.followGrid:empty{display:none}
+.followCard{min-width:0;container-type:inline-size}
+.followCover{display:block;position:relative;cursor:default;aspect-ratio:16/9;overflow:hidden;border-radius:9px;background:var(--control);color:white;isolation:isolate}
+.followArt,.followCover>img,.followCover::after{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+.followArt{display:grid;place-items:center;background:linear-gradient(145deg,var(--control),var(--art-back))}
+.followArt svg{width:24%;height:43%;color:var(--art-front);stroke-width:1.3}
+.followCover>img{object-fit:cover}
+.followCover::after{content:'';border-radius:inherit;pointer-events:none;background:linear-gradient(#090a15b0,transparent 40%)}
+.followCover.faceOnly>img{filter:blur(12px);transform:scale(1.18);opacity:.48}
+.followCover.faceOnly .followArt svg{z-index:1;color:#fff9}
+.followCover.faceOnly .followArt{z-index:auto}
+.followCover.faceOnly>img{z-index:0}
+.followCover.faceOnly::after{z-index:0}
+.followState,.followTime,.followBadge{position:absolute;z-index:1;font-weight:620;font-size:12px;line-height:20px}
+.followState,.followTime{top:7px;text-shadow:0 1px 4px #000b}
+.followState{left:9px;display:flex;align-items:center;gap:5px}
+.followState i,.followMain:is(.stop,.record)::before{width:8px;height:8px;border-radius:50%;background:#c6c8d1;flex:none}
+.followCard[data-state=online] .followState i{background:#ff415f}
+.followTime{left:50%;transform:translateX(-50%);font-variant-numeric:tabular-nums;white-space:nowrap}
+.followCover:has(.followPick:enabled){cursor:pointer}
+.followCover input.followPick[type=checkbox]{
+  position:absolute;top:7px;right:8px;z-index:2;width:22px;height:22px;
+  border:1.5px solid white;border-radius:6px;background:#10131fd6;opacity:0
+}
+.followCover:hover input.followPick:enabled,.followCover input.followPick:focus-visible,
+.followCover input.followPick[type=checkbox]:checked{opacity:1}
+.followCover input.followPick[type=checkbox]:checked{border-color:white;background:var(--primary)}
+.followCover:has(.followPick:enabled):hover::after,.followCover:has(.followPick:focus-visible)::after{box-shadow:inset 0 0 0 2px var(--accent)}
+@media(hover:none){.followCover input.followPick:enabled{opacity:1}}
+.followBadge{max-width:calc(100% - 16px);left:8px;bottom:7px;background:#10121dd9;border-radius:5px;padding:1px 6px;font-size:11.5px}
+.followBadge.active{background:var(--primary)}
+.followBadge.warning{background:var(--warn);color:var(--bad)}
+.followBadge,.followName strong,.followTitle,.followFolder span,.followOwner h2{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;display:block}
+.followName{gap:8px;margin-top:8px}
+.followName strong{font-size:14px;font-weight:620;flex:1}
+.followName .avatar{width:28px;height:28px;background:var(--tint);color:var(--accent);font-size:13px}
+.followName button,.followActions button{background:none;border:none;padding:0;height:32px;gap:5px;border-radius:5px}
+.followName .followPin{flex:none;width:30px;color:var(--muted)}
+.followPin[aria-pressed=true]{color:var(--accent)}
+.followPin[aria-pressed=true] svg{fill:currentColor}
+.followTitle{font-size:13px;color:var(--body);margin:3px 0 6px}
+.followActions{justify-content:space-between;font-size:13px;color:var(--body)}
+
+.followActions svg{height:15px;width:15px}
+.followActions button:enabled:hover,.followName button:enabled:hover{color:var(--accent);background:none}
+.followActions button:enabled:hover{text-decoration:underline;text-underline-offset:4px}
+.followName button:enabled:hover{background:var(--tint)}
+.followActions .followMain{color:var(--accent);font-weight:600}
+.followMain:is(.stop,.record)::before{content:'';background:currentColor}
+.followMain.stop::before{border-radius:2px}
+.followCard:has(.followPick:checked) .followCover::after{box-shadow:inset 0 0 0 3px var(--brand);background-color:#1b101a38}
+.followStatus{margin:14px var(--space) 0;gap:10px;font-size:13px}
+.followStatus.empty{height:calc(100% - 28px);justify-content:center}
+.followStatus .spinner{width:20px;height:20px}
+.followMore{display:block;margin:0 auto 20px}
+
+.followPreferences{max-width:840px;padding:24px var(--space);margin:auto;font-size:13px;color:var(--body)}
+.followPreferences h2{color:var(--ink);font-size:20px;margin-bottom:4px}
+.followOwner,.followAuto{gap:10px}
+.followOwner .avatar{height:40px;width:40px}
+.followOwner h2{margin:0;font-size:18px}
+.followOwner>span:last-child{font-size:12px;flex:none;color:var(--muted);user-select:text}
+.followAuto{width:fit-content;font-weight:600;margin:20px 0 4px;font-size:14px}
+.followFields{display:grid;grid-template-columns:minmax(140px,1fr) minmax(0,2fr);gap:13px;padding-block:18px 21px}
+.followField{display:grid;gap:5px;min-width:0}
+.followField select,.followFolder button,.followPolicy select{padding:0 10px;font-weight:400;width:100%;font-size:13px}
+.followFolder{gap:6px;min-width:0}
+.followFolder button{justify-content:start}
+.followFolder .square{padding:0;justify-content:center;width:36px}
+.followFolder svg{width:16px}
+.followGrades{border-top:1px solid var(--edge);padding:12px 0 15px}
+.followGradeHeading,.followPriorityRow{display:flex;align-items:center;gap:8px}
+.followGradeHeading{justify-content:space-between;flex-wrap:wrap}
+.followGradeHeading h3,.followGradeName{color:var(--ink)}
+.followGradeHeading button{font-size:13px;padding-inline:8px;height:32px;color:var(--accent)}
+.followGradeHeading button svg{height:15px;width:15px}
+#followPriority{margin:12px 0 10px;list-style:none;padding:0}
+.followPriorityRow{min-height:42px;padding:3px 12px 3px 5px;gap:7px}
+.followPriorityRow+.followPriorityRow{border-top:1px solid var(--edge)}
+.followPriorityRow .followRank{color:var(--muted);font-size:13px;text-align:center;width:24px;font-variant-numeric:tabular-nums}
+.followPriorityRow .followGradeState{font-size:12px;color:var(--muted);margin-right:auto;font-weight:400}
+.followPriorityRow.preferred .followGradeState{border-radius:5px;color:var(--accent);background:var(--tint);padding:2px 7px}
+.followPriorityRow.off .followGradeName{color:var(--muted)}
+.followPriorityRow .square{width:32px;height:32px}
+.followPriorityRow .gradeUp svg{transform:rotate(180deg)}
+.followPriorityRow input{margin-left:12px}
+.followGrades .allOff{color:var(--bad)}
+.followPolicy,.followPrefActions{border-top:1px solid var(--edge);padding:17px 0}
+.followPolicy>div,.followPrefActions{gap:10px;justify-content:space-between}
+.followPolicy label{font-weight:600;color:var(--ink)}
+.followPolicy select{width:215px}
+.followPolicy p{margin-top:9px}
+.followPrefActions button:first-child{margin-right:auto}
+.followPrefActions .primary{height:36px}
+.followSaveState{font-size:12px}
+.followSaveState.error{color:var(--bad)}
+/* A local editor leaves the follow grid, scroll position and filters intact. */
+#followDialog{width:min(552px,94vw);max-height:calc(100vh - 30px);padding:0;--pad:clamp(16px,3vw,24px)}
+#followDialog.batch{width:min(654px,94vw)}
+#followDialog[open]{display:flex;flex-direction:column}
+.followDialogHead{display:flex;align-items:center;gap:10px;flex:none;padding:11px var(--pad);border-bottom:1px solid var(--edge)}
+.followDialogHead h2{font-size:18px}
+#followDialogCount{color:var(--muted);font-size:13px}
+#followDismiss{margin-left:auto;margin-right:-8px;color:var(--muted)}
+#followPanel{min-height:0;overflow:auto;overscroll-behavior:contain}
+#followPanel .followPreferences{padding:18px var(--pad) 0}
+#followPanel .followOwner h2{font-size:16px}
+#followPanel .followAuto{margin-top:17px}
+#followPanel .followAuto+p{margin:4px 0 0;color:var(--muted)}
+#followPanel .followFields{grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+#followPanel .followField:last-child{grid-column:1/-1}
+#followPanel .followFolder{width:100%}
+#followPanel .followFolder button{min-width:0}
+#followPanel .followFolder .square{flex:none}
+#followControls{flex:none;padding:12px var(--pad) 16px;border-top:1px solid var(--edge)}
+#followControls .followPrefActions{padding:0;border:0}
+#followControls .followSaveState{margin:0 0 11px;max-height:16vh;overflow:auto;color:var(--muted);white-space:pre-line}
+#followControls .followSaveState.error{color:var(--bad)}
+#followDialog.batch .followFields{padding-top:10px}
+.followBatchTitle{font-size:14px;color:var(--ink)}
+.followReview{padding-bottom:6px}
+.followPreview{display:grid;grid-template-columns:1.2fr .65fr .55fr 1.3fr;gap:10px;align-items:center;border-top:1px solid var(--edge);padding:10px 0}
+.followPreviewName{display:flex;align-items:center;gap:8px;min-width:0;color:var(--ink)}
+.followPreviewName .avatar{width:27px;height:27px;color:var(--accent);background:var(--tint)}
+.followPreviewName strong,.followPreviewPath{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.followPreviewPath{direction:rtl;text-align:left;unicode-bidi:plaintext}
+.followPreview .changed{color:var(--accent);font-weight:600}
+#followReminder{width:min(420px,92vw)}
+#followReminderText p{margin:12px 0 0}
+#followReminder .actions{margin-top:20px}
+@media(min-width:670px){
+  #followDialog.batch .followFields{grid-template-columns:1fr 1fr 1.32fr}
+  #followDialog.batch .followField:last-child{grid-column:auto}
+}
+@media(max-width:545px){
+  .followPreview{grid-template-columns:auto auto minmax(0,1fr);gap:6px 10px}
+  .followPreviewName{grid-column:1/-1}
+  .followOwner{flex-wrap:wrap}
+  #followPanel .followFields{grid-template-columns:1fr}
+  #followControls .followPrefActions{gap:6px;flex-wrap:wrap}
+  #followControls button{padding-inline:10px}
+}
+@container (max-width:198px){
+  .followActions{font-size:12px}
+  .followActions button{gap:3px}
+  .followActions svg{width:13px}
+  .followName strong{font-size:13px}
+}
+@container (max-width:168px){
+  .followState,.followTime{font-size:11px}
+  .followState{left:5px;gap:3px}
+  .followState i{width:6px;height:6px}
+}
+@media(max-width:905px){.followGrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}}
+@media(max-width:730px){
+  .followGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .followTabs{gap:10px}
+  .followFields{grid-template-columns:1fr 1fr}
+  .followPreferences{padding-top:16px}
+}
+@media(max-width:570px){
+  #followTop{flex-wrap:wrap;gap:6px;padding-bottom:8px}
+  .followSearchBox{width:100%}
+  .followPolicy>div{flex-wrap:wrap}
+  .followPolicy select{width:100%}
+}
+@media(max-width:394px){
+  .followGrid,.followFields{grid-template-columns:1fr}
+  .followPrefActions{flex-wrap:wrap}
+}

@@ -12,7 +12,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("YQ视频下载器 · 下载程序")]
 [assembly: AssemblyProduct("YQ视频下载器")]
-[assembly: AssemblyDescription("下载并验证 Windows 11 桌面版安装包")]
+[assembly: AssemblyDescription("下载并校验 YQ视频下载器正式版安装包")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace YQDesktop
@@ -101,7 +101,7 @@ namespace YQDesktop
             }
             headline.ForeColor = state.ForeColor = directory.ForeColor = ink;
             headline.Text = "YQ视频下载器";
-            caption.Text = "Windows 11 桌面版    ·    x64";
+            caption.Text = "在线安装助手";
             folderTitle.Text = "安装包保存位置";
             amount.TextAlign = ContentAlignment.MiddleRight;
             amount.ForeColor = accent;

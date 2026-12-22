@@ -70,9 +70,9 @@ namespace YQDesktop
                 CancelUninstall("确认已失效，请重新开始卸载。");
                 return;
             }
-            if (!Visible || settingsDirty || busy || picking || updateOperation != null || exitConfirmed)
+            if (!Visible || busy || liveBusy || picking || updateOperation != null || exitConfirmed)
             {
-                CancelUninstall("请先保存或取消设置更改、暂停下载，并等待当前操作完成。");
+                CancelUninstall("请先暂停下载，并等待当前操作完成。");
                 return;
             }
             string exe = RegisteredUninstaller();
@@ -158,7 +158,7 @@ namespace YQDesktop
                     return true;
                 case "installUpdate":
                     if (!data.TryGetValue("confirmed",out value) || !object.Equals(true,value)) return true;
-                    if (busy || picking || settingsDirty || updateOperation != null || exitConfirmed)
+                    if (busy || liveBusy || picking || updateOperation != null || exitConfirmed)
                     {
                         MaintenanceWarning("请先暂停下载或等待当前操作完成。");
                         return true;
@@ -212,11 +212,12 @@ namespace YQDesktop
                     if (available == null || result.Version != available.Version || result.Hash != available.Hash) package = null;
                     available = result;
                     string next = !result.IsNew ? "current" : File.Exists(package) ? "ready" : "available";
-                    Send(new { status="update",phase=next,latest=result.Version.ToString(),notes=result.Notes,total=result.Size });
-                    if (result.IsNew && automatic && lastNotice != result.Version.ToString() && !Visible)
+                    bool notify = result.IsNew && automatic && lastNotice != result.Version.ToString();
+                    Send(new { status="update",phase=next,latest=result.Version.ToString(),notes=result.Notes,total=result.Size,remind=notify && Visible });
+                    if (notify)
                     {
                         lastNotice = result.Version.ToString();
-                        tray.ShowBalloonTip(5000,"发现新版本 v" + lastNotice,"在「检查更新」中查看新版内容并安装。",ToolTipIcon.Info);
+                        if (!Visible) tray.ShowBalloonTip(5000,"发现新版本 v" + lastNotice,"在「设置 → 关于软件」中查看新版内容并安装。",ToolTipIcon.Info);
                     }
                 }
                 catch (Exception error)

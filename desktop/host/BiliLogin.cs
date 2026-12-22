@@ -138,6 +138,7 @@ namespace YQDesktop
             if (signingOut || session == null || qrView != null) return;
             signingOut = true;
             ++statusCheck;
+            SyncFollowOwner();
             bool cleared = await session.SignOut();
             signingOut = false;
             if (closing || session != bili) return;

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,21 +79,13 @@ func TestBiliLocalTransfer(t *testing.T) {
 	if reason != "" || bytes.Count(data, []byte(origin)) != 2 || rejected.URL != "" {
 		t.Fatal("unexpected media description or unsafe URL check", reason)
 	}
-	cmd := downloader(p, args)
-	cmd.Stdin = bytes.NewReader(bytes.ReplaceAll(data, []byte(origin), []byte(server.URL)))
-	output, stop, err := p.startDownloader(ctx, cmd, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	if _, err := io.Copy(io.Discard, output); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatal("local track transfer failed", err)
+	cmd := downloadCommand{args: args, payload: bytes.ReplaceAll(data, []byte(origin), []byte(server.URL))}
+	state := view{Link: 1, Links: 1}
+	if err := runDownloadCommand(ctx, p, batch, 0, &state, func(view) {}, cmd); err != nil {
+		t.Fatal("local track transfer failed", err, state.Message)
 	}
 	files, err := filepath.Glob(filepath.Join(p.out(batch), "*.mp4"))
-	if err != nil || len(files) != 1 || p.count() != 1 {
+	if err != nil || len(files) != 1 || p.count() != 1 || p.verifiedCount(batch, 0) != 1 {
 		t.Fatal("expected one merged video and one archive entry")
 	}
 	var probe struct {

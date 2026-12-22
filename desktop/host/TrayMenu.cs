@@ -99,7 +99,7 @@ namespace YQDesktop
             {
                 var menu = (TrayMenu)e.ToolStrip;
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var outline = new Pen(Dark ? Color.FromArgb(66,70,83) : Color.FromArgb(194,198,210), menu.Px(1)))
+                using (var outline = new Pen(Dark ? Color.FromArgb(66,70,83) : Color.FromArgb(121,132,154), menu.Px(1)))
                 using (var path = RoundBox(menu.Width-1, menu.Height-1, menu.Px(10)))
                     e.Graphics.DrawPath(outline, path);
             }
@@ -107,7 +107,7 @@ namespace YQDesktop
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
             {
                 int inset = ((TrayMenu)e.ToolStrip).Px(9), y = e.Item.Height / 2;
-                using (var line = new Pen(Dark ? Color.FromArgb(48,51,62) : Color.FromArgb(223,225,233)))
+                using (var line = new Pen(Dark ? Color.FromArgb(48,51,62) : Color.FromArgb(190,197,210)))
                     e.Graphics.DrawLine(line, inset, y, e.Item.Width-inset, y);
             }
 
@@ -123,6 +123,11 @@ namespace YQDesktop
                     var state = e.Graphics.Save();
                     e.Graphics.TranslateTransform(gutter,0);
                     e.Graphics.FillPath(fill, path);
+                    if (!Dark)
+                    {
+                        using (var border = new Pen(Color.FromArgb(191,98,118), menu.Px(1)))
+                            e.Graphics.DrawPath(border, path);
+                    }
                     e.Graphics.Restore(state);
                 }
             }

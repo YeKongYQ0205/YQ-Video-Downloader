@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const script=fs.readFileSync(require.resolve('../host/bili.js'),'utf8');
+const script=['bili-space.js','bili.js'].map(name=>fs.readFileSync(require.resolve('../host/'+name),'utf8')).join('\n');
 
 const api='https://api.bilibili.com';
 const nav=api+'/x/web-interface/nav';

@@ -18,15 +18,20 @@ namespace YQDesktop
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 2097152, RecursionLimit = 24 };
         private static readonly HashSet<string> Actions = new HashSet<string>(StringComparer.Ordinal)
         {
-            "plan", "retryFailed", "page", "search", "resolve", "stopResolve", "edit", "startSelected", "pause", "resume", "pauseItem",
-            "resumeItem", "removeItem", "cancel", "choose", "chooseBatch", "defaultFolder", "applyFolder", "discardFolder", "open", "reset", "clean", "limit"
+            "liveStart","liveChoose","liveStop","liveStopAll","liveOpen",
+            "followView","followStart","followEdit","followChoose",
+            "historyList", "historyForget", "historyPlay", "historyLocate", "historyAttach", "historyCopy",
+            "plan", "retryFailed", "page", "search", "spaceSaved", "episodeStatus", "resolve", "stopResolve", "edit", "startSelected", "pause", "resume", "pauseItem",
+            "resumeItem", "prioritize", "removeItem", "cancel", "choose", "chooseBatch", "defaultFolder", "applyFolder", "discardFolder", "open", "reset", "clean", "limit"
         };
         private readonly WebView2 web = new WebView2();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly TrayMenu trayMenu;
-        private readonly Label loading = new Label();
+        private readonly StartupScreen loading = new StartupScreen();
         private Engine engine;
-        private bool busy, ready, closing, blocked, exitConfirmed, picking, settingsDirty;
+        private bool busy, ready, closing, blocked, exitConfirmed, picking;
+        private bool liveBusy;
+        private int pendingLiveStarts;
         private int generation;
         private bool darkTheme=true, closeToTray=true;
         private int pendingStarts;
@@ -44,14 +49,13 @@ namespace YQDesktop
             Text = Program.Name;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(20, 21, 27);
+            if (!loading.HasPreference && Directory.Exists(Path.Combine(Program.Profile, ProfilePaths.Main)))
+                Opacity = 0;
+            darkTheme = loading.Dark;
+            BackColor = loading.BackColor;
             AutoScaleMode = AutoScaleMode.None;
             Font = new Font("Microsoft YaHei UI", 10F);
-            loading.Text = "正在启动下载器…";
-            loading.BackColor = BackColor;
-            loading.ForeColor = Color.FromArgb(212, 214, 223);
             loading.Dock = web.Dock = DockStyle.Fill;
-            loading.TextAlign = ContentAlignment.MiddleCenter;
             web.DefaultBackgroundColor = BackColor;
             Controls.Add(web);
             Controls.Add(loading);
@@ -72,7 +76,9 @@ namespace YQDesktop
             MinimumSize = new Size(Math.Min(area.Width, (int)(640 * scale)), Math.Min(area.Height, (int)(474 * scale)));
             Size = new Size(Math.Min(area.Width, (int)(1030 * scale)), Math.Min(area.Height, (int)(710 * scale)));
             CenterToScreen();
-            UseTheme(true);
+            UseTheme(darkTheme);
+            // Publish the existing icon before WebView2 or the engine finishes starting.
+            tray.Visible = true;
         }
 
         private void UseTheme(bool dark)
@@ -82,13 +88,14 @@ namespace YQDesktop
             if (douyin != null) douyin.SetTheme(dark);
             int value = dark ? 1 : 0;
             DwmSetWindowAttribute(Handle, 20, ref value, sizeof(int));
-            BackColor = dark ? Color.FromArgb(20, 21, 27) : Color.FromArgb(245, 246, 249);
+            BackColor = StartupScreen.Surface(dark);
             web.DefaultBackgroundColor = BackColor;
         }
 
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            loading.Begin(Opacity == 0 ? (Action)(() => Opacity = 1) : null);
             try
             {
                 CoreWebView2Environment.SetLoaderDllFolderPath(Program.Bin);
@@ -126,10 +133,15 @@ namespace YQDesktop
             prefs.IsZoomControlEnabled = false;
             core.AddWebResourceRequestedFilter(Origin + "*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += ServeResource;
+#if UITEST
+            testInitialTheme = Opacity == 0 ? "pending" : loading.Dark ? "dark" : "light";
+            ServeSpaceImages();
+#endif
             core.NavigationStarting += (sender, args) => { args.Cancel = args.Uri != Page || ready; };
             core.FrameNavigationStarting += (sender, args) => { args.Cancel = true; };
             core.NewWindowRequested += (sender, args) => { args.Handled = true; };
             core.DownloadStarting += (sender, args) => { args.Cancel = true; };
+            core.LaunchingExternalUriScheme += (sender, args) => { args.Cancel = true; };
             core.PermissionRequested += (sender, args) => { args.State = CoreWebView2PermissionState.Deny; };
             core.ProcessFailed += (sender, args) =>
             {
@@ -149,12 +161,31 @@ namespace YQDesktop
             var core = (CoreWebView2)sender;
             string url = args.Request.Uri;
             string name = url.StartsWith(Origin, StringComparison.Ordinal) ? url.Substring(Origin.Length) : "";
+            if (name.StartsWith("douyin-preview.jpg?",StringComparison.Ordinal))
+            {
+                var frame=douyin==null?null:douyin.Preview;
+                args.Response=core.Environment.CreateWebResourceResponse(
+                    frame==null?null:new MemoryStream(frame,false),frame==null?404:200,frame==null?"Not Found":"OK",
+                    "Content-Type: image/jpeg\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff");
+                return;
+            }
             string mime = null;
             switch (name)
             {
                 case "index.html": mime = "text/html; charset=utf-8"; break;
-                case "app.css": mime = "text/css; charset=utf-8"; break;
+                case "app.css":
+                case "history.css":
+                case "douyin.css":
+                case "live.css":
+                case "follow.css":
+                case "space.css": mime = "text/css; charset=utf-8"; break;
+                case "history.js":
+                case "douyin.js":
+                case "douyin-tabs.js":
+                case "live.js":
+                case "follow.js":
                 case "app.js":
+                case "space.js":
                 case "settings.js":
                 case "updates.js":
                 case "model.js": mime = "text/javascript; charset=utf-8"; break;
@@ -194,31 +225,55 @@ namespace YQDesktop
             {
                 closeToTray = !data.TryGetValue("closeAction", out token) || !object.Equals(token, "exit");
                 ready = true;
-                loading.Hide();
-                web.Focus();
                 DescribeInstallation();
                 Connect();
-#if UITEST
-                Dispatch(RunTests);
-#endif
+                loading.PageReady(FinishStartup);
                 return;
             }
             if (!ready) return;
             if (HandleMaintenance(action, data)) return;
             switch (action)
             {
+                case "startupReady":
+                    loading.ContentReady();
+                    return;
                 case "douyinSession":
                     if (data.TryGetValue("enabled", out token) && token is bool) SetDouyinSession((bool)token);
                     return;
                 case "douyinOpen":
                     if (!picking && douyin != null && data.TryGetValue("id", out token) && token is string)
                     {
-                        object retry;
-                        douyin.Open((string)token, data.TryGetValue("retry", out retry) && object.Equals(retry, true));
+                        object retry, resume;
+                        douyin.Open((string)token, data.TryGetValue("retry", out retry) && object.Equals(retry, true),
+                            BiliSpace.Field(data,"kind"),DouyinInset(data),
+                            data.TryGetValue("resume",out resume) && object.Equals(resume,true));
                     }
+                    return;
+                case "douyinPage":
+                    if (douyin!=null) douyin.Command(BiliSpace.Field(data,"command"),DouyinInset(data));
+                    return;
+                case "douyinClose":
+                    if (douyin!=null && data.TryGetValue("confirmed",out token) && object.Equals(token,true))
+                        douyin.ClosePage();
                     return;
                 case "biliSession":
                     if (data.TryGetValue("enabled", out token) && token is bool) SetBiliSession((bool)token);
+                    return;
+                case "biliSpace":
+                    ReadBiliSpace(data);
+                    return;
+                case "historyPick":
+                    PickHistoryFile(data);
+                    return;
+                case "copyBiliUid":
+                    string uid = BiliSpace.Field(data, "id");
+                    if (biliAccess != "login" || signingOut || !BiliSpace.ValidId(uid)) return;
+                    try
+                    {
+                        Clipboard.SetText(uid, TextDataFormat.UnicodeText);
+                        Send(new { status = "biliUidCopied" });
+                    }
+                    catch (ExternalException) { Note("剪贴板正在使用中，请重试或手动复制 UID。"); }
                     return;
                 case "biliLogin":
                     if (!picking && data.TryGetValue("request", out token) && token is int && (int)token > 0)
@@ -243,11 +298,12 @@ namespace YQDesktop
                     }
                     catch (ExternalException) { Note("剪贴板正在使用中，请稍后再试或按 Ctrl+V。"); }
                     return;
-                case "settingsDirty":
-                    if (data.TryGetValue("dirty", out token) && token is bool) settingsDirty = (bool)token;
-                    return;
                 case "theme":
-                    if (data.TryGetValue("dark", out token) && token is bool) UseTheme((bool)token);
+                    if (data.TryGetValue("dark", out token) && token is bool)
+                    {
+                        UseTheme((bool)token);
+                        loading.SetTheme(darkTheme, data.TryGetValue("choice", out token) ? token as string : null);
+                    }
                     return;
                 case "closeAction":
                     if (data.TryGetValue("value", out token) && (object.Equals(token,"exit") || object.Equals(token,"tray")))
@@ -255,20 +311,43 @@ namespace YQDesktop
                     return;
                 case "tray": HideInTray(); return;
                 case "exit":
-                    if (!picking) { exitConfirmed = true; Dispatch(Close); }
+                    if (!picking && !liveBusy) { exitConfirmed = true; Dispatch(Close); }
                     return;
             }
             if (!Actions.Contains(action) || picking) return;
             if (engine == null || blocked) { Send(new { status = "offline" }); return; }
-            if ((action == "removeItem" || action == "cancel") &&
+            foreach (string key in data.Keys)
+                if (key != "action" && string.Equals(key, "action", StringComparison.OrdinalIgnoreCase)) return;
+            if (action.StartsWith("follow", StringComparison.Ordinal) &&
+                (FollowOwner() == "" || BiliSpace.Field(data, "id") != FollowOwner())) return;
+            if ((action == "removeItem" || action == "cancel" || action == "historyForget") &&
                 (!data.TryGetValue("confirmed", out token) || !object.Equals(token, true))) return;
             // Forward the user's activation to the specific child handling the
             // shell request before writing to its asynchronous command pipe.
-            bool opensPicker = action == "choose" || action == "chooseBatch";
-            if (opensPicker || action == "open") AllowSetForegroundWindow(engine.ProcessId);
+            bool opensPicker = action == "choose" || action == "chooseBatch" || action=="liveChoose" || action=="followChoose";
+            if (opensPicker || action == "open" || action=="liveOpen") AllowSetForegroundWindow(engine.ProcessId);
             if (!engine.Send(raw)) { Note("操作繁忙或输入超出限制，请稍后分批重试。"); return; }
             if (opensPicker) picking = true;
+            if (action=="liveStart" || action=="followStart") { ++pendingLiveStarts; liveBusy=true; }
             if (StartsTransfer(action)) { ++pendingStarts; busy = true; }
+        }
+
+        private int DouyinInset(Dictionary<string,object> data)
+        {
+            object value;
+            int standard=(96*DeviceDpi+48)/96;
+            return data.TryGetValue("top",out value) && value is int && (int)value>=standard-2 &&
+                (int)value<standard+180 ? (int)value:standard;
+        }
+
+        private void FinishStartup()
+        {
+            if (closing) return;
+            loading.Hide();
+            if (Visible) web.Focus();
+#if UITEST
+            Dispatch(RunTests);
+#endif
         }
 
         private void Connect()
@@ -277,8 +356,9 @@ namespace YQDesktop
             if (douyin != null) douyin.CancelAll();
             if (engine != null) engine.Dispose();
             engine = null;
-            blocked = picking = busy = false;
+            blocked = picking = busy = liveBusy = false;
             pendingStarts = 0;
+            pendingLiveStarts = 0;
             notified.Clear();
             try
             {
@@ -290,9 +370,10 @@ namespace YQDesktop
                         if (douyin != null) douyin.CancelAll();
                         if (engine != null) engine.Dispose();
                         engine = null;
-                        busy = picking = false;
+                        liveBusy=busy = picking = false;
                         if (!blocked) Send(new { status = "offline", message = "下载引擎已断开。请重新连接以恢复未完成的下载。" });
                     }));
+                SyncFollowOwner();
             }
             catch (Exception)
             {
@@ -305,7 +386,29 @@ namespace YQDesktop
         {
             var data = json.Deserialize<Dictionary<string, object>>(raw);
             string next = (string)data["status"];
-            if (next == "folderError") { Post(raw); return; }
+            if (next=="followRead") { ReadFollowPage(data); return; }
+            if (next=="followFolder" || next=="followNotice" || next=="followState")
+            {
+                if (next=="followFolder") picking=false;
+                if (BiliSpace.Field(data,"id") != FollowOwner()) return;
+                if (next=="followNotice") ShowFollowNotice(data);
+                Post(raw);
+                return;
+            }
+            if (next=="live" || next=="liveFolder" || next=="liveBatch" || next=="followBatch")
+            {
+                if (next=="liveFolder") picking=false;
+                else
+                {
+                    if ((next=="liveBatch" || next=="followBatch") && pendingLiveStarts>0) --pendingLiveStarts;
+                    object liveCount;
+                    liveBusy=pendingLiveStarts>0 || (data.TryGetValue("running",out liveCount) && liveCount is int && (int)liveCount>0);
+                }
+                Post(raw);
+                return;
+            }
+            if (next == "historyResult") { HistoryResult(data, raw); return; }
+            if (next == "folderError" || next == "spaceSaved" || next == "episodeStatus") { Post(raw); return; }
             if (next == "folderOpened")
             {
                 RevealFolder((string)data["folder"]);
@@ -409,7 +512,7 @@ namespace YQDesktop
         // A cancelled prompt must not change the next window close.
         private void ExitFromTray()
         {
-            if (picking || busy || settingsDirty) Restore();
+            if (picking || busy || liveBusy) Restore();
             if (!CanExit()) return;
             exitConfirmed = true;
             Close();
@@ -418,7 +521,8 @@ namespace YQDesktop
         private bool CanExit()
         {
             if (picking) return false;
-            if (!ready || (!busy && !settingsDirty)) return true;
+            if (liveBusy) { Restore(); Send(new {status="liveClosing"}); return false; }
+            if (!ready || !busy) return true;
             Send(new { status = "closing", busy });
             return false;
         }
@@ -429,7 +533,10 @@ namespace YQDesktop
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (picking)
             {
-                const uint EnabledPopup = 6;
+                const uint EnabledPopup = 6, Owner=4;
+                // A tooltip may also be an enabled popup. Leave an already
+                // active owned picker in front instead of activating it.
+                if (GetWindow(GetForegroundWindow(),Owner)==Handle) return;
                 var popup = GetWindow(Handle, EnabledPopup);
                 if (popup != IntPtr.Zero && popup != Handle) SetForegroundWindow(popup);
                 return;
@@ -466,7 +573,11 @@ namespace YQDesktop
             ++generation;
             tray.Visible = false;
             Hide();
-            if (engine != null) engine.Dispose();
+            if (engine != null)
+            {
+                engine.Send(json.Serialize(new { action = "followExit" }));
+                engine.Dispose();
+            }
             tray.Dispose();
             trayMenu.Dispose();
             base.OnFormClosing(e);

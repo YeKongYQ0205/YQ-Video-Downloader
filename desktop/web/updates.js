@@ -15,7 +15,7 @@ function receiveUpdate(s) {
     updates.version=s.version;
     updates.installed=s.installed;
     text('version','v'+s.version);
-    text('aboutVersion','v'+s.version+'  ·  '+(s.installed?'安装版':'免安装版')+'  ·  Windows x64');
+    text('aboutVersion','v'+s.version+'  ·  '+(s.installed?'安装版':'免安装版'));
     text('updateVersion','当前版本 v'+s.version+(s.installed?'  ·  已安装':'  ·  免安装版'));
     show('uninstallRow',s.installed);
     show('uninstall',s.installed);
@@ -23,6 +23,8 @@ function receiveUpdate(s) {
   }
   Object.assign(updates,s);
   paintUpdates();
+  if (s.remind && $('note').hidden && !document.querySelector('dialog[open]'))
+    note('发现新版本 v'+s.latest+'，可在「设置 → 关于软件」查看。',true);
 }
 
 function paintUpdates() {
@@ -34,7 +36,7 @@ function paintUpdates() {
     idle:['检查更新','从 GitHub Releases 获取最新正式版。','检查更新'],
     checking:['正在检查更新…','正在连接 GitHub Releases。','取消检查'],
     current:['已是最新版本','当前使用的是最新正式版。','再次检查'],
-    available:['发现新版本 v'+latest,'Windows 11  ·  x64  ·  '+size(total),'下载更新'],
+    available:['发现新版本 v'+latest,'安装包大小  '+size(total),'下载更新'],
     downloading:[percent===100?'正在校验安装包…':'正在下载 v'+latest,
       size(bytes)+' / '+size(total)+'  ·  '+percent+'%','取消下载'],
     ready:['更新已就绪','v'+latest+' 安装包已通过校验。退出后将打开安装向导。','退出并安装'],
@@ -42,9 +44,8 @@ function paintUpdates() {
   }[phase];
   if (!state) return;
   $('updateDialog').dataset.phase=phase;
-  $('checkUpdate').classList.toggle('new',found);
-  text('checkLabel',downloading?'更新 '+percent+'%':phase==='ready'?'安装更新':found?'发现新版':'检查更新');
-  $('aboutUpdate').querySelector('span').textContent=$('checkLabel').textContent;
+  $('aboutUpdate').classList.toggle('new',found);
+  text('aboutUpdateLabel',downloading?'更新 '+percent+'%':phase==='ready'?'安装更新':found?'发现新版':'检查更新');
   text('updateTitle',state[0]);text('updateText',state[1]);text('updateAction',state[2]);
   $('updateAction').classList.toggle('primary',!waiting&&!downloading);
   show('updateProgress',downloading||waiting);
@@ -55,7 +56,7 @@ function paintUpdates() {
 }
 
 function maintenanceBlock() {
-  if (settings.dirty) return '设置尚未保存，请先保存或取消更改。';
+  if (liveUI.state.running) return '请先在「下载管理 → 直播录制」停止录制，等待最后一段保存完成。';
   if (model.pending || batches.running) return '请先暂停所有正在下载的批次，或等待当前操作完成。';
   if (model.catalog) return '请先返回编辑页面，保存需要的链接后再继续。';
   if (['checking','downloading'].includes(updates.phase)) return '正在检查或下载更新，请稍后再试。';
@@ -105,7 +106,6 @@ function initUpdates() {
   $('closeGuide').onclick=()=>$('guideDialog').close();
   $('sendFeedback').onclick=()=>post('feedback');
   $('aboutReleases').onclick=()=>post('releaseHistory');
-  $('aboutUpdate').onclick=()=>$('checkUpdate').click();
   const automatic=()=>{
     if (!prefs.autoUpdate || dialog.open || $('uninstallDialog').open || !updates.version ||
         !['idle','current','error','available'].includes(updates.phase)) return;
@@ -114,19 +114,15 @@ function initUpdates() {
   setTimeout(()=>{if (updates.phase==='idle') automatic();},4500);
   setInterval(automatic,6*60*60*1000);
   $('autoUpdate').onchange=e=>{
-    if (model.side) {
-      $('aboutAutoUpdate').checked=e.target.checked;
-      settings.update();
-    } else if (!saveOptions({autoUpdate:e.target.checked},true)) {
+    if (!saveOptions({autoUpdate:e.target.checked},true)) {
       e.target.checked=prefs.autoUpdate;
       updateWarning('自动检查选项保存失败，请重试。');
     }
   };
-  $('checkUpdate').onclick=()=>{
+  $('aboutUpdate').onclick=()=>{
     closeMenu();
     updateWarning();
-    $('autoUpdate').checked=model.side?$('aboutAutoUpdate').checked:prefs.autoUpdate;
-    text('autoUpdateLabel',model.side?'自动检查更新（随设置保存）':'自动检查更新并提醒我');
+    $('autoUpdate').checked=prefs.autoUpdate;
     paintUpdates();
     dialog.showModal();
     if (['idle','current','error'].includes(updates.phase)) post('checkUpdate');

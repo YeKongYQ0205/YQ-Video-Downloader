@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,8 +23,9 @@ const biliMissing = "bilibili 未提供可播放的正片，请检查地区和�
 
 var biliPath = regexp.MustCompile(`^/(?:bangumi/play/((?:ss|ep)[1-9][0-9]{0,14})|video/(BV[0-9A-Za-z]{10}|av[1-9][0-9]{0,15}))/?$`)
 
-func biliTarget(raw string) string {
-	u := webURL(raw)
+func biliTarget(raw string) string { return biliURLTarget(webURL(raw)) }
+
+func biliURLTarget(u *url.URL) string {
 	if u == nil || u.Port() != "" {
 		return ""
 	}
@@ -34,6 +36,21 @@ func biliTarget(raw string) string {
 		}
 	}
 	return ""
+}
+
+// Cross-page selections may exceed the paste limit. Accept only identifiers
+// that the space browser turns into canonical, query-free work URLs.
+func validSpaceLinks(urls []string) bool {
+	if len(urls) == 0 || len(urls) > maxExpandedLinks {
+		return false
+	}
+	for _, raw := range urls {
+		id := biliTarget(raw)
+		if id == "" || (raw != biliHome+"video/"+id && raw != biliHome+"bangumi/play/"+id) {
+			return false
+		}
+	}
+	return true
 }
 
 // Public metadata is sufficient to list the titles. It never authorizes a
@@ -49,15 +66,51 @@ func biliPublic(ctx context.Context, path string, out any) error {
 	req.Header.Set("User-Agent", "YQVideoDownloader (Windows)")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	// A single retry shares the original timeout. Never retry a platform
+	// decision, a rate limit, or a response with its own retry schedule.
+	for attempt := 0; ; attempt++ {
+		resp, err := http.DefaultTransport.RoundTrip(req.Clone(ctx))
+		retry := err != nil
+		if err == nil {
+			status := resp.StatusCode
+			if status == http.StatusOK {
+				err = decodeBiliPublic(resp.Body, out)
+				retry = errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+			} else {
+				err = fmt.Errorf("bilibili request failed (HTTP %d)", status)
+				retry = status == 502 || status == 503 || status == 504
+			}
+			resp.Body.Close()
+			retry = retry && resp.Header.Get("Retry-After") == ""
+		}
+		if !retry || attempt > 0 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// Decode only a single, complete response. Keep a partial attempt out of
+// the destination so its data cannot be combined with the retry.
+func decodeBiliPublic(body io.Reader, out any) error {
+	input := &io.LimitedReader{R: body, N: (8 << 20) + 1}
+	decoder := json.NewDecoder(input)
+	var raw json.RawMessage
+	err := decoder.Decode(&raw)
+	if input.N == 0 {
+		return errors.New("oversize bilibili response")
+	}
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bilibili request failed (HTTP %d)", resp.StatusCode)
+	if decoder.Decode(new(json.RawMessage)) != io.EOF || input.N == 0 {
+		return errors.New("invalid trailing bilibili response")
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out)
+	return json.Unmarshal(raw, out)
 }
 
 type biliEpisode struct {
@@ -72,6 +125,7 @@ type biliEpisode struct {
 type biliSeason struct {
 	Code   int
 	Result struct {
+		SeasonID    int64 `json:"season_id"`
 		Title       string
 		Cover       string
 		Evaluate    json.RawMessage
@@ -118,6 +172,10 @@ func (s biliSeason) linkedExtra(id int64) biliEpisode {
 
 func (s biliSeason) list(current int64) inspection {
 	var result inspection
+	var edition *workEdition
+	if s.Result.SeasonID > 0 && s.Result.SeasonID <= 999999999999999 {
+		edition = &workEdition{id: fmt.Sprintf("ss%d", s.Result.SeasonID), members: make(map[string]bool)}
+	}
 	add := func(e biliEpisode) {
 		if len(result.rows) == maxExpandedLinks {
 			result.warning = limitWarning
@@ -132,6 +190,10 @@ func (s biliSeason) list(current int64) inspection {
 		row.item.Series = cmp.Or(cleanTitle(s.Result.Title), cleanTitle(s.Result.SeasonTitle))
 		row.item.Episode = cleanTitle(e.Title)
 		row.item.Published = e.Published.date()
+		if edition != nil {
+			row.item.work = edition
+			edition.members[historyKey(raw, 0, 0)] = true
+		}
 		if e.ID == current {
 			result.preselect = row.target
 		}
@@ -142,6 +204,9 @@ func (s biliSeason) list(current int64) inspection {
 			add(e)
 		}
 	}
+	if edition != nil && len(edition.members) == len(s.Result.Episodes) && result.warning == "" {
+		edition.total = len(edition.members)
+	}
 	// A special episode can be absent from the main season. Never substitute
 	// another episode or lose the regular season in that case.
 	if current > 0 && result.preselect.url == "" {
@@ -150,6 +215,7 @@ func (s biliSeason) list(current int64) inspection {
 		}
 		extra := s.linkedExtra(current)
 		extra.ID = current // 目录缺失时仍保留用户明确粘贴的 ep。
+		edition = nil      // A bonus episode is not part of the regular episode count.
 		add(extra)
 	}
 	if len(result.rows) == 0 {
@@ -165,6 +231,7 @@ func (s biliSeason) list(current int64) inspection {
 type biliVideo struct {
 	Code int
 	Data struct {
+		Aid              int64
 		Title, BVID, Pic string
 		Owner            struct{ Name string }
 		Pubdate          publicationTime
@@ -209,8 +276,13 @@ func biliVideoPage(ctx context.Context, id string) (biliVideo, error) {
 	}
 	return video, nil
 }
-func biliPart(raw string) int {
-	p := webURL(raw).Query().Get("p")
+func biliPart(raw string) int { return biliURLPart(webURL(raw)) }
+
+func biliURLPart(u *url.URL) int {
+	if u == nil || u.RawQuery == "" {
+		return 0
+	}
+	p := u.Query().Get("p")
 	if p == "" {
 		return 0
 	}
@@ -222,8 +294,16 @@ func biliPart(raw string) int {
 }
 func (v biliVideo) list(part int) inspection {
 	var result inspection
+	edition := &workEdition{id: v.Data.BVID, members: make(map[string]bool)}
+	if v.Data.Aid > 0 && v.Data.Aid <= 9999999999999999 {
+		edition.alias = fmt.Sprintf("av%d", v.Data.Aid)
+	}
 	for _, e := range v.Data.Pages {
-		if e.CID <= 0 || e.CID > maxBiliCID || e.Page < 1 || part != 0 && part != e.Page {
+		if e.CID <= 0 || e.CID > maxBiliCID || e.Page < 1 {
+			continue
+		}
+		edition.members[historyKey(biliHome+"video/"+v.Data.BVID, 0, e.CID)] = true
+		if part != 0 && part != e.Page {
 			continue
 		}
 		if len(result.rows) == maxExpandedLinks {
@@ -236,10 +316,14 @@ func (v biliVideo) list(part int) inspection {
 			title += fmt.Sprintf(" P%d %s", e.Page, e.Part)
 		}
 		row := biliRow(raw, title, v.Data.Pic, e.Duration)
+		row.item.work = edition
 		row.item.Series, row.item.Episode = cleanTitle(v.Data.Title), strconv.Itoa(e.Page)
 		row.item.Author, row.item.Published = cleanTitle(v.Data.Owner.Name), v.Data.Pubdate.date()
 		row.target.cid = e.CID
 		result.rows = append(result.rows, row)
+	}
+	if len(edition.members) == len(v.Data.Pages) {
+		edition.total = len(edition.members)
 	}
 	if len(result.rows) == 0 {
 		result.warning = biliMissing
@@ -264,6 +348,9 @@ func biliList(ctx context.Context, raw, id string) inspection {
 			}
 			return biliSeason{}.list(ep)
 		}
+		if ep == 0 && s.Result.SeasonID == 0 {
+			s.Result.SeasonID, _ = strconv.ParseInt(id[2:], 10, 64)
+		}
 		return s.list(ep)
 	}
 	video, err := biliVideoPage(ctx, id)
@@ -273,5 +360,9 @@ func biliList(ctx context.Context, raw, id string) inspection {
 	if dest := biliTarget(video.Data.Redirect); strings.HasPrefix(dest, "ep") {
 		return biliList(ctx, video.Data.Redirect, dest)
 	}
-	return video.list(biliPart(raw))
+	result := video.list(biliPart(raw))
+	if strings.HasPrefix(id, "av") && len(result.rows) > 0 && result.rows[0].item.work.alias == "" {
+		result.rows[0].item.work.alias = id
+	}
+	return result
 }

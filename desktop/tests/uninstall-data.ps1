@@ -6,10 +6,10 @@ if ($testId -notmatch '^YQTest[a-f0-9]{32}$' -or [IO.Path]::GetFileName($testRoo
 $dataRoot=Join-Path $testRoot 'LoginProfiles'
 $updateFolder=Join-Path $testRoot 'UpdateTemp\YQVideoDownloader\Updates\1.0.3'
 $checkpoint=Join-Path $dataRoot 'batches\20261218-093015-bacdf012'
-$settingsFiles=@("$dataRoot\folder.json")
+$settingsFiles=@("$dataRoot\folder.json","$dataRoot\startup-theme.txt","$dataRoot\follow-live.json")
 $historyFiles=@("$dataRoot\history.json","$dataRoot\recent-folders.json")
 $temporaryFiles=@(
-    "$dataRoot\folder.json.tmp","$dataRoot\history.json.tmp","$dataRoot\recent-folders.json.tmp",
+    "$dataRoot\folder.json.tmp","$dataRoot\history.json.tmp","$dataRoot\recent-folders.json.tmp","$dataRoot\follow-live.json.tmp",
     "$dataRoot\active\task.json","$dataRoot\active\task.json.tmp","$dataRoot\active\parts\legacy.part",
     "$checkpoint\task.json","$checkpoint\parts\01.ids","$checkpoint\parts\01.files.json",
     "$checkpoint\parts\01\video.mp4.part","$checkpoint\parts\01\ready\media.mp4",

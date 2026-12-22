@@ -122,6 +122,80 @@ func TestRemoveRacingCompletion(t *testing.T) {
 	}
 }
 
+// The final move can succeed before the downloader notices cancellation.
+// Only an explicit, fully verified selection may win this race.
+func TestCancelAfterPublishingSelection(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		done bool
+	}{
+		{"remove", true},
+		{"pause", true},
+		{"before-archive", true},
+		{"missing-cover", false},
+		{"changed-file", false},
+		{"legacy-playlist", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			p, seed := parallelFixture(t)
+			b := newTask(seed.URLs[:1])
+			if test.name != "legacy-playlist" {
+				b.Expanded, b.Selection = true, []int{0}
+			}
+			b.Cover = test.name == "missing-cover"
+			controls := make(chan itemControl, 1)
+			b.controls = controls
+			events := make(chan event)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			go runDownloads(ctx, p, b, events, func(child context.Context, p locations, job task, i int, v *view, report func(view)) error {
+				path := filepath.Join(p.out(job), "01 - sample.mp4")
+				var err error
+				if test.name == "before-archive" {
+					if err = os.WriteFile(path, []byte("video"), 0600); err == nil {
+						err = p.recordOutput(job, i, path)
+					}
+				} else {
+					err = fakeSave(p, job, i)
+				}
+				if err != nil {
+					t.Error(err)
+					return err
+				}
+				if test.name == "changed-file" {
+					if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
+						t.Error(err)
+					}
+				}
+				v.Status = "merging"
+				report(*v)
+				<-child.Done()
+				return child.Err()
+			})
+			sent := false
+			for ev := range events {
+				if ev.end != nil {
+					if !sent || ctx.Err() != nil || ev.ok != test.done || ev.end.Finished[0] != test.done || ev.end.removed(0) == test.done {
+						t.Fatalf("finished=%v removed=%v saved=%v", ev.end.Finished[0], ev.end.removed(0), ev.ok)
+					}
+					rows, err := p.history().read()
+					if err != nil || test.done && (len(rows) != 1 || rows[0].ID != b.ID) || !test.done && len(rows) != 0 {
+						t.Fatalf("history count=%d err=%v", len(rows), err)
+					}
+					if mediaCount(p.out(b)) != 1 {
+						t.Fatal("published file not retained")
+					}
+					return
+				}
+				if !sent && ev.state.Status == "merging" {
+					sent = true
+					controls <- itemControl{Link: 1, Remove: test.name != "pause", Pause: test.name == "pause"}
+				}
+			}
+		})
+	}
+}
+
 func TestRemoveWhileStopped(t *testing.T) {
 	p, b := parallelFixture(t)
 	if b.remove(p, 1) || b.removed(1) {
@@ -145,6 +219,84 @@ func TestRemoveWhileStopped(t *testing.T) {
 	}
 	if _, err := p.load(); err == nil {
 		t.Fatal("corrupt removed array accepted")
+	}
+}
+
+func TestRemoveCleansOnlyOwnedSlotAndIndexes(t *testing.T) {
+	base, b := parallelFixture(t)
+	p, err := base.createBatch(b)
+	if err != nil || p.prepareParts() != nil {
+		t.Fatal("setup", err)
+	}
+	drop := []string{"02/b-123/part.m4s", "02/ready/media.mp4", "02.ids", "02.files.json", "02.extras.json",
+		"02.files.json.tmp", "02.extras.json.tmp", "02.files.json.stale-123", "02.ids.stale-456"}
+	keep := []string{"01/keep.part", "03.ids", "03.files.json", "03.extras.json", "02.notes", "02.ids.stale-text", "020.ids"}
+	for _, name := range append(slices.Clone(drop), keep...) {
+		path := filepath.Join(p.parts(), name)
+		if os.MkdirAll(filepath.Dir(path), 0700) != nil || os.WriteFile(path, []byte(name), 0600) != nil {
+			t.Fatal("fixture", name)
+		}
+	}
+	m := newBatchManager(base, t.Context(), func(view) {})
+	m.restore()
+	m.command(request{ID: b.ID, Action: "removeItem", Confirmed: true, Link: 2})
+	for _, name := range drop {
+		if _, err := os.Stat(filepath.Join(p.parts(), name)); !os.IsNotExist(err) {
+			t.Error("removed item left", name, err)
+		}
+	}
+	for _, name := range keep {
+		if data, err := os.ReadFile(filepath.Join(p.parts(), name)); err != nil || string(data) != name {
+			t.Error("unrelated file lost", name, err)
+		}
+	}
+	// A crash between checkpointing the removal and releasing the file must be recoverable.
+	if err := os.WriteFile(p.archive(1), []byte("late"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newBatchManager(base, t.Context(), func(view) {})
+	if reopened.restore() != "" || reopened.jobs[b.ID].state.Paused != 3 {
+		t.Fatal("wrong remaining task count")
+	}
+	if _, err := os.Stat(p.archive(1)); !os.IsNotExist(err) {
+		t.Fatal("restart did not retry item cleanup")
+	}
+}
+
+func TestRemovingOnlyItemRemovesEmptyBatchFolder(t *testing.T) {
+	base, sample := parallelFixture(t)
+	b := newTask(sample.URLs[:1])
+	p, err := base.createBatch(b)
+	if err != nil || p.prepareParts() != nil {
+		t.Fatal("setup", err)
+	}
+	m := newBatchManager(base, t.Context(), func(view) {})
+	m.restore()
+	m.command(request{ID: b.ID, Action: "removeItem", Confirmed: true, Link: 1})
+	for _, path := range []string{p.work, p.out(b)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("single removal left a directory", path, err)
+		}
+	}
+	if err := p.finishBatch(b, true); err != nil {
+		t.Fatal("repeating finished cleanup failed", err)
+	}
+}
+
+func TestDownloadsStageBeforeCrossVolumePublish(t *testing.T) {
+	p, sample := parallelFixture(t)
+	b := newTask(sample.URLs[:1])
+	b.Selection = []int{0}
+	b.Root = "Z:\\Target"
+	if filepath.VolumeName(p.work) == "Z:" {
+		b.Root = "Y:\\Target"
+	}
+	if !slices.Contains(downloadArgs(p, b, 0), "home:"+p.readyDir(b, 0)) {
+		t.Fatal("an interrupted cross-volume copy could leave truncated media in the output folder")
+	}
+	b.Selection = nil
+	if !slices.Contains(downloadArgs(p, b, 0), "home:"+p.readyDir(b, 0)) {
+		t.Fatal("legacy link downloads must also stage before crossing volumes")
 	}
 }
 

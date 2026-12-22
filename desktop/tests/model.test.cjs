@@ -5,6 +5,46 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {parse,droppedLinks,shortcutUrl,preferences,Catalog,size,formatSize,describe,time,qualityNumbers}=require('../web/model.js');
 
+test('大图集补图编号保持一一对应，兼容旧的缺图数组',()=>{
+  const {missingPictures}=require('../web/model.js');
+  assert.deepEqual(missingPictures({imageCount:4,missing:[2,4]}),[2,4]);
+  assert.deepEqual(missingPictures({imageCount:10,missingMask:'8203'}),[2,8,9,10]);
+  const count=5000,mask='fe'+'ff'.repeat(623)+'80';
+  const numbers=missingPictures({imageCount:count,missingMask:mask});
+  assert.deepEqual(numbers.slice(0,2),[2,3]);
+  assert.deepEqual(numbers.slice(-2),[4992,5000]);
+  assert.equal(numbers.length,4992);
+  for(const value of [null,'','ff','z003','ffff00'])assert.deepEqual(missingPictures({imageCount:10,missingMask:value}),[]);
+});
+
+test('图文和视频混合提交，文案可单独保存，直播间不能作为普通作品提交',()=>{
+  const {outputLabel,namingPreview,mediaConfig}=require('../web/model.js');
+  const c=new Catalog('works');
+  c.update({id:c.id,phase:'results',items:[
+    {link:1,title:'日落',source:'抖音',author:'小海',format:'图文',imageCount:4,status:'resolved',preselected:true},
+    {link:2,title:'晚霞',source:'抖音',format:'MP4',status:'resolved',preselected:true},
+    {link:3,title:'傍晚',source:'抖音',format:'直播',status:'live',preselected:true}
+  ]});
+  const p=preferences({caption:true});
+  const {request,previews}=c.submission(p);
+  assert.deepEqual(request.selected,[1,2]);
+  assert.equal(previews[0].imageCount,4);
+  assert.equal(request.caption,true);
+  assert.equal(c.filter('小海').length,1);
+  const text=preferences({...p,mode:'extras'});
+  assert.equal(c.submission(text).request.mode,'extras');
+  assert.equal(namingPreview('',text),'夏日.txt');
+  assert.match(outputLabel(text),/抖音文案/);
+  assert.equal(preferences({...text,...mediaConfig()}).caption,false);
+});
+
+test('media bandwidth survives preferences, zero disables the limit',()=>{
+  assert.equal(preferences({rateKiB:2048,concurrency:3}).rateKiB,2048);
+  for (const rateKiB of [0,-1,1.5,1048577,NaN,'1024',true]) {
+    assert.equal(preferences({rateKiB}).rateKiB,undefined);
+  }
+});
+
 test('URL recognition, ordering, deduplication, page selection and input bounds',()=>{
   const p=parse('复制这个链接 https://test.invalid/list?page=4&x=1。https://test.invalid/list?page=4&x=1');
   assert.deepEqual(p.urls,['https://test.invalid/list?page=4&x=1']);
@@ -41,13 +81,35 @@ test('Internet shortcuts only contribute their HTTP(S) target, never metadata',(
   assert.ok(parse(shortcutUrl(prefix+'URL=https://user:pass@test.invalid/')).error);
 });
 test('Preferences reject invalid or untrusted values',()=>{
-  const defaults={concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,subtitles:[],codec:'',
-    audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true,profiles:[]};
+  const defaults={concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,caption:false,subtitles:[],codec:'',
+    subtitleLanguages:['auto'],audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true,autoNumber:true};
   assert.deepEqual(preferences(null),defaults);
   assert.deepEqual(preferences({concurrency:9,quality:'4K',theme:'alt',notify:'true',biliSession:'yes'}),defaults);
   const set={...defaults,concurrency:8,quality:'1080',theme:'system',closeAction:'exit',notify:true,biliSession:true,douyinAccess:true};
   assert.deepEqual(preferences(set),set);
   assert.deepEqual(preferences({...set,access:'login',account:'example'}),set);
+});
+test('批量编号即时保存，预检和提交一致，旧自定义模板沿用原命名',()=>{
+  const {namingPreview}=require('../web/model.js');
+  const c=new Catalog('numbering');
+  c.update({id:c.id,phase:'results',items:[{link:1,title:'海边',preselected:true},{link:2,title:'天空',preselected:true}]});
+  assert.equal(preferences({autoNumber:'false'}).autoNumber,true);
+  assert.equal(preferences({naming:'{作者}-{标题}'}).autoNumber,false);
+  for(const autoNumber of [true,false]) {
+    const restored=preferences(JSON.parse(JSON.stringify(preferences({autoNumber}))));
+    assert.equal(restored.autoNumber,autoNumber);
+    for (const action of ['plan','startSelected']) {
+      const {request}=c.submission(restored,{action});
+      assert.equal(request.autoNumber,autoNumber);
+      assert.deepEqual(request.selected,[1,2]);
+    }
+    assert.equal(namingPreview('',restored),'夏日.mp4');
+    assert.equal(namingPreview('',restored,true),autoNumber?'01 - 夏日.mp4':'夏日.mp4');
+    assert.equal(namingPreview('{标题}_{序号}',restored,true),'夏日_01.mp4');
+    assert.equal(namingPreview('{标题} {画质}',restored,true),(autoNumber?'01 - ':'')+'夏日 1080P.mp4');
+    assert.equal(namingPreview('',{...restored,mode:'audio'},true),(autoNumber?'01 - ':'')+'夏日.m4a');
+    assert.equal(namingPreview('',{...restored,mode:'extras',cover:true},true),(autoNumber?'01 - ':'')+'夏日.cover.jpg');
+  }
 });
 test('关闭行为仅接受显式退出，旧配置与无效值都隐藏到托盘',()=>{
   for (const closeAction of [undefined,null,0,true,'tray','EXIT','quit',['exit']])
@@ -61,13 +123,34 @@ test('下载内容偏好仅保留有效编码和字幕，自动模式与手选�
   const original=preferences();
   assert.deepEqual(preferences({mode:'video',cover:'yes',subtitles:['de','__proto__'],codec:'H.266'}),original);
   assert.deepEqual(preferences({mode:'extras',subtitles:'auto'}),original);
-  assert.deepEqual(preferences({mode:'extras',cover:true,codec:'AV1'}),{...original,mode:'extras',cover:true});
+  assert.deepEqual(preferences({mode:'extras',cover:true,codec:'AV1'}),{...original,mode:'extras',cover:true,codec:'AV1'});
   const audio=preferences({mode:'audio',subtitles:['zh-Hans','auto','en'],codec:'H.265'});
-  assert.deepEqual(audio,{...original,mode:'audio',subtitles:['auto']});
+  assert.deepEqual(audio,{...original,mode:'audio',codec:'H.265',subtitles:['auto']});
   assert.match(outputLabel(audio),/仅音频.*M4A.*自动/);
+  assert.doesNotMatch(outputLabel(audio),/H\.265/);
   const p=preferences({subtitles:['ja','ko','en','zh-Hant','zh-Hans','en'],cover:true,codec:'H.264'});
   assert.deepEqual(p.subtitles,['zh-Hans','zh-Hant','en','ja','ko']);
+  assert.deepEqual(p.subtitleLanguages,['zh-Hans','zh-Hant','en','ja','ko']);
   assert.match(outputLabel(p),/H\.264.*封面.*简体中文.*繁体中文.*英语.*日语.*韩语/);
+});
+test('未启用字幕时保留语言偏好，预检与下载都不请求字幕',()=>{
+  const {mediaConfig,outputLabel}=require('../web/model.js');
+  const c=new Catalog('languages');
+  c.update({id:c.id,phase:'results',items:[{link:1,preselected:true}]});
+  const saved=preferences({subtitleLanguages:['en','xx','zh-Hans','en']});
+  const restored=preferences(JSON.parse(JSON.stringify(saved)));
+  assert.deepEqual(restored.subtitleLanguages,['zh-Hans','en']);
+  assert.deepEqual(restored.subtitles,[]);
+  assert.doesNotMatch(outputLabel(restored),/字幕/);
+  for(const action of ['plan','startSelected']) {
+    const {request}=c.submission(restored,{action});
+    assert.deepEqual(request.subtitles,[]);
+    assert.equal(Object.hasOwn(request,'subtitleLanguages'),false);
+  }
+  assert.equal(c.submission({...restored,mode:'extras'}),null);
+  assert.deepEqual(preferences({subtitleLanguages:['xx']}),preferences());
+  assert.deepEqual(preferences({subtitleLanguages:['en','auto']}),preferences());
+  assert.deepEqual(preferences({...saved,...mediaConfig()}),preferences());
 });
 test('同尺寸规格保留编码、帧率与音频差异，选中指定编码后不回退到别的编码',()=>{
   const base={ext:'MP4',width:1920,height:1080,codec:'H.264',fps:30,audioRate:128,audioCodec:'AAC'};
@@ -274,7 +357,12 @@ test('仅音频及仅附件预检、提交均不携带视频格式，恢复视�
     options:[{ext:'MP4',height:1080,codec:'AV1'},{ext:'MP4',height:1080,codec:'H.265'}]}]});
   c.choices.set(1,2);
   for (const mode of ['audio','extras']) {
-    const prefs=preferences({mode,codec:'H.264',cover:true,subtitles:['zh-Hans','en']});
+    const prefs=preferences({mode,codec:'H.264',quality:'720',audioQuality:'128',cover:true,subtitles:['zh-Hans','en']});
+    const restored=preferences(JSON.parse(JSON.stringify(prefs)));
+    assert.equal(restored.codec,'H.264');
+    assert.equal(restored.quality,'720');
+    assert.equal(restored.audioQuality,'128');
+    assert.equal(c.submission(preferences({...restored,mode:''})).request.codec,'H.264');
     const {request,previews}=c.submission(prefs);
     assert.deepEqual(c.submission(prefs,{action:'plan'}).request,{...request,action:'plan'});
     assert.equal(Object.hasOwn(request,'formats'),false);
@@ -337,10 +425,13 @@ test('解析全部保留原勾选，忽略筛选并排除试看与受保护项',
   assert.deepEqual(c.resolution(preferences()).selected,[4]);
 });
 test('可视化命名保留分隔文字，示例随画质、编码和模式变化',()=>{
-  const {validNaming,namingPreview,nameParts,namePresets}=require('../web/model.js');
+  const {validNaming,namingPreview,nameParts}=require('../web/model.js');
   const naming='{发布日期} - {作者}_{来源} {标题} [{画质} {编码}] ({音质})';
   assert.ok(validNaming(naming));
-  for (const preset of Object.values(namePresets)) assert.ok(validNaming(preset));
+  assert.equal(namingPreview(''),'夏日.mp4');
+  assert.equal(namingPreview('',{mode:'audio'}),'夏日.m4a');
+  assert.equal(namingPreview('',{mode:'extras',cover:true}),'夏日.cover.jpg');
+  assert.equal(namingPreview('',{mode:'extras',subtitles:['en']}),'夏日.en.srt');
   assert.deepEqual(nameParts('第{集号}集 - {标题}{作者}'),['第','{集号}','集 - ','{标题}','{作者}']);
   assert.equal(nameParts(naming).join(''),naming);
   assert.equal(namingPreview('{标题} [{画质} {编码}]',preferences({quality:'720',codec:'H.265'})),'夏日 [720P H.265].mp4');
@@ -648,7 +739,7 @@ test('Presentation helpers distinguish uncertain size, bitrate and duration',()=
 });
 test('Desktop markup, event bindings and SVG references agree',()=>{
   const read=name=>fs.readFileSync(path.join(__dirname,'../web',name),'utf8');
-  const html=read('index.html'),js=read('app.js')+read('updates.js');
+  const html=read('index.html'),js=read('app.js')+read('updates.js')+read('settings.js')+read('douyin.js')+read('douyin-tabs.js');
   const found=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
   const ids=new Set(found);
   assert.equal(found.length,ids.size);
@@ -656,26 +747,65 @@ test('Desktop markup, event bindings and SVG references agree',()=>{
   for (const [,id] of js.matchAll(/(?:\$|\bshow|\btext)\('([\w-]+)'/g)) assert.ok(ids.has(id),id);
   assert.doesNotMatch(js,/chrome\.(runtime|tabs|windows|extension|storage|notifications)|\.innerHTML|eval\(/);
 });
-test('下载管理的保存位置在页头，新建下载在分类栏，结果页保留页脚入口',()=>{
+test('所有页面共用的页脚不含检查更新，手动入口只保留在关于软件',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
+  const footer=html.match(/<footer id="statusBar"[\s\S]+?<\/footer>/)[0];
+  assert.doesNotMatch(footer,/检查更新|checkUpdate|checkLabel|i-refresh/);
+  assert.match(footer,/id="version"/);
+  assert.doesNotMatch(html,/id="checkUpdate"/);
+  assert.match(html.match(/<section id="aboutOptions"[\s\S]+?<\/section>/)[0],/id="aboutUpdate"[\s\S]+?检查更新/);
+});
+test('下载管理只在批次状态行显示本批文件夹，新建下载在分类栏，结果页保留页脚入口',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../web/index.html'),'utf8');
   const toolbar=html.match(/<header id="toolbar"[\s\S]+?<\/header>/)[0];
   const rail=html.match(/<section id="transfers"[\s\S]+?<\/nav>/)[0];
   const footer=html.match(/<footer id="statusBar"[\s\S]+?<\/footer>/)[0];
-  assert.match(toolbar,/id="openFolder"[^>]*>[\s\S]*打开保存位置/);
+  assert.doesNotMatch(toolbar,/id="openFolder"/);
+  assert.doesNotMatch(toolbar,/id="(?:homeFolder|tray)"/);
+  assert.match(html,/<div class="row stats">[^]*?id="stage"[^]*?id="openBatch"[^]*?打开本批文件夹<\/button>\s*<\/div>/);
   assert.doesNotMatch(toolbar,/id="newBatch"/);
   assert.match(rail,/id="newBatch"/);
   assert.match(footer,/id="resultsFolder"[^>]*>[\s\S]*打开保存位置/);
 });
-test('Home has a folder shortcut and login stays inside the QR-only page',()=>{
+test('Home shortcuts, separate Douyin lists, history actions and QR-only login',()=>{
   const read=name=>fs.readFileSync(path.join(__dirname,'../web',name),'utf8');
   const html=read('index.html');
   const shortcuts=html.match(/<nav class="shortcuts"[\s\S]+?<\/nav>/)[0];
-  assert.match(shortcuts,/id="homeFolder"[^>]*>[\s\S]*保存位置/);
+  assert.match(shortcuts,/id="homeBasket"[^>]*>[\s\S]*暂存篮/);
+  assert.deepEqual([...shortcuts.matchAll(/<button id="(\w+)"/g)].map(m=>m[1]),['homeDouyin','homeBasket','manager','settings']);
+  for (const id of ['homeDouyin','douyinTab','douyinOptions']) assert.match(html.split('id="'+id+'"')[1].split('</svg>')[0],/#i-dy-note/);
+  const sources=html.match(/<nav [^>]*aria-label="作品来源"[^>]*>([^]*?)<\/nav>/)[1];
+  assert.deepEqual([...sources.matchAll(/>([^<>]+)<\/button>/g)].map(m=>m[1]),['作者投稿','合集','收藏','喜欢']);
+  assert.match(html,/id="dyWebHome"[^>]*>[^]*?回到首页<\/button>/);
+  assert.doesNotMatch(html+read('app.js'),/带回首页|douyinCurrent|douyinDraft/);
+  assert.match(html,/id="historyForget"[^>]*>删除选中项<\/button>/);
+  assert.match(html,/data-act="Forget"[^>]*><svg>[^]*?<\/svg>删除<\/button>/);
+  assert.doesNotMatch(read('history.js'),/移除/);
   assert.doesNotMatch(html,/导入文本|id="importFile"|type="file"/);
   const page=html.match(/<section id="login"[\s\S]+?<\/section>/)?.[0] || '';
   assert.match(page,/<canvas id="qrCode"/);
   assert.doesNotMatch(page,/<input|<iframe|密码|短信|其他方式|注册/);
   for (const file of ['app.js','model.js','index.html','updates.js']) assert.doesNotMatch(read(file),/B\s*站/i);
+});
+
+test('离线使用说明保留可切换的简短章节，按钮和实际行为一致',()=>{
+  const guide=fs.readFileSync(path.join(__dirname,'../使用说明.txt'),'utf8').trim();
+  const [title,...blocks]=guide.split(/\r?\n\s*\r?\n/);
+  assert.match(title,/YQ视频下载器.*\{version\}/);
+  const sections=new Map(blocks.map(block=>block.split(/\r?\n/)).map(([name,...body])=>[name,body.join('\n')]));
+  assert.equal(sections.size,blocks.length);
+  assert.match(sections.get('新建下载'),/Ctrl\+Enter/);
+  assert.match(sections.get('选择下载内容'),/首选音质/);
+  assert.match(sections.get('抖音网页与暂存篮'),/回到首页.*保留.*输入/);
+  assert.match(sections.get('投稿与合集'),/收藏.*喜欢/);
+  assert.match(sections.get('投稿与合集'),/后台.*回首页/);
+  assert.match(sections.get('投稿与合集'),/停止.*查看结果.*已读/);
+  assert.doesNotMatch(sections.get('投稿与合集'),/切换作者或收藏夹会中止/);
+  assert.match(sections.get('本地下载历史'),/删除选中项.*磁盘文件/);
+  assert.match(sections.get('bilibili 关注直播'),/画质优先级/);
+  assert.match(sections.get('常见问题'),/验证/);
+  assert.match(sections.get('安装、更新与退出'),/启动.*托盘图标.*退出/);
+  assert.doesNotMatch(guide,/带回首页|移除记录|移除所选|首页右上角的「保存位置」|首选画质不可用时/);
 });
 
 test('自动解析只处理范围内的待解析项，保持勾选，失败和已解析项目不会反复请求',()=>{
@@ -747,13 +877,12 @@ test('升级时沿用旧版关闭更新的选择，新设置优先',()=>{
   assert.equal(preferences({autoUpdate:true},'off').autoUpdate,true);
   assert.equal(preferences({autoUpdate:false},'on').autoUpdate,false);
 });
-test('下载内容只有一个默认预设，等同于恢复默认，文件命名预设保持独立',()=>{
-  const {mediaConfig,mediaPresets,namePresets}=require('../web/model.js');
-  assert.deepEqual(mediaPresets,{standard:{name:'默认预设'}});
-  assert.deepEqual(mediaConfig(mediaPresets.standard),mediaConfig(preferences()));
-  assert.deepEqual(Object.keys(namePresets),['standard','episode','course','archive']);
+test('恢复默认下载内容时不改变文件名、并发数和通用设置',()=>{
+  const {mediaConfig}=require('../web/model.js');
+  const old=preferences({naming:'{标题}',theme:'light',audioQuality:'64',quality:'720',mode:'audio',cover:true,subtitles:['auto']});
+  assert.deepEqual(preferences({...old,...mediaConfig()}),preferences({naming:'{标题}',theme:'light'}));
 });
-test('精简内置预设后仍保留当前配置和同名的旧版个人预设',()=>{
+test('升级保留当前下载内容，忽略旧版预设',()=>{
   const original={quality:'720',audioQuality:'128',subtitles:['auto'],profiles:[
     {name:'默认预设',mode:'audio',audioQuality:'64'},
     {name:'我的视频',quality:'1080',codec:'H.264',cover:true}
@@ -762,20 +891,20 @@ test('精简内置预设后仍保留当前配置和同名的旧版个人预设',
   assert.equal(saved.quality,'720');
   assert.equal(saved.audioQuality,'128');
   assert.deepEqual(saved.subtitles,['auto']);
-  assert.deepEqual(saved.profiles.map(p=>p.name),['默认预设','我的视频']);
-  assert.equal(saved.profiles[0].mode,'audio');
-  assert.equal(saved.profiles[1].codec,'H.264');
+  assert.equal('profiles' in saved,false);
+  assert.equal(saved.mode,'');
+  assert.equal(saved.cover,false);
   assert.deepEqual(preferences(saved),saved);
 });
-test('下载预设只保存下载内容，旧偏好、损坏的字段和重名会安全处理',()=>{
+test('忽略损坏的旧预设，保留自动解析、更新选项和音质',()=>{
   const {namingPreview}=require('../web/model.js');
   const defaults=preferences();
   assert.deepEqual(preferences({autoResolve:'true',resolveScope:'visible',audioQuality:'320',autoUpdate:'off',profiles:{}}),defaults);
   const p=preferences({audioQuality:'128',resolveScope:'all',autoResolve:true,autoUpdate:false,
     profiles:[null,{}, {name:'   '},{name:'标题\n入侵'},{name:'追剧',mode:'extras'}, {name:' 学习 ',quality:'720',cover:true,audioQuality:'64',subtitles:['en'],notify:true,theme:'light',folder:'ignore',naming:'{作者}'},{name:'学习',mode:'audio'}]});
-  assert.equal(p.profiles.length,1);
-  assert.deepEqual(preferences({profiles:[{name:' 自定义 '},{name:'\n'}]}).profiles,[]);
-  assert.deepEqual(p.profiles[0],{name:'学习',mode:'',quality:'720',codec:'',audioQuality:'64',cover:true,subtitles:['en']});
+  assert.equal('profiles' in p,false);
+  assert.equal(p.theme,'dark');
+  assert.equal(p.audioQuality,'128');
   assert.equal(p.autoUpdate,false);assert.equal(p.autoResolve,true);
   assert.deepEqual(preferences(p),p);
   assert.match(namingPreview('{标题} {音质}',p),/128 kbps/);

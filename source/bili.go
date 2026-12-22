@@ -173,10 +173,12 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 	if r.Unavailable {
 		return fail(biliMissing)
 	}
+	plan := biliPlan{id: id, query: q}
 	if v.Duration > 0 && v.Duration < 3600000000 {
 		row.Duration = durationLabel(int(v.Duration / 1000))
+		plan.duration = v.Duration
 	}
-	plan := biliPlan{id: id, item: row, query: q}
+	plan.item = row
 	plan.choose(v, quality, download, audioID)
 	if len(plan.item.Options) == 0 {
 		protected := func(track biliTrack) bool { return track.protected() }
@@ -194,10 +196,11 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 }
 
 type biliPlan struct {
-	id      string
-	item    itemView
-	query   biliQuery
-	formats map[string]biliVariant
+	id       string
+	duration int64 // Exact playback milliseconds, independent of the display label.
+	item     itemView
+	query    biliQuery
+	formats  map[string]biliVariant
 }
 
 // 即使同尺寸的其他编码成为默认项，也保留原选项的轨道和大小，供恢复下载时核对。
@@ -467,7 +470,7 @@ func biliDownloads(ctx context.Context, p locations, t task, i int) ([]downloadC
 				args[slices.Index(args, "--retries")+1] = "0"
 				args[slices.Index(args, "--socket-timeout")+1] = "10"
 			}
-			commands = append(commands, downloadCommand{args: args, payload: biliJSON(data), estimate: estimate, video: video})
+			commands = append(commands, downloadCommand{args: args, payload: biliJSON(data), estimate: estimate, video: video, choice: variant.opt, duration: plan.duration})
 		}
 	}
 	return commands, ""

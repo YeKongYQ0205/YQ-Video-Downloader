@@ -20,37 +20,57 @@ import (
 )
 
 const (
-	maxFrame         = 512 * 1024
+	maxFrame = 512 * 1024
+	// Only a gallery reply can carry a long list of individual media URLs.
+	// Ordinary commands and all other page data keep the normal frame limit.
+	maxGalleryFrame  = 2 * 1024 * 1024
 	maxExpandedLinks = 1000
 	maxConcurrency   = 8
 )
 
 type request struct {
-	Mode         string        `json:"mode,omitempty"`
-	Codec        string        `json:"codec,omitempty"`
-	Cover        bool          `json:"cover,omitempty"`
-	Subtitles    []string      `json:"subtitles,omitempty"`
-	Douyin       *douyinResult `json:"douyin,omitempty"`
-	Bili         *biliResult   `json:"bili,omitempty"`
-	Action       string        `json:"action"`
-	ID           string        `json:"id"`
-	Link         int           `json:"link"`
-	Page         int           `json:"page,omitempty"`
-	URLs         []string      `json:"urls"`
-	Concurrency  int           `json:"concurrency"`
-	Quality      string        `json:"quality"`
-	Notify       bool          `json:"notify"`
-	Selected     []int         `json:"selected"`
-	Formats      map[int]int   `json:"formats"`
-	AudioTracks  map[int]int   `json:"audioTracks,omitempty"`
-	Naming       string        `json:"naming,omitempty"`
-	Ticket       int           `json:"ticket,omitempty"`
-	Confirmed    bool          `json:"confirmed"`
-	Repeat       string        `json:"repeat,omitempty"`
-	RepeatPolicy string        `json:"repeatPolicy,omitempty"`
-	Revision     string        `json:"revision,omitempty"`
-	Skip         []int         `json:"skip,omitempty"`
-	Duplicates   []int         `json:"duplicates,omitempty"`
+	FollowSessions map[string]string `json:"followSessions,omitempty"`
+	FollowRun      string            `json:"followRun,omitempty"`
+	FollowPage     *followPage       `json:"followPage,omitempty"`
+	FollowEdit     *followEdit       `json:"followEdit,omitempty"`
+	Caption        bool              `json:"caption,omitempty"`
+	Picture        int               `json:"picture,omitempty"`
+	Rooms          []liveOptions     `json:"rooms,omitempty"`
+	Filter         historyFilter     `json:"filter,omitempty"`
+	Record         string            `json:"record,omitempty"`
+	Records        []string          `json:"records,omitempty"`
+	PickedFile     string            `json:"pickedFile,omitempty"`
+	ReuseSpec      bool              `json:"reuseSpec,omitempty"`
+	Mode           string            `json:"mode,omitempty"`
+	Codec          string            `json:"codec,omitempty"`
+	Cover          bool              `json:"cover,omitempty"`
+	Subtitles      []string          `json:"subtitles,omitempty"`
+	Douyin         *douyinResult     `json:"douyin,omitempty"`
+	Bili           *biliResult       `json:"bili,omitempty"`
+	Action         string            `json:"action"`
+	ID             string            `json:"id"`
+	Link           int               `json:"link"`
+	Page           int               `json:"page,omitempty"`
+	URLs           []string          `json:"urls"`
+	Totals         []int             `json:"totals,omitempty"`
+	FromSpace      bool              `json:"fromSpace,omitempty"`
+	FromBasket     bool              `json:"fromBasket,omitempty"`
+	Concurrency    int               `json:"concurrency"`
+	RateKiB        int               `json:"rateKiB,omitempty"`
+	Quality        string            `json:"quality"`
+	Notify         bool              `json:"notify"`
+	Selected       []int             `json:"selected"`
+	Formats        map[int]int       `json:"formats"`
+	AudioTracks    map[int]int       `json:"audioTracks,omitempty"`
+	Naming         string            `json:"naming,omitempty"`
+	AutoNumber     *bool             `json:"autoNumber,omitempty"`
+	Ticket         int               `json:"ticket,omitempty"`
+	Confirmed      bool              `json:"confirmed"`
+	Repeat         string            `json:"repeat,omitempty"`
+	RepeatPolicy   string            `json:"repeatPolicy,omitempty"`
+	Revision       string            `json:"revision,omitempty"`
+	Skip           []int             `json:"skip,omitempty"`
+	Duplicates     []int             `json:"duplicates,omitempty"`
 
 	UsePickedFolder bool `json:"usePickedFolder,omitempty"`
 	RecentFolder    int  `json:"recentFolder,omitempty"`
@@ -59,80 +79,110 @@ type request struct {
 }
 
 type view struct {
-	Mode      string        `json:"mode,omitempty"`
-	Codec     string        `json:"codec,omitempty"`
-	Cover     bool          `json:"cover,omitempty"`
-	Subtitles []string      `json:"subtitles,omitempty"`
-	Batch     int           `json:"batch,omitempty"`
-	Reply     string        `json:"reply,omitempty"`
-	Running   int           `json:"running,omitempty"`
-	Douyin    *douyinQuery  `json:"douyin,omitempty"`
-	Bili      *biliQuery    `json:"bili,omitempty"`
-	CanBili   bool          `json:"canBili,omitempty"`
-	Status    string        `json:"status"`
-	ID        string        `json:"id,omitempty"`
-	Folder    string        `json:"folder,omitempty"`
-	CanChoose bool          `json:"canChoose,omitempty"`
-	CanSearch bool          `json:"canSearch,omitempty"`
-	CanPlan   bool          `json:"canPlan,omitempty"`
-	Plan      *downloadPlan `json:"plan,omitempty"`
-	Ticket    int           `json:"ticket,omitempty"`
-	Phase     string        `json:"phase,omitempty"`
-	Quality   string        `json:"quality,omitempty"`
-	Custom    bool          `json:"custom,omitempty"`
-	Warning   string        `json:"warning,omitempty"`
-	Title     string        `json:"title,omitempty"`
-	Format    string        `json:"format,omitempty"`
-	Thumbnail string        `json:"thumbnail,omitempty"`
-	Duration  string        `json:"duration,omitempty"`
-	Message   string        `json:"message,omitempty"`
-	Links     int           `json:"links,omitempty"`
-	Link      int           `json:"link,omitempty"`
-	Attempt   int           `json:"attempt,omitempty"`
-	Completed int           `json:"completed"`
-	Finished  []int         `json:"finished,omitempty"`
-	Skipped   []int         `json:"skipped,omitempty"`
-	Removed   int           `json:"removed,omitempty"`
-	Paused    int           `json:"paused,omitempty"`
-	Failed    int           `json:"failed,omitempty"`
-	Page      int           `json:"page,omitempty"`
-	Pages     int           `json:"pages,omitempty"`
-	PageSize  int           `json:"pageSize,omitempty"`
-	Waiting   int           `json:"waiting,omitempty"`
-	queue     *queueSnapshot
-	Total     int        `json:"total,omitempty"`
-	Bytes     int64      `json:"bytes,omitempty"`
-	Size      int64      `json:"size,omitempty"`
-	Speed     int64      `json:"speed,omitempty"`
-	ETA       int64      `json:"eta,omitempty"`
-	Items     []itemView `json:"items,omitempty"`
-	Notify    bool       `json:"notify,omitempty"`
+	FollowFailures []followIssue `json:"followFailures,omitempty"`
+	Avatar         string        `json:"avatar,omitempty"`
+	Following      *followUpdate `json:"following,omitempty"`
+	LiveID         string        `json:"liveID,omitempty"`
+	LivePlatform   string        `json:"livePlatform,omitempty"`
+	LiveState      string        `json:"liveState,omitempty"`
+	Caption        bool          `json:"caption,omitempty"`
+	ImageCount     int           `json:"imageCount,omitempty"`
+	ImageDone      int           `json:"imageDone,omitempty"`
+	Missing        []int         `json:"missing,omitempty"`
+	picture        int
+	Author         string `json:"author,omitempty"`
+	Elapsed        int    `json:"elapsed,omitempty"`
+	StopAt         int64  `json:"stopAt,omitempty"`
+	Segment        int    `json:"segment,omitempty"`
+	priority       uint64
+	planned        int64
+	estimates      []sizeEstimate
+	TimeState      string       `json:"timeState,omitempty"`
+	History        *historyPage `json:"history,omitempty"`
+	Record         string       `json:"record,omitempty"`
+	NativeValue    string       `json:"nativeValue,omitempty"`
+	actualFormat   formatOption
+	Mode           string        `json:"mode,omitempty"`
+	Codec          string        `json:"codec,omitempty"`
+	Cover          bool          `json:"cover,omitempty"`
+	Subtitles      []string      `json:"subtitles,omitempty"`
+	Batch          int           `json:"batch,omitempty"`
+	Reply          string        `json:"reply,omitempty"`
+	Running        int           `json:"running,omitempty"`
+	Douyin         *douyinQuery  `json:"douyin,omitempty"`
+	Bili           *biliQuery    `json:"bili,omitempty"`
+	CanBili        bool          `json:"canBili,omitempty"`
+	Status         string        `json:"status"`
+	ID             string        `json:"id,omitempty"`
+	Folder         string        `json:"folder,omitempty"`
+	CanChoose      bool          `json:"canChoose,omitempty"`
+	CanSearch      bool          `json:"canSearch,omitempty"`
+	CanPlan        bool          `json:"canPlan,omitempty"`
+	Plan           *downloadPlan `json:"plan,omitempty"`
+	Ticket         int           `json:"ticket,omitempty"`
+	Phase          string        `json:"phase,omitempty"`
+	Quality        string        `json:"quality,omitempty"`
+	Custom         bool          `json:"custom,omitempty"`
+	Warning        string        `json:"warning,omitempty"`
+	NeedDouyin     bool          `json:"needDouyin,omitempty"`
+	Title          string        `json:"title,omitempty"`
+	Format         string        `json:"format,omitempty"`
+	Thumbnail      string        `json:"thumbnail,omitempty"`
+	Duration       string        `json:"duration,omitempty"`
+	Message        string        `json:"message,omitempty"`
+	Links          int           `json:"links,omitempty"`
+	Link           int           `json:"link,omitempty"`
+	Attempt        int           `json:"attempt,omitempty"`
+	Completed      int           `json:"completed"`
+	Finished       []int         `json:"finished,omitempty"`
+	Skipped        []int         `json:"skipped,omitempty"`
+	Removed        int           `json:"removed,omitempty"`
+	Paused         int           `json:"paused,omitempty"`
+	Failed         int           `json:"failed,omitempty"`
+	Page           int           `json:"page,omitempty"`
+	Pages          int           `json:"pages,omitempty"`
+	PageSize       int           `json:"pageSize,omitempty"`
+	Waiting        int           `json:"waiting,omitempty"`
+	queue          *queueSnapshot
+	Total          int        `json:"total,omitempty"`
+	Bytes          int64      `json:"bytes,omitempty"`
+	Size           int64      `json:"size,omitempty"`
+	Speed          int64      `json:"speed,omitempty"`
+	ETA            int64      `json:"eta,omitempty"`
+	Items          []itemView `json:"items,omitempty"`
+	Notify         bool       `json:"notify,omitempty"`
 
 	Collection     *collectionView `json:"collection,omitempty"`
 	CanChooseBatch bool            `json:"canChooseBatch,omitempty"`
 	RecentFolders  []string        `json:"recentFolders,omitempty"`
+	Episodes       []episodeState  `json:"episodes,omitempty"`
+	Covers         []coverState    `json:"covers,omitempty"`
 }
 
 type locations struct{ root, legacyRoot, work, bin string }
 
 type itemControl struct {
-	Link   int
-	Pause  bool
-	Remove bool
+	Picture  int
+	Priority bool
+	Link     int
+	Pause    bool
+	Remove   bool
 }
 
 type task struct {
-	Mode        string   `json:"mode,omitempty"`
-	Codec       string   `json:"codec,omitempty"`
-	Cover       bool     `json:"cover,omitempty"`
-	Subtitles   []string `json:"subtitles,omitempty"`
-	Batch       int      `json:"batch,omitempty"`
-	ID          string   `json:"id"`
-	Root        string   `json:"root,omitempty"`
-	Concurrency int      `json:"concurrency,omitempty"`
-	Quality     string   `json:"quality,omitempty"`
-	Notify      bool     `json:"notify,omitempty"`
-	Expanded    bool     `json:"expanded,omitempty"`
+	Caption                 bool `json:"caption,omitempty"`
+	retryLink, retryPicture int
+	Mode                    string   `json:"mode,omitempty"`
+	Codec                   string   `json:"codec,omitempty"`
+	Cover                   bool     `json:"cover,omitempty"`
+	Subtitles               []string `json:"subtitles,omitempty"`
+	Batch                   int      `json:"batch,omitempty"`
+	ID                      string   `json:"id"`
+	Root                    string   `json:"root,omitempty"`
+	Concurrency             int      `json:"concurrency,omitempty"`
+	Quality                 string   `json:"quality,omitempty"`
+	Notify                  bool     `json:"notify,omitempty"`
+	Expanded                bool     `json:"expanded,omitempty"`
 	// For selected videos, zero denotes a single video URL and a positive
 	// number denotes one specific entry on a multi-video page.
 	Selection      []int          `json:"selection,omitempty"`
@@ -142,7 +192,10 @@ type task struct {
 	Specs          []trackSpec    `json:"specs,omitempty"`
 	Estimates      []sizeEstimate `json:"estimates,omitempty"`
 	Naming         string         `json:"naming,omitempty"`
+	PrefixNumber   bool           `json:"prefixNumber,omitempty"`
 	Names          []nameFields   `json:"names,omitempty"`
+	Details        []mediaDetails `json:"details,omitempty"`
+	Recorded       []bool         `json:"recorded,omitempty"`
 	URLs           []string       `json:"urls"`
 	Finished       []bool         `json:"finished"`
 	Paused         []bool         `json:"paused,omitempty"`
@@ -154,6 +207,8 @@ type task struct {
 	skipped        []int // 仅在创建批次的回执中用于同步原始勾选项与预览
 	controls       chan itemControl
 	pool           *transferSlots
+	rateBytes      int64 // the current slot's media bandwidth, never persisted in a batch
+	attachmentFor  *historyEntry
 }
 
 var idPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
@@ -194,22 +249,6 @@ func newTask(urls []string) task {
 func (p locations) archive(i int) string {
 	return filepath.Join(p.parts(), fmt.Sprintf("%02d.ids", i+1))
 }
-func (p locations) count() int {
-	dir := p.parts()
-	if p.checkWork() != nil || storagePath(dir) != nil {
-		return 0
-	}
-	entries, _ := os.ReadDir(dir)
-	n := 0
-	for _, item := range entries {
-		if !item.IsDir() && filepath.Ext(item.Name()) == ".ids" {
-			if info, err := item.Info(); err == nil && info.Mode().IsRegular() && !storageLink(info) {
-				n += archiveCount(filepath.Join(dir, item.Name()))
-			}
-		}
-	}
-	return n
-}
 func (p locations) out(t task) string { return filepath.Join(p.taskRoot(t), t.ID) }
 func (p locations) save(t task) error {
 	if !p.owns(t.ID) {
@@ -222,14 +261,30 @@ func (p locations) save(t task) error {
 }
 
 func saveJSON(name string, value any) error {
+	return saveBoundedJSON(name, value, 0)
+}
+
+func saveBoundedJSON(name string, value any, limit int) error {
+	data, err := boundedJSON(value, limit)
+	if err != nil {
+		return err
+	}
+	return saveStateBytes(name, data)
+}
+
+func boundedJSON(value any, limit int) ([]byte, error) {
+	data, err := json.Marshal(value)
+	if limit > 0 && len(data) > limit {
+		return nil, errors.New("保存的数据过大，未修改原记录。")
+	}
+	return data, err
+}
+
+func saveStateBytes(name string, data []byte) error {
 	if err := stateFile(name); err != nil {
 		return err
 	}
 	if err := stateFile(name + ".tmp"); err != nil {
-		return err
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
 		return err
 	}
 	// A previous interrupted write may leave a staging name. Never truncate
@@ -283,15 +338,39 @@ func (p locations) load() (task, error) {
 }
 
 func (p locations) cleanup() error {
+	return p.clearWork("")
+}
+
+func (p locations) clearWork(cancelledID string) error {
 	if err := p.checkWork(); err != nil {
 		return err
+	}
+	names := []string{"task.json.tmp", "task.json"}
+	if cancelledID != "" {
+		if !p.owns(cancelledID) {
+			return errors.New("unexpected batch id")
+		}
+		// 独立的零字节标记不需要重写被占用的记录，也不复制任务中的链接。
+		// 先标记，再清分片和任务记录。只有最后一步才移除标记。
+		marker := cancelledID + ".cancelled"
+		f, err := os.OpenFile(filepath.Join(p.work, marker), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if os.IsNotExist(err) {
+			return nil // 工作目录已经清理，无需重建。
+		}
+		if err == nil {
+			err = f.Close()
+		}
+		if err != nil && !p.cancelled(cancelledID) {
+			return err
+		}
+		names = append(names, marker)
 	}
 	// Remove temporary parts before the checkpoint, so an interrupted cleanup
 	// keeps a recoverable checkpoint. Do not recurse outside our parts folder.
 	if err := p.clearParts(0); err != nil {
 		return err
 	}
-	for _, name := range []string{"task.json.tmp", "task.json"} {
+	for _, name := range names {
 		path := filepath.Join(p.work, name)
 		if err := stateFile(path); err != nil {
 			return err
@@ -312,7 +391,7 @@ func readMessage(r io.Reader) (request, error) {
 	if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
 		return req, err
 	}
-	if n == 0 || n > maxFrame {
+	if n == 0 || n > maxGalleryFrame {
 		return req, errors.New("invalid message size")
 	}
 	b := make([]byte, n)
@@ -320,6 +399,18 @@ func readMessage(r io.Reader) (request, error) {
 		return req, err
 	}
 	err := json.Unmarshal(b, &req)
+	if n > maxFrame {
+		if req.Action != "douyinResult" || req.ID == "" {
+			return request{}, errors.New("invalid message size")
+		}
+		if req.Douyin == nil || req.Douyin.Kind != "note" || req.Douyin.State != "ok" ||
+			len(req.Douyin.Tracks) != 0 || req.Douyin.ImageCount < 1 || req.Douyin.ImageCount != len(req.Douyin.Images) {
+			return request{Action: req.Action, ID: req.ID, Douyin: &douyinResult{State: "error"}}, nil
+		}
+	}
+	if err != nil && strings.HasPrefix(req.Action, "follow") {
+		return request{Action: req.Action, ID: req.ID, Ticket: req.Ticket, Page: req.Page, Mode: "invalid"}, nil
+	}
 	// Playback metadata comes from a remote service. An unexpected field
 	// type invalidates that one lookup, not the whole engine connection.
 	if req.Action == "douyinResult" && req.ID != "" && (err != nil || req.Douyin == nil || req.Bili != nil) {
@@ -350,8 +441,9 @@ type event struct {
 }
 
 func (p locations) batchView(t task, status string) view {
-	return view{Status: status, Mode: t.Mode, Codec: t.Codec, Cover: t.Cover, Subtitles: t.Subtitles, ID: t.ID, Folder: p.out(t), Links: len(t.URLs),
-		Completed: len(t.finishedLinks()), Finished: t.finishedLinks(), Removed: t.removedCount()}
+	finished := t.finishedLinks()
+	return view{Status: status, Mode: t.Mode, Codec: t.Codec, Cover: t.Cover, Caption: t.Caption, Subtitles: t.Subtitles, ID: t.ID, Folder: p.out(t), Links: len(t.URLs),
+		Completed: len(finished), Finished: finished, Removed: t.removedCount(), estimates: t.Estimates}
 }
 
 // Freeze the resolved list before starting the first transfer. Its order is
@@ -377,13 +469,22 @@ func prepareBatch(ctx context.Context, p locations, t task, events chan<- event)
 }
 
 func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (string, error)) {
+	sessionContext(context.Background(), p, owner, chooseFolder)
+}
+
+func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolder func(string, uintptr) (string, error)) {
 	// One writer orders catalog replies, playback requests and per-batch deltas.
+	// A broken output pipe must take the same shutdown path as stdin EOF:
+	// stop the workers, seal the current recording and release the lock.
+	disconnected := false
 	send := func(v view) {
-		if writeMessage(os.Stdout, v) != nil {
-			os.Exit(0)
+		if !disconnected && writeMessage(os.Stdout, v) != nil {
+			disconnected = true
 		}
 	}
 	commands := make(chan request)
+	closed := make(chan struct{})
+	defer close(closed)
 	go func() {
 		defer close(commands)
 		for {
@@ -391,23 +492,54 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 			if err != nil {
 				return
 			}
-			commands <- req
+			select {
+			case commands <- req:
+			case <-closed:
+				return
+			}
 		}
 	}()
 	bridge := newBrowserBridge()
-	client := context.WithValue(context.Background(), biliSessionKey{}, biliPlay(bridge.play))
+	client := context.WithValue(ctx, biliSessionKey{}, biliPlay(bridge.play))
 	client = context.WithValue(client, douyinSessionKey{}, douyinPlay(bridge.douyin))
 	batches := newBatchManager(p, client, send)
 	defer batches.shutdown()
+	local := newHistoryActions(client, p.history())
+	defer local.close()
 	var catalog videoCatalog
 	defer catalog.close()
+	live := liveManager{catalog: &catalog}
+	defer live.close()
+	follow := newFollowHub(client, p, &live, send)
+	defer follow.close()
+	defer follow.cancelReview()
+	pulse := time.NewTicker(time.Second)
+	defer pulse.Stop()
 	// 预览仅读取快照，慢磁盘上的历史核对不占用进度、暂停或播放消息通道。
 	previews := newPreviews()
 	defer close(previews.stop)
+	knownVideos := newWorkIndex()
+	var checkingEpisodes <-chan view
+	var nextEpisodes request
+	startEpisodeCheck := func(req request) <-chan view {
+		if req.ID != catalog.id || req.Ticket <= 0 || len(catalog.rows) == 0 || req.Mode != "" && req.Mode != "audio" {
+			return nil
+		}
+		snapshot := catalog
+		snapshot.rows = slices.Clone(catalog.rows)
+		snapshot.groups = nil
+		active := batches.activeMedia(req.Mode)
+		results := make(chan view, 1)
+		go func() { results <- p.history().episodeView(snapshot, req, active) }()
+		return results
+	}
+	var checkingSpace <-chan view
+	var nextSpace request
 	var opening folderRequest
 	var picker <-chan folderResult
 	var pickerCatalog string
 	var pickerDraft bool
+	var pickerLive request
 	var draft folderDraft
 	root, prefErr := p.loadRoot()
 	recent := p.loadRecentFolders()
@@ -420,11 +552,44 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 		return v
 	}
 	send(preferences("idle", ""))
+	if disconnected {
+		return
+	}
 	if warning := batches.restore(); warning != "" {
 		send(view{Status: "note", Message: warning})
 	}
-	for {
+	for !disconnected {
+		follow.root = root
 		select {
+		case <-ctx.Done():
+			return
+		case now := <-pulse.C:
+			follow.tick(now.Unix())
+		case rooms := <-follow.lookup:
+			follow.observe(rooms, time.Now().Unix())
+		case rooms := <-follow.checked:
+			follow.finishReview(rooms)
+		case update := <-live.updates:
+			follow.finished(update)
+			live.receive(update, send)
+		case reply := <-local.done:
+			send(reply)
+		case local := <-checkingEpisodes:
+			checkingEpisodes = nil
+			if nextEpisodes.Ticket > 0 {
+				checkingEpisodes = startEpisodeCheck(nextEpisodes)
+				nextEpisodes = request{}
+			} else if local.ID == catalog.id {
+				send(local)
+			}
+		case result := <-checkingSpace:
+			checkingSpace = nil
+			if nextSpace.Ticket > 0 {
+				checkingSpace = p.history().coverView(nextSpace, knownVideos, batches.activeMedia(""))
+				nextSpace = request{}
+			} else {
+				send(result)
+			}
 		case preview := <-previews.done:
 			if preview.ID == catalog.id {
 				preview.Running = batches.running
@@ -434,6 +599,9 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 			send(query)
 		case update := <-catalog.updates:
 			catalog.receive(update, send)
+			if catalog.phase == "results" {
+				knownVideos.observe(catalog.rows)
+			}
 		case ev := <-batches.events:
 			batches.receive(ev)
 		case result := <-opening.done:
@@ -445,6 +613,22 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 			}
 		case choice := <-picker:
 			picker = nil
+			if pickerLive.Action == "followChoose" {
+				send(follow.folderChoice(pickerLive, choice))
+				pickerLive = request{}
+				continue
+			}
+			if pickerLive.Action == "liveChoose" {
+				v := view{Status: "liveFolder", Reply: "liveChoose", ID: pickerLive.ID, Link: pickerLive.Link}
+				if choice.err != nil || choice.folder != "" && (p.prepareRoot(choice.folder) != nil || storagePath(choice.folder) != nil) {
+					v.Message = "无法使用此文件夹，请重新选择。"
+				} else {
+					v = live.choose(pickerLive.ID, pickerLive.Link, choice.folder)
+				}
+				pickerLive = request{}
+				send(v)
+				continue
+			}
 			if pickerCatalog != "" {
 				send(p.batchFolderChoice(&catalog, pickerCatalog, choice))
 				pickerCatalog = ""
@@ -476,10 +660,44 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 				send(view{Status: "note", ID: req.ID, Reply: action, Running: batches.running, Message: msg})
 			}
 			switch {
+			case action == "followExit" || action == "followAccount" || action == "followPage" || action == "followView" || action == "followEdit" || action == "followStart":
+				follow.handle(req)
+			case action == "liveStart":
+				live.start(client, p, root, req, send)
+			case action == "liveStop":
+				follow.stopped(req.ID)
+				live.requestStop(req.ID)
+			case action == "liveStopAll":
+				follow.stopping = true
+				follow.cancelReview()
+				follow.close()
+				live.stopAll()
+			case action == "liveOpen":
+				if path := live.outputs[req.ID]; path != "" {
+					opening.start(p, path, owner, openFolder)
+				}
+			case isHistoryAction(action):
+				local.submit(req, send)
+			case action == "episodeStatus":
+				if checkingEpisodes == nil {
+					checkingEpisodes = startEpisodeCheck(req)
+				} else if req.ID == catalog.id && req.Ticket > 0 {
+					nextEpisodes = req
+				}
+			case action == "spaceSaved":
+				// Only the newest visible page needs a reply. A slow disk must
+				// not stall playback, navigation, or the download queue.
+				if req.Ticket > 0 {
+					if checkingSpace == nil {
+						checkingSpace = p.history().coverView(req, knownVideos, batches.activeMedia(""))
+					} else {
+						nextSpace = req
+					}
+				}
 			case action == "biliResult" || action == "douyinResult":
 				bridge.receive(req)
 			case action == "limit":
-				batches.pool.resize(req.Concurrency)
+				batches.pool.configure(req.Concurrency, req.RateKiB)
 			case action == "open":
 				folder := root
 				if req.ID != "" {
@@ -496,12 +714,28 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 					catalog.recentFolders = recent
 				}
 				continue
-			case action == "choose" || action == "chooseBatch":
+			case action == "choose" || action == "chooseBatch" || action == "liveChoose" || action == "followChoose":
 				if picker != nil {
 					notify("请先完成文件夹选择。")
 					continue
 				}
 				initial := root
+				if action == "followChoose" {
+					initial = follow.pickFolder(req)
+					if initial == "" {
+						send(view{Status: "followFolder", Reply: action, ID: req.ID, Record: req.Record, Message: "关注列表已变化，请刷新。"})
+						continue
+					}
+					pickerLive = req
+				}
+				if action == "liveChoose" {
+					initial = live.folder(req.ID, req.Link, req.Ticket, root)
+					if live.row(req.ID, req.Link) == nil || initial == "" {
+						send(view{Status: "liveFolder", Reply: action, ID: req.ID, Link: req.Link, Message: "直播间已变化，请重新检索。"})
+						continue
+					}
+					pickerLive = req
+				}
 				pickerDraft = action == "choose" && req.DraftFolder
 				if pickerDraft && req.Ticket == draft.ticket && draft.folder != "" {
 					initial = draft.folder
@@ -576,7 +810,9 @@ func session(p locations, owner uintptr, chooseFolder func(string, uintptr) (str
 					notify("新建失败，请检查下载目录权限和剩余空间。")
 					continue
 				}
-				catalog.close()
+				if !slices.ContainsFunc(catalog.rows, func(row candidate) bool { return row.item.LiveID != "" }) {
+					catalog.close()
+				}
 				// A cancelled, blocked or entirely skipped batch must not change preferences.
 				var recentErr error
 				recent, recentErr = p.rememberFolder(recent, t.Root)

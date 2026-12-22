@@ -1,0 +1,149 @@
+/* The existing Windows caption stays native. The home header and the
+   embedded browser share one tab strip in the application client area. */
+#dyTabs{display:none;position:absolute;inset:0 auto auto 0;height:44px;padding-left:16px;gap:5px;z-index:12}
+body[data-page=compose] #toolbar{height:44px}
+body[data-page=compose] #dyTabs,body.dyActive #dyTabs{display:flex}
+#dyTabGroup{display:flex;align-items:center;border-radius:9px;gap:0}
+#dyTabs button{height:36px;padding-inline:14px;font-size:14px;color:var(--muted);background:transparent;border-color:transparent;position:relative}
+#dyTabs button:hover:enabled{color:var(--ink);background:var(--control)}
+#dyTabs button[aria-current=page]{font-weight:600;color:var(--ink)}
+#dyTabs button[aria-current=page] svg{color:var(--accent)}
+#dyTabs button[aria-current=page]::after{position:absolute;content:"";bottom:-5px;left:10px;right:10px;height:3px;border-radius:3px;background:var(--brand)}
+#dyTabs #dyCloseTab{height:28px;width:28px;padding:0;margin-left:-5px;border-radius:7px}
+#dyTabs #dyCloseTab:hover{background:var(--tint);color:var(--accent)}
+#dyTabs #dyCloseTab svg{width:16px;height:16px}
+#dyParked{font-size:12px;font-weight:400;color:var(--muted)}
+#dyNotice{color:var(--muted);margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;min-width:0}
+body:not(.dyActive) #dyNotice,#dyNotice:empty{display:none}
+#dyReadStatus{flex:none;display:flex;align-items:center;gap:10px;white-space:nowrap;margin-left:auto}
+#dyNotice:not(:empty)+#dyReadStatus{margin-left:12px}
+#dyProgress{font-size:13px;font-variant-numeric:tabular-nums;color:var(--body)}
+#dyTabs #dyReadStatus button,#statusBar #dyReadStatus button{color:var(--accent);background:var(--tint);height:30px;padding-inline:12px;font-size:13px}
+#dyReadStatus button:enabled:hover{box-shadow:inset 0 0 0 1px var(--accent)}
+@media(max-width:940px){
+  #statusBar #dyReadStatus:not([hidden])~.signature{display:none}
+}
+body.dyActive #dyTabs{width:100%;background:var(--bg);padding-right:16px;box-shadow:inset 0 -1px var(--edge)}
+body.dyActive :is(#toolbar,#workspace,#space,#statusBar){visibility:hidden;pointer-events:none}
+#dyBrowser{display:flex;flex-direction:column;position:fixed;inset:44px 0 0;background:var(--surface);z-index:10}
+#dyWebTools{height:52px;display:flex;align-items:center;gap:6px;padding:0 16px;flex:none}
+#dyWebTools button{flex:none;height:36px;border-radius:18px;padding:0 12px}
+#dyWebTools button:not(.primary){background:transparent;border-color:transparent}
+#dyWebTools #dyWebBack,#dyWebTools #dyWebReload{width:36px;padding:0}
+#dyWebTools #dyWebBack svg,#dyWebTools #dyWebReload svg{width:20px;height:20px}
+#dyWebTools>i{width:1px;height:20px;background:var(--line);margin:0 7px}
+#dyWebTools #dyWebHome{margin-left:auto}
+#dyWebTools #dyWebBasket{background:var(--control)}
+#dyWebTools button:not(.primary):enabled:hover,#dyWebTools #dyWebBasket:hover:enabled{background:var(--hover);color:var(--ink)}
+#dyWebTools #dyWebAdd{min-width:136px;margin-left:2px;padding-inline:16px}
+#dyWebTools #dyWebAdd.added{background:var(--tint);color:var(--accent);border-color:transparent}
+#dyWebCount{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+#dyWebCount.hasItems{color:var(--accent)}
+#dyFrame{display:flex;flex:1;justify-content:center;align-items:center;gap:10px;background:var(--bg);color:var(--muted);position:relative}
+#dyFrame svg{width:22px;height:22px}
+#dyFlight{position:fixed;z-index:13;object-fit:cover;pointer-events:none;transform-origin:0 0}
+#dyBasketShortcut{position:absolute;top:-4px;right:-4px;background:var(--primary);border:2px solid var(--bg);color:white;min-width:22px;padding:0 4px;height:22px;border-radius:12px;font:600 12px/18px 'Segoe UI',sans-serif}
+#dyResume{display:flex;width:min(100%,500px);height:auto;gap:14px;margin:clamp(15px,3.8vh,32px) auto 0;padding:10px 16px 10px 10px;text-align:left;background:var(--surface);border:1px solid var(--edge);border-radius:13px}
+#dyResume:hover:enabled{background:var(--control);border-color:var(--line)}
+#dyThumb{display:grid;place-items:center;position:relative;overflow:hidden;flex:none;width:90px;aspect-ratio:16/9;background:var(--tint);border-radius:7px;color:var(--accent)}
+#dyThumb>svg{width:23px;height:23px}
+#dyThumb>img{position:absolute;width:100%;height:100%;inset:0;object-fit:cover}
+#dyThumb>i{position:absolute;bottom:0;left:0;background:var(--brand);height:3px;width:var(--dy-progress,0%)}
+.dyResumeInfo{display:flex;flex-direction:column;flex:1;min-width:0;gap:3px}
+.dyResumeInfo strong,.dyResumeInfo small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dyResumeInfo strong{font-size:14px;font-weight:600;color:var(--ink)}
+.dyResumeInfo small{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.dyContinue{display:flex;align-items:center;gap:3px;font-size:13px;font-weight:600;color:var(--accent)}
+.dyContinue svg{width:16px;height:16px}
+.home:has(#dyResume:not([hidden])) #batchNotice{margin-top:9px}
+@media(max-width:830px){
+  #dyWebTools{padding-inline:10px;gap:4px}
+  #dyWebTools button{font-size:13px;padding-inline:9px;gap:5px}
+  #dyWebTools #dyWebAdd{min-width:119px;padding-inline:12px}
+  #dyWebTools #dyWebBasket span{display:none}
+  #dyWebTools #dyWebBasket{padding-inline:11px}
+  #dyTabs button{font-size:13px;padding-inline:10px}
+}
+@media(max-width:690px){
+  #dyWebTools button:is(#dyWebLibrary,#dyWebLive,#dyWebHome) svg{display:none}
+  #dyWebTools>i{margin-inline:4px}
+  #dyTabs{padding-left:10px;gap:2px}
+  #dyNotice{font-size:12px}
+}
+@media(max-width:570px){
+  #dyWebTools{gap:2px;padding-inline:4px}
+  #dyWebTools button{font-size:12px;padding-inline:5px}
+  #dyWebTools #dyWebBack,#dyWebTools #dyWebReload{width:28px}
+  #dyWebTools #dyWebAdd{min-width:92px;padding-inline:6px}
+  #dyWebTools #dyWebAdd svg,#dyWebTools>i{display:none}
+}
+@media(max-height:600px){
+  #compose:has(#dyResume:not([hidden])){padding-block:6px 12px}
+  .home:has(#dyResume:not([hidden])) .wordmark{margin-bottom:13px;font-size:26px}
+  .home:has(#dyResume:not([hidden])) .shortcuts{margin-top:15px}
+  #dyResume{margin-top:13px;padding-block:7px}
+  #dyThumb{width:74px}
+  .home:has(#dyResume:not([hidden])) #batchNotice{margin-top:5px;height:26px;font-size:13px}
+}
+@media(max-height:470px){
+  .shortcuts #batchCount,.shortcuts #dyBasketShortcut{right:-9px;top:-6px;line-height:17px;font-size:11px;height:21px}
+  .home:has(#dyResume:not([hidden])) .shortcuts{margin-top:10px}
+  .home:has(#dyResume:not([hidden])) .shortcuts button{gap:4px}
+  .home:has(#dyResume:not([hidden])) .shortcuts button>span{width:42px;height:42px}
+  #dyResume{margin-top:10px}
+}
+.dyDialog{max-height:calc(100vh - 38px);padding:20px 24px 22px;width:min(500px,94vw);overflow:auto}
+.dyHeading,.dyTools label,.dyWork label{display:flex;align-items:center;gap:10px}
+.dyHeading>svg{width:23px;height:23px;color:var(--accent)}
+.dyHeading button{margin-left:auto}
+.dyField{display:flex;flex-direction:column;gap:5px;cursor:default;color:var(--body);margin-top:13px;font-weight:550;min-width:0}
+.dyField input,.dyField select,.dyPath span{min-width:0;width:100%;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--inset);font-weight:400;height:37px;color:var(--ink)}
+.dyField select{background:var(--control)}
+.dyPath{gap:10px;margin-top:5px}
+.dyPath span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:35px;user-select:text}
+.dyPair{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:14px}
+.dyDialog .dyHelp{font-size:13px;color:var(--muted);margin:8px 0 0;line-height:1.6}
+.dyDialog .actions{margin-top:18px;flex-wrap:wrap}
+.dyDialog .actions .quiet{margin-right:auto;padding-inline:6px}
+#dyLibrary{width:min(660px,95vw)}
+#dyLibrary[open]{display:flex;flex-direction:column}
+#dyLibrary>*:not(#dyRows){flex-shrink:0}
+.dyTabs{margin:10px 0 0;gap:8px;border-bottom:1px solid var(--edge);padding:0 0 10px}
+.dyTabs button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#dyGroup{margin:12px 0 0;width:100%}
+.dyTools{margin:12px 3px 6px;color:var(--body)}
+#dyCount{color:var(--muted);margin-left:auto}
+#dyRows{margin:0 -5px;padding:0 5px;min-height:96px;max-height:52vh;overflow:auto;overscroll-behavior:contain}
+#dyRows:empty{min-height:42px}
+.dyWork{display:flex;align-items:center;min-height:60px;border-bottom:1px solid var(--edge);gap:8px;padding:6px 4px}
+.dyWork label{flex:1;min-width:0}
+.dyWork label:has(input:disabled){cursor:default;color:var(--muted)}
+.dyWork .dyNumber{width:40px;text-align:center;flex:none;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.dyWork .dyDetail{min-width:0;display:flex;flex-direction:column}
+.dyDetail strong,.dyDetail small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.dyDetail strong{font-weight:500}
+.dyDetail small{font-size:13px;color:var(--muted);line-height:1.65}
+.dyWork .dyAdded{font-size:13px;color:var(--good)}
+.dyWork .dyDenied{color:var(--bad);font-size:13px}
+#dyPages{justify-content:center;gap:12px;margin-top:10px;color:var(--body)}
+#dyPages button{height:31px;padding-inline:10px}
+@media(max-width:560px){
+  #dyPages{gap:6px;font-size:13px}
+  #dyPages button{padding-inline:6px;font-size:13px}
+  #dyTabs #dyReadStatus button,#statusBar #dyReadStatus button{padding-inline:8px}
+}
+#dyFeedback{color:var(--accent);margin-top:8px;font-size:13px}
+#dyFeedback:empty{margin:0}
+@media(max-height:660px){
+  .dyDialog{padding:13px 20px;max-height:calc(100vh - 20px)}
+  .dyField,.dyDialog .actions{margin-top:9px}
+  .dyDialog .dyHelp{margin-top:5px}
+  .shortcuts{margin-top:18px}
+}
+@media(max-width:860px){
+  .shortcuts{gap:clamp(6px,2vw,18px)}
+}
+.imageRetry{display:flex;align-items:center;gap:10px;margin-top:6px}
+.imageRetry select,.imageRetry button{height:32px;font-size:13px}
+.imageRetry select{min-width:124px;font-variant-numeric:tabular-nums}
+.imageRetry button{padding-inline:12px}

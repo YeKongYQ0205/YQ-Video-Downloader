@@ -9,7 +9,8 @@ namespace YQDesktop
 {
     internal sealed partial class DesktopWindow
     {
-        private static bool fixtureLogin;
+        private static bool fixtureLogin = Environment.GetEnvironmentVariable("YQ_TEST_PHASE") == "space-restart" ||
+            Environment.GetEnvironmentVariable("YQ_TEST_PHASE") == "space-migrate";
         private static int fixturePlays;
         internal static bool LiveBili;
 
@@ -124,9 +125,12 @@ namespace YQDesktop
 
         internal static CoreWebView2WebResourceResponse BiliFixture(CoreWebView2Environment env, string path, string referer)
         {
+            if (uploadsLimited && path.StartsWith("/x/space/wbi/arc/"))
+                return env.CreateWebResourceResponse(null,429,"Too Many Requests","");
             string data = "{\"code\":-1}";
             if (path == "/x/web-interface/nav")
-                data = "{\"code\":0,\"data\":{\"isLogin\":" + (fixtureLogin ? "true" : "false") + "}}";
+                data = fixtureLogin ? SpaceNav : "{\"code\":0,\"data\":{\"isLogin\":false}}";
+            else if (IsSpaceFixture(path)) data = SpaceFixture(path,referer);
             else if (fixtureLogin && referer == "https://www.bilibili.com/")
             {
                 fixturePlays++;
@@ -197,8 +201,15 @@ namespace YQDesktop
             await Snapshot("01-scanned");
             qrFixtureCode = 0;
             await Wait("mock login and refresh", "!model.login && model.side && model.biliAccess==='login' && !loginLeak && $('biliSummary').textContent.includes('重新解析')");
+            await Wait("settings displays the portrait without a space shortcut",
+                "$('accountPortrait').classList.contains('pictured') && !$('accountPortrait').matches('a,button,[role=button],[tabindex]')");
             await CheckTestProfile(true);
             if (await Script("model.side") == "true") await ClickUI("#closeSide");
+            await Wait("results shows only the user portrait", "model.view==='results' && $('accountLabel').hidden && $('accountFace').classList.contains('pictured')");
+            await ClickUI("#account");
+            await Wait("results opens personal space", "space.visible && document.querySelector('.spaceStats')");
+            await ClickUI("#spaceBack");
+            await Wait("return to results keeps earlier selection", "!space.visible && model.catalog.selected.has(2) && model.view==='results'");
             await ClickUI("#all");
             await ClickUI("#resolve");
             await Wait("recheck playback after login", "model.catalog?.phase==='resolved' && model.catalog.items[1].height===1080 && model.catalog.items[1].options.length===2 && model.catalog.items[1].biliAccess==='login'");
@@ -235,7 +246,11 @@ namespace YQDesktop
             await ClickUI("#edit");
             await Wait("leave season", "model.screen==='compose'");
             await ClickUI("#account");
+            await Wait("avatar opens personal space", "space.visible && !model.side && !$('spaceLogout').hidden && document.querySelector('.spaceStats')");
             await Snapshot("01-account");
+            await ClickUI("#spaceBack");
+            await ClickUI("#settings");
+            await ClickUI("#accountTab");
             await ClickUI("#biliSession");
             await Wait("return to public playback", "model.biliAccess==='public' && !$('biliLogin').hidden");
             await ClickUI("#biliSession");
@@ -266,11 +281,15 @@ namespace YQDesktop
                 && $('links').value==='https://example.test/home-draft' && !loginLeak");
             await CheckTestProfile(true);
             await ClickUI("#account");
-            await ClickUI("#biliLogout");
+            await ClickUI("#spaceLogout");
             fixtureLogin = false;
             await ClickUI("#accept");
             await Wait("home session signed out", "model.biliAccess==='guest' && !model.loggingOut");
+            await Wait("sign-out drops prior space and both portraits", @"!space.visible && !$('accountLabel').hidden &&
+                !$('accountFace').querySelector('img') && !$('accountPortrait').querySelector('img') && !$('spaceScroll').childElementCount");
             await CheckTestProfile(false);
+            await ClickUI("#settings");
+            await ClickUI("#accountTab");
             await ClickUI("#biliSession");
             await Wait("home again in guest mode", "model.biliAccess==='public'");
             await ClickUI("#closeSide");

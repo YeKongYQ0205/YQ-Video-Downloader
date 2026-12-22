@@ -29,10 +29,12 @@ const (
 )
 
 type attachmentSource struct {
-	site   string
-	page   *url.URL
-	cover  string
-	tracks []attachmentTrack
+	slot    int
+	caption string
+	site    string
+	page    *url.URL
+	cover   string
+	tracks  []attachmentTrack
 }
 
 // 只向检索组件请求附件信息，限定原视频的条目。媒体地址不写入命令行或任务记录。
@@ -79,7 +81,7 @@ func (s *attachmentSource) inspect(ctx context.Context, p locations, target vide
 	if s.page == nil {
 		return "视频链接无效，无法读取附件。"
 	}
-	wantSubs := slices.ContainsFunc(wanted, func(k string) bool { return k != "cover" })
+	wantSubs := slices.ContainsFunc(wanted, func(k string) bool { return k != "cover" && k != "caption" })
 	var msg string
 	if biliTarget(target.url) != "" {
 		s.site = "bili"
@@ -88,10 +90,15 @@ func (s *attachmentSource) inspect(ctx context.Context, p locations, target vide
 		for lang, address := range subs {
 			s.tracks = append(s.tracks, attachmentTrack{lang: lang, URL: address, Ext: "bcc", auto: strings.HasPrefix(lang, "ai-")})
 		}
-	} else if kind, _ := douyinTarget(target.url); kind != "" {
+	} else if kind, id := douyinTarget(target.url); kind != "" {
 		s.site = "douyin"
-		if slices.Contains(wanted, "cover") {
-			s.cover, msg = douyinCover(ctx, target)
+		if kind != "note" && kind != "video" {
+			return dyChanged
+		}
+		if slices.Contains(wanted, "cover") || slices.Contains(wanted, "caption") {
+			var plan douyinPlan
+			plan, msg = dyResolveWork(ctx, kind, id, "best", "", false, "", "")
+			s.cover, s.caption = plan.cover, plan.caption
 		}
 	} else {
 		msg = s.generic(ctx, p, target, wantSubs)
@@ -156,6 +163,23 @@ func (s attachmentSource) client() *http.Client {
 	}}
 }
 
+// Test fixtures can supply an offline transport without weakening the
+// production URL, redirect, timeout and public address checks.
+type attachmentTransportKey struct{}
+
+func (s attachmentSource) clientFor(ctx context.Context) *http.Client {
+	c := s.client()
+	if s.site == "douyin" {
+		// Pictures use a per-request idle timer, so a large file that keeps
+		// making progress is not stopped by the small-attachment deadline.
+		c.Timeout = 0
+	}
+	if rt, ok := ctx.Value(attachmentTransportKey{}).(http.RoundTripper); ok {
+		c.Transport = rt
+	}
+	return c
+}
+
 func (s attachmentSource) headers(req *http.Request) {
 	req.Header.Del("Referer")
 	switch s.site {
@@ -217,17 +241,34 @@ func attachmentImageExt(data []byte) string {
 	return ""
 }
 
-func saveAttachment(ctx context.Context, p locations, t task, name string, data []byte) string {
-	const failure = "写入失败，请检查保存位置和磁盘空间。"
-	dir := p.out(t)
+const attachmentWriteFailure = "写入失败，请检查保存位置和磁盘空间。"
+
+func attachmentDestination(ctx context.Context, p locations, t task, dir, name string) (string, string) {
+	if e := t.attachmentFor; e != nil {
+		if state, _ := e.fileState(); state != "saved" || e.ID != t.ID || e.Mode == "extras" {
+			return "", "原成品发生变化，请重新核对文件。"
+		}
+		dir = e.dir()
+	}
 	if !p.owns(t.ID) || !filepath.IsLocal(name) || filepath.Base(name) != name ||
 		strings.ContainsAny(name, invalidFilename+"\x00") || p.prepareRoot(dir) != nil || storagePath(dir) != nil ||
-		len(data) == 0 || ctx.Err() != nil {
-		return failure
+		ctx.Err() != nil {
+		return "", attachmentWriteFailure
+	}
+	return dir, ""
+}
+
+func saveAttachmentIn(ctx context.Context, p locations, t task, dir, name string, data []byte) string {
+	dir, msg := attachmentDestination(ctx, p, t, dir, name)
+	if msg != "" {
+		return msg
+	}
+	if len(data) == 0 {
+		return attachmentWriteFailure
 	}
 	f, err := os.CreateTemp(dir, ".yq-attachment-*.tmp")
 	if err != nil {
-		return failure
+		return attachmentWriteFailure
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
@@ -235,15 +276,18 @@ func saveAttachment(ctx context.Context, p locations, t task, name string, data 
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err != nil || closeErr != nil || ctx.Err() != nil || storagePath(dir) != nil {
-		return failure
+		return attachmentWriteFailure
 	}
-	dst := filepath.Join(dir, name)
+	return publishAttachment(ctx, f.Name(), filepath.Join(dir, name))
+}
+
+func publishAttachment(ctx context.Context, temp, dst string) string {
 	// 同盘发布不覆盖。若上次在发布后、写入回执前中断，只接受逐字节完全相同的成品。
-	if err := dyPublish(ctx, f.Name(), dst); err != nil {
+	if err := dyPublish(ctx, temp, dst); err != nil {
 		if _, e := os.Lstat(dst); e == nil {
 			return "同名文件已存在，请移走或改名后重试。"
 		}
-		return failure
+		return attachmentWriteFailure
 	}
 	return ""
 }
@@ -257,16 +301,23 @@ func fetchAttachments(ctx context.Context, p locations, t task, i int, stem stri
 		slices.ContainsFunc(needed, func(k string) bool { return attachmentLabel(k) == "" }) {
 		return "附件请求或文件名无效。"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	lookup, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if ctx.Err() != nil {
 		return "附件下载已停止。"
 	}
 	var source attachmentSource
-	if msg := source.inspect(ctx, p, t.target(i), needed); msg != "" {
+	source.slot = i
+	if msg := source.inspect(lookup, p, t.target(i), needed); msg != "" {
 		return msg
 	}
-	return source.save(ctx, p, t, stem, needed, record, source.client())
+	// The page lookup is bounded. A streaming Douyin cover uses its own
+	// inactivity timer and still follows the caller's cancellation.
+	transfer := lookup
+	if source.site == "douyin" {
+		transfer = ctx
+	}
+	return source.save(transfer, p, t, stem, needed, record, source.clientFor(transfer))
 }
 
 func (s attachmentSource) save(ctx context.Context, p locations, t task, stem string, needed []string, record func(string, string) error, client *http.Client) string {
@@ -282,10 +333,23 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 		}
 		var data []byte
 		var name, msg string
+		streamed := false
 		label := attachmentLabel(kind)
-		if kind == "cover" {
+		if kind == "caption" {
+			if s.site != "douyin" || strings.TrimSpace(s.caption) == "" {
+				msg = "未提供。"
+			} else if len(s.caption) > attachmentTextLimit {
+				msg = "内容过长，无法保存。"
+			} else {
+				name = stem + ".txt"
+				data = []byte(s.caption)
+			}
+		} else if kind == "cover" {
 			if s.cover == "" {
 				msg = "未提供。"
+			} else if s.site == "douyin" {
+				name, msg = s.saveDouyinPicture(ctx, p, t, p.itemDir(t, s.slot), client, stem+".cover", []string{s.cover})
+				streamed = msg == ""
 			} else {
 				data = s.read(ctx, client, s.cover, attachmentImageLimit)
 				if ext := attachmentImageExt(data); ext != "" {
@@ -298,14 +362,14 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 			data, msg = s.subtitle(ctx, p, client, kind)
 			name = stem + "." + kind + ".srt"
 		}
-		if ctx.Err() != nil {
+		if !streamed && ctx.Err() != nil {
 			return "附件下载已停止或超时。"
 		}
 		if msg == "" && !validSidecar(kind, name) {
 			msg = "文件名无效。"
 		}
-		if msg == "" {
-			msg = saveAttachment(ctx, p, t, name, data)
+		if msg == "" && !streamed {
+			msg = saveAttachmentIn(ctx, p, t, p.itemDir(t, s.slot), name, data)
 		}
 		if msg == "" && record(kind, name) != nil {
 			msg = "已保存，但无法写入进度。"

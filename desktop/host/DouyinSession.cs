@@ -29,11 +29,11 @@ namespace YQDesktop
             }
             else if (douyin == null)
             {
-                douyin = new DouyinSession(this, darkTheme, id =>
+                douyin = new DouyinSession(this, darkTheme, (value,focus) =>
                 {
                     if (closing || douyin == null) return;
-                    Restore();
-                    Send(new { status = "douyinCurrent", id });
+                    if (focus) Restore();
+                    Send(value);
                 }, message => Send(new { status = "douyinNotice", message }));
             }
         }
@@ -48,7 +48,8 @@ namespace YQDesktop
                 object id, download;
                 if (!query.TryGetValue("id", out id)) return;
                 bool transfer = query.TryGetValue("download", out download) && object.Equals(download, true);
-                try { result = await session.Request(key, id as string, transfer); }
+                string kind=BiliSpace.Field(query,"kind");
+                try { result = await session.Request(key, id as string, transfer,kind=="note"?"note":"video"); }
                 catch (OperationCanceledException)
                 {
                     // A cancelled engine request no longer has a waiting reader.
@@ -61,7 +62,9 @@ namespace YQDesktop
             // No page result, signed URL or exception text goes to the local UI.
             try
             {
-                if (sender.Send(json.Serialize(new { action = "douyinResult", id = key, douyin = result }))) return;
+                var work = result as Dictionary<string, object>;
+                bool gallery = work != null && BiliSpace.Field(work, "kind") == "note" && BiliSpace.Field(work, "state") == "ok";
+                if (sender.Send(json.Serialize(new { action = "douyinResult", id = key, douyin = result }), gallery)) return;
             }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
@@ -69,29 +72,31 @@ namespace YQDesktop
         }
     }
 
-    // The interactive window and at most two temporary readers share only the
+    // The embedded page and at most two temporary readers share only the
     // dedicated Douyin profile. All view and request ownership lives on the UI thread.
-    internal sealed class DouyinSession : IDisposable
+    internal sealed partial class DouyinSession : IDisposable
     {
         private const string Home = "https://www.douyin.com/";
         private static readonly Regex WorkId = new Regex(@"\A[1-9][0-9]{0,19}\z");
         private static readonly string Reader = LoadReader();
         private readonly Form owner;
-        private readonly Action<string> add;
+        private readonly Action<object,bool> emit;
         private readonly Action<string> notice;
         private readonly SemaphoreSlim slots = new SemaphoreSlim(2, 2);
         private readonly Dictionary<string, CancellationTokenSource> requests = new Dictionary<string, CancellationTokenSource>();
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Engine.MaxRequest, RecursionLimit = 12 };
+        private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Engine.MaxGalleryFrame, RecursionLimit = 12 };
         private Task<CoreWebView2Environment> environment;
-        private DouyinWindow window;
-        private string lastWork = "";
+        private DouyinPage window;
+        private static readonly string PlaybackScript=ScriptSource("douyin-playback.js");
+        internal byte[] Preview { get {return window==null ? null : window.Preview;} }
+        private string lastWork = "", lastKind="video";
         private bool disposed, dark;
 
-        internal DouyinSession(Form owner, bool dark, Action<string> add, Action<string> notice)
+        internal DouyinSession(Form owner, bool dark, Action<object,bool> emit, Action<string> notice)
         {
             this.owner = owner;
             this.dark = dark;
-            this.add = add;
+            this.emit = emit;
             this.notice = notice;
         }
 
@@ -105,7 +110,13 @@ namespace YQDesktop
         {
             Uri url;
             return Uri.TryCreate(address, UriKind.Absolute, out url) && url.Scheme == "https" &&
-                url.Host == "www.douyin.com" && url.IsDefaultPort && url.UserInfo.Length == 0;
+                (url.Host == "www.douyin.com" || url.Host == "live.douyin.com") && url.IsDefaultPort && url.UserInfo.Length == 0;
+        }
+
+        internal static string Address(string id,string kind)
+        {
+            if (id.Length==0) return Home;
+            return kind=="live"?"https://live.douyin.com/"+id:Home+(kind=="note"?"note/":"video/")+id;
         }
 
         private async Task<CoreWebView2> Prepare(WebView2 view, bool interactive)
@@ -142,8 +153,14 @@ namespace YQDesktop
             core.DownloadStarting += (s, args) => { args.Cancel = true; };
             core.PermissionRequested += (s, args) => { args.State = CoreWebView2PermissionState.Deny; };
 #if UITEST
+            if (!interactive)
+            {
+                TestReaders.Add(view);
+                view.Disposed += delegate { TestReaders.Remove(view); };
+            }
             DesktopWindow.InstallDouyinFixture(core);
 #endif
+            if (interactive) await core.AddScriptToExecuteOnDocumentCreatedAsync(PlaybackScript);
             return core;
         }
 
@@ -174,54 +191,79 @@ namespace YQDesktop
             string script = Reader + "'" + id + "'," + (download ? "true" : "false") + ");})()";
             string raw = await Within(core.ExecuteScriptAsync(script), token);
             if (disposed || view.IsDisposed || source != core.Source || raw == null || raw == "null" ||
-                raw.Length > Engine.MaxRequest || Encoding.UTF8.GetByteCount(raw) > Engine.MaxRequest - 256) return null;
+                raw.Length > Engine.MaxGalleryFrame) return null;
+            int bytes = Encoding.UTF8.GetByteCount(raw);
+            if (bytes > Engine.MaxGalleryFrame - 256) return null;
             var result = json.Deserialize<Dictionary<string, object>>(raw);
             object state, actual;
             if (result == null || !result.TryGetValue("state", out state)) return null;
+            if (bytes > Engine.MaxRequest - 256 &&
+                (!object.Equals(state, "ok") || BiliSpace.Field(result, "kind") != "note")) return null;
             switch (state as string)
             {
                 case "ok":
                     if (!result.TryGetValue("id", out actual) || !(actual is string) || !WorkId.IsMatch((string)actual) ||
                         (id.Length > 0 && id != (string)actual)) return null;
                     return result;
-                case "verify": case "unavailable": case "preview": case "protected": case "changed":
+                case "verify": case "unavailable": case "preview": case "protected": case "changed": case "denied":
                     return new Dictionary<string, object> { { "state", state } };
                 default: return null;
             }
         }
 
-        private async Task<object> Lookup(string id, bool download, CancellationToken token)
+        // Unparented, non-interactive readers keep rendering even when the
+        // app is minimized. They cannot take focus from the visible page.
+        private static WebView2 NewReader()
+        {
+            return new WebView2 { Enabled = false, TabStop = false, Size = new Size(1280, 800) };
+        }
+
+        private async Task<object> Lookup(string id, bool download, string kind, CancellationToken token)
         {
             // A user-selected feed item can have no video ID in the address bar.
             // Read that window in place; never navigate or close it during a lookup.
             var current = window;
-            if (current != null && !current.IsDisposed && current.Matches(id))
+            if (current != null && !current.IsDisposed && current.Matches(id,kind))
             {
                 try
                 {
-                    var item = await Read(current.View, id, download, token);
-                    if (item != null && (string)item["state"] != "changed") return item;
+                    // A modal's address changes before its player mounts. The
+                    // hidden renderer batches timers, so allow two extra ticks
+                    // before falling back to a separate, unverified document.
+                    string source = current.View.CoreWebView2.Source;
+                    int attempts=current.View.Visible?5:12;
+                    for (int i = 0; i <= attempts; i++)
+                    {
+                        if (i > 0) await Task.Delay(200, token);
+                        if (current != window || current.IsDisposed || !current.Matches(id,kind) ||
+                            current.View.CoreWebView2.Source != source) break;
+                        var item = await Read(current.View, id, download, token);
+                        if (item != null && (string)item["state"] != "changed") return item;
+                    }
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception) { /* The user may have closed the window. */ }
             }
-            using (var view = new WebView2 { Visible = false, TabStop = false, Size = new Size(1280, 800) })
+            using (var view = NewReader())
             {
-                owner.Controls.Add(view);
+                view.CreateControl();
                 var core = await Within(Prepare(view, false), token);
                 if (core == null) return new { state = "error" };
                 bool failed = false;
                 core.NavigationCompleted += (s, args) => {
                     failed = !args.IsSuccess && args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled;
                 };
-                core.Navigate(Home + "video/" + id);
-                int verify = 0;
+                core.Navigate(Address(id,kind));
+                int verify = 0, changed = 0;
                 for (int i = 0; i < 40; i++)
                 {
                     await Task.Delay(400, token);
                     if (failed) return new { state = "network" };
                     var result = await Read(view, id, download, token);
                     if (result == null) { verify = 0; continue; }
+                    // A detail page may briefly show a recommendation while
+                    // mounting the requested work. Never return that media.
+                    if ((string)result["state"] == "changed" && ++changed < 7) continue;
                     // The login overlay can disappear during the first render.
                     if ((string)result["state"] == "verify" && ++verify < 4) continue;
                     return result;
@@ -230,7 +272,7 @@ namespace YQDesktop
             }
         }
 
-        internal async Task<object> Request(string key, string id, bool download)
+        internal async Task<object> Request(string key, string id, bool download,string kind)
         {
             if (disposed || id == null || !WorkId.IsMatch(id) || requests.ContainsKey(key)) return new { state = "invalid" };
             using (var cancel = new CancellationTokenSource())
@@ -242,9 +284,9 @@ namespace YQDesktop
                     try
                     {
                         cancel.Token.ThrowIfCancellationRequested();
-                        object result = await Lookup(id, download, cancel.Token);
+                        object result = await Lookup(id, download, kind, cancel.Token);
                         var fields = result as Dictionary<string, object>;
-                        if (fields == null || (string)fields["state"] == "verify") lastWork = id;
+                        if (fields == null || (string)fields["state"] == "verify") {lastWork = id;lastKind=kind;}
                         return result;
                     }
                     finally { slots.Release(); }
@@ -270,64 +312,119 @@ namespace YQDesktop
             if (window != null) window.SetTheme(dark);
         }
 
-        internal async void Open(string id, bool retry)
+        internal async void Open(string id, bool retry,string kind,int inset,bool resume)
         {
-            if (disposed || (id.Length > 0 && !WorkId.IsMatch(id))) return;
-            if (retry && id.Length == 0) id = lastWork;
-            if (window != null)
+            if (disposed || (id.Length>0 && !WorkId.IsMatch(id))) return;
+            if (retry && lastWork.Length>0) {id=lastWork;kind=lastKind;}
+            if (window!=null)
             {
-                window.Reveal();
-                if (id.Length > 0 && !window.Matches(id)) window.GoToWork(id);
+                window.Layout(inset);
+                window.Reveal(resume);
+                if (id.Length>0 && !window.Matches(id,kind)) window.GoToWork(id,kind);
                 return;
             }
-            var current = new DouyinWindow(owner, dark);
-            window = current;
-            current.FormClosed += delegate { if (window == current) window = null; };
-            current.UseWork.Click += async delegate
-            {
-                current.UseWork.Enabled = false;
-                try
-                {
-                    var result = await Read(current.View, "", false, CancellationToken.None);
-                    if (disposed || current != window) return;
-                    string state = result != null ? (string)result["state"] : "";
-                    if (state == "ok")
-                    {
-                        string work = (string)result["id"];
-                        current.SelectWork(work);
-                        lastWork = "";
-                        add(work);
-                        return;
-                    }
-                    current.Status(state == "verify" ? "请先在网页中完成登录或验证" :
-                        state == "protected" || state == "preview" || state == "unavailable" ? "该作品暂不支持保存" :
-                        "请播放一条视频，画面稳定后再试");
-                }
-                catch (Exception) { if (current == window) current.Status("读取失败，请刷新网页后再试"); }
-                finally { if (current == window) current.UseWork.Enabled = true; }
-            };
+            var current=window=new DouyinPage(owner,dark,inset,emit);
+            current.Report();
             try
             {
-                current.Show(owner);
-                var core = await Within(Prepare(current.View, true), CancellationToken.None);
-                if (disposed || current != window || core == null) return;
-                current.Start(id);
+                var core=await Within(Prepare(current.View,true),CancellationToken.None);
+                if (!disposed && current==window && core!=null) current.Start(id,kind);
             }
             catch (Exception)
             {
-                if (!disposed && current == window)
+                if (!disposed && current==window)
                 {
-                    current.Close();
+                    ClosePage();
+                    emit(new {status="douyinPageClosed"},false);
                     notice("抖音网页启动失败，请检查 WebView2 后重试。");
                 }
             }
         }
 
+        internal void ClosePage()
+        {
+            // A confirmed close already reset the local tabs synchronously.
+            // A second, delayed reset could hide a newly opened WebView.
+            var old=window;
+            window=null;
+            libraryIdentity=null;
+            StopLibrary(false);
+            if (old!=null) old.Dispose();
+        }
+
+        private void StopLibrary(bool keep)
+        {
+            var pending=libraryRead;
+            if (pending==null) return;
+            if (!keep) libraryRead=null;
+            pending.Cancel();
+        }
+
+        internal async void Command(string command,int inset)
+        {
+            var current=window;
+            if (disposed || current==null || current.IsDisposed) return;
+            try
+            {
+                switch (command)
+                {
+                    case "layout": current.Layout(inset);return;
+                    case "cover":current.Cover(true);return;
+                    case "uncover":current.Cover(false);return;
+                    case "stopLibrary":StopLibrary(true);return;
+                    case "home":await current.Park();return;
+                }
+                if (!current.Active || !current.View.Visible || current.Busy) return;
+                if (command=="back") {current.Back();return;}
+                if (command=="reload") {current.Reload();return;}
+                if (current.Loading || current.Failed) return;
+                if (command=="library")
+                {
+                    if (libraryRead==null) await ReadLibrary(current);
+                    return;
+                }
+                current.SetBusy(true);
+                try
+                {
+                    switch (command)
+                    {
+                        case "live":await ReadLive(current);break;
+                        case "add":await SelectCurrent(current);break;
+                    }
+                }
+                finally { if (window==current) current.SetBusy(false); }
+            }
+            catch (Exception) {if (current==window) current.Status("读取失败，请刷新网页后再试");}
+        }
+
+        private async Task SelectCurrent(DouyinPage current)
+        {
+            var result=await Read(current.View,"",false,CancellationToken.None);
+            if (disposed || current!=window || !current.Active) return;
+            string state=result!=null?(string)result["state"]:"";
+            if (state=="ok")
+            {
+                string work=(string)result["id"];
+                current.SelectWork(work);
+                lastWork="";
+                emit(new {status="douyinAdd",id=work,
+                    kind=BiliSpace.Field(result,"kind")=="note"?"note":"video",
+                    title=BiliSpace.Field(result,"title"),author=BiliSpace.Field(result,"author"),
+                    count=Number(result,"imageCount")},false);
+                return;
+            }
+            current.Status(state=="verify"?"请先在网页中完成登录或验证":
+                state=="denied"?"当前无法查看这部作品，请确认网页中的访问状态":
+                state=="protected"?"作品受保护，无法保存":state=="preview"?"仅有试看内容，无法保存":
+                state=="unavailable"?"作品不可用，已保留暂存篮中的其他作品":
+                "请打开一部视频或图文，加载完成后再试");
+        }
+
         public void Dispose()
         {
-            disposed = true;
+            disposed=true;
             CancelAll();
-            if (window != null) window.Close();
+            ClosePage();
         }
     }
 }

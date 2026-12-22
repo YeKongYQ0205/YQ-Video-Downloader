@@ -41,9 +41,15 @@ func pickerShown(_, _, timer, _ uintptr) uintptr {
 	if !ok {
 		return 0 // WM_TIMER queued before cancellation.
 	}
-	const gwEnabledPopup = 6
+	const gwEnabledPopup, gwOwner = 6, 4
 	owner := value.(uintptr)
-	dialog, _, _ := pickerUser32.NewProc("GetWindow").Call(owner, gwEnabledPopup)
+	// Prefer the active window on this modal STA. GW_ENABLEDPOPUP can
+	// select an unrelated tooltip instead of the folder picker.
+	getWindow := pickerUser32.NewProc("GetWindow")
+	dialog, _, _ := pickerUser32.NewProc("GetActiveWindow").Call()
+	if parent, _, _ := getWindow.Call(dialog, gwOwner); dialog == 0 || parent != owner {
+		dialog, _, _ = getWindow.Call(owner, gwEnabledPopup)
+	}
 	hwnd := windows.HWND(dialog)
 	tid, _ := windows.GetWindowThreadProcessId(hwnd, nil)
 	if tid != windows.GetCurrentThreadId() || !windows.IsWindowVisible(hwnd) {

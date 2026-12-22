@@ -12,27 +12,12 @@ $profile=Join-Path $testRoot $(if ($KeepLogins) { 'UI-Keep' } else { 'UI' })
 New-Item -Path $profile -ItemType Directory | Out-Null
 Write-YQBuildInfo -Product $testProduct -Target "$profile\BuildInfo.cs"
 $options=@('/nologo','/target:winexe','/platform:x64','/optimize+','/checked+','/codepage:65001','/warnaserror+',
-    '/define:UITEST',"/out:$probe","/win32icon:$cache\YQ.ico","/win32manifest:$cache\app.manifest",
+    "/out:$probe","/win32icon:$cache\YQ.ico","/win32manifest:$cache\app.manifest",
     '/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll',
     '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Net.Http.dll',
     "/reference:$install\runtime\Microsoft.Web.WebView2.Core.dll","/reference:$install\runtime\Microsoft.Web.WebView2.WinForms.dll",
-    "/resource:$root\desktop\assets\icons\128.png,web.icon.png",
-    "/resource:$root\desktop\assets\icons\32.png,web.icon-small.png",
-    "/resource:$root\desktop\使用说明.txt,guide.txt",
-    "/resource:$root\desktop\host\douyin.js,host.douyin.js",
-    "/resource:$root\desktop\host\bili.js,host.bili.js",
-    "/resource:$root\desktop\host\bili-qr.js,host.bili-qr.js",
-    "/resource:$root\desktop\vendor\qrcodegen.js,host.qrcodegen.js")
-foreach ($asset in @('bili-banner.png','bili-scan.png','bili-tv.gif')) {
-    $options += "/resource:$root\desktop\assets\login\$asset,web.$asset"
-}
-foreach ($asset in @('index.html','app.css','model.js','updates.js','settings.js','app.js')) {
-    $options += "/resource:$root\desktop\web\$asset,web.$asset"
-}
-$options+=@("$profile\BuildInfo.cs","$root\desktop\release\ReleaseClient.cs","$PSScriptRoot\DesktopTests.cs",
-    "$PSScriptRoot\BiliTests.cs","$PSScriptRoot\PickerTests.cs","$PSScriptRoot\LayoutTests.cs",
-    "$PSScriptRoot\DouyinTests.cs","$PSScriptRoot\BatchTests.cs")
-$options+=(Get-ChildItem -LiteralPath "$root\desktop\host" -Filter '*.cs').FullName
+    "$profile\BuildInfo.cs")
+$options+=@(& "$root\desktop\client-files.ps1" -TestUI)
 & $csc @options
 if ($LASTEXITCODE -ne 0) { throw 'Installed client test build failed.' }
 Copy-Item -LiteralPath "$install\YQ视频下载器.exe.config" -Destination $config

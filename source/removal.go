@@ -1,6 +1,14 @@
 package main
 
-import "slices"
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
 
 func (t task) removed(i int) bool { return i >= 0 && i < len(t.Removed) && t.Removed[i] }
 func (t task) unfinished(i int) bool {
@@ -38,18 +46,55 @@ func (t *task) remove(p locations, i int) bool {
 	return true
 }
 
-// Only touch this job's private temporary directory after its worker exits.
-// Legacy serial jobs share a directory, so leave those for final cleanup.
-func (p locations) clearInput(t task, i int) {
-	if !t.removed(i) || t.Concurrency == 0 || len(t.URLs) < 2 {
-		return
+var inputRecord = regexp.MustCompile(`^(?:ids(?:\.stale-\d+)?|files\.json(?:\.tmp|\.stale-\d+)?|extras\.json(?:\.tmp)?)$`)
+
+// link 为正时只处理刚退出的那一项。零表示整个队列已停止，可以重试所有已移除项。
+func (p locations) clearRemoved(t task, link int) error {
+	if err := p.ownedParts(t.ID); err != nil {
+		return err
 	}
-	_ = p.clearParts(i + 1)
+	entries, err := os.ReadDir(p.parts())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(p.parts())
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	slots := make(map[string]int)
+	for i, removed := range t.Removed {
+		if removed && (link == 0 || link == i+1) {
+			slots[fmt.Sprintf("%02d", i+1)] = i + 1
+		}
+	}
+	var result error
+	for _, entry := range entries {
+		prefix, suffix, record := strings.Cut(entry.Name(), ".")
+		n := slots[prefix]
+		if n == 0 {
+			continue
+		}
+		// 旧串行任务共享分片目录，只清理有明确编号的索引。
+		if !record && t.Concurrency != 0 && len(t.URLs) > 1 {
+			result = errors.Join(result, p.clearParts(n))
+		} else if record && inputRecord.MatchString(suffix) {
+			if err := stateFile(filepath.Join(p.parts(), entry.Name())); err != nil {
+				result = errors.Join(result, err)
+			} else if err := root.Remove(entry.Name()); err != nil && !os.IsNotExist(err) {
+				result = errors.Join(result, err)
+			}
+		}
+	}
+	return result
 }
 
 // showStopped 根据恢复记录重建暂停或失败的卡片，桌面端重启后仍可逐项恢复或移除。
 // 优先沿用最近一帧的信息，未解析过的项目用原始链接生成可辨认的标题。
-func (t task) showStopped(v *view, previous []itemView) {
+func (t task) showStopped(v *view, previous []itemView, paths ...locations) {
 	byLink := make(map[int]itemView)
 	for _, items := range [][]itemView{previous, v.knownItems()} {
 		for _, item := range items {
@@ -71,6 +116,7 @@ func (t task) showStopped(v *view, previous []itemView) {
 		}
 		row := byLink[i+1]
 		row.Link, row.Status, row.Speed, row.ETA = i+1, "paused", 0, 0
+		row.Priority = 0
 		row.Message = t.failure(i)
 		if row.Message != "" {
 			row.Status, v.Status = "failed", "failed"
@@ -81,12 +127,11 @@ func (t task) showStopped(v *view, previous []itemView) {
 		} else {
 			v.Paused++
 		}
+		if len(paths) > 0 {
+			paths[0].albumState(t, i, &row)
+		}
 		if row.Title == "" {
-			target := videoTarget{url: t.URLs[i]}
-			if i < len(t.Selection) {
-				target.index = t.Selection[i]
-			}
-			row.Title = fallbackItem(target).Title
+			row.Title = fallbackItem(t.target(i)).Title
 		}
 		if len(q.waiting) == 0 {
 			v.Link = i + 1

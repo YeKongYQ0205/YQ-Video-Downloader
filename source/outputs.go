@@ -20,6 +20,10 @@ type savedOutput struct {
 	Modified int64  `json:"modified"`
 	Height   int    `json:"height,omitempty"`
 	Codec    string `json:"codec,omitempty"`
+	Hash     string `json:"sha256,omitempty"`
+	Audio    string `json:"audio,omitempty"`
+	Stream   string `json:"stream,omitempty"`
+	AudioID  string `json:"audioID,omitempty"`
 }
 
 // 画质和编码来自写入回执时的本机核验。查重时只需再比对文件属性。
@@ -28,7 +32,9 @@ func (f savedOutput) matches(actual savedOutput) bool {
 }
 
 func (f savedOutput) validSpec() bool {
-	return f.Height >= 0 && f.Height < 100000 && codecLabel(f.Codec) == f.Codec
+	return f.Height >= 0 && f.Height < 100000 && codecLabel(f.Codec) == f.Codec &&
+		(f.Hash == "" || validTrackDigest(f.Hash)) && (f.Stream == "" || validTrackDigest(f.Stream)) &&
+		(f.AudioID == "" || formatToken.MatchString(f.AudioID)) && len(f.Audio) <= 128
 }
 
 const outputMissing = "未能核对本项成品。请检查保存位置后重试。"
@@ -36,8 +42,23 @@ const outputConflict = "同名文件已变化、为空或无法核对来源。�
 
 var errOutputConflict = errors.New(outputConflict)
 
-func savedMedia(ext string) bool {
-	return videoFile(ext) || ext == ".ts" || ext == ".m4a" || ext == ".mp3"
+// 直链识别、回执和本地探测共用容器清单。播放列表可以是输入，不能当作本地成品。
+// 音频和 TS 分片也可保存，但不能按普通视频文件估算大小。
+var mediaTypes = map[string]struct {
+	demuxer string
+	video   bool
+}{
+	".mp4": {"mov", true}, ".m4v": {"mov", true}, ".mov": {"mov", true}, ".3gp": {"mov", true},
+	".mkv": {"matroska", true}, ".webm": {"matroska", true}, ".mpg": {"mpeg", true}, ".mpeg": {"mpeg", true},
+	".flv": {"flv", true}, ".avi": {"avi", true}, ".wmv": {"asf", true}, ".ogv": {"ogg", true},
+	".m4a": {"mov", false}, ".mp3": {"mp3", false}, ".ts": {"mpegts", false},
+}
+
+func videoFile(ext string) bool  { return mediaTypes[ext].video }
+func savedMedia(ext string) bool { return mediaTypes[ext].demuxer != "" }
+
+func mediaDemuxer(path string) string {
+	return mediaTypes[strings.ToLower(filepath.Ext(path))].demuxer
 }
 
 // 下载器的“不覆盖”也会报告被跳过的原有同名文件。启动前只扫描一次目录，
@@ -61,16 +82,23 @@ func (p locations) receipt(i int) string {
 	return filepath.Join(p.parts(), fmt.Sprintf("%02d.files.json", i+1))
 }
 
-// 仅允许普通、非空的单层媒体文件。磁盘记录与工具输出都要走同一校验。
+func singleFileName(name string) bool {
+	return filepath.IsLocal(name) && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:\x00")
+}
+
 func validOutputName(name string) bool {
-	return filepath.IsLocal(name) && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:\x00") &&
-		savedMedia(strings.ToLower(filepath.Ext(name)))
+	return singleFileName(name) && savedMedia(strings.ToLower(filepath.Ext(name)))
 }
 
 func outputInfo(dir, name string) (savedOutput, error) {
 	if !validOutputName(name) {
 		return savedOutput{}, errors.New(outputMissing)
 	}
+	return regularFileInfo(dir, name)
+}
+
+// 主文件和附件分别核验名称和目录，再统一核对文件类型、大小和修改时间。
+func regularFileInfo(dir, name string) (savedOutput, error) {
 	info, err := os.Lstat(filepath.Join(dir, name))
 	if err != nil {
 		return savedOutput{}, err
@@ -107,11 +135,7 @@ func (p locations) readOutputs(t task, i int) ([]savedOutput, error) {
 }
 
 // 只接收下载器最终移动后的实际文件路径。旧版整批输入可能对应多个文件。
-func (p locations) recordOutput(t task, i int, path string) error {
-	return p.recordMedia(t, i, path, 0, "")
-}
-
-func (p locations) recordMedia(t task, i int, path string, height int, codec string) error {
+func (p locations) recordMedia(t task, i int, path string, height int, codec, audio string) error {
 	dir := p.out(t)
 	if i < 0 || i >= len(t.URLs) || !filepath.IsAbs(path) || !strings.EqualFold(filepath.Dir(path), dir) ||
 		p.ownedParts(t.ID) != nil || p.prepareRoot(dir) != nil {
@@ -122,6 +146,9 @@ func (p locations) recordMedia(t task, i int, path string, height int, codec str
 		return err
 	}
 	file.Height, file.Codec = height, codecLabel(codec)
+	if t.Mode == "audio" || t.details(i).Audio == "" {
+		file.Audio = audio
+	}
 	files, err := p.readOutputs(t, i)
 	if err != nil {
 		return err
@@ -151,34 +178,49 @@ func matchesArchive(t task, files, entries int) bool {
 
 // 文件名、长度、修改时间必须逐项一致。目录中的其他文件不能补足本项。
 func (p locations) verifiedCount(t task, i int) int {
+	if t.album(i) {
+		if _, missing, err := p.albumFiles(t, i); err == nil && len(missing) == 0 {
+			return 1
+		}
+		return 0
+	}
+	return len(p.verifiedMedia(t, i))
+}
+
+func (p locations) verifiedMedia(t task, i int) []savedOutput {
 	archive := p.archive(i)
 	if stateFile(archive) != nil {
-		return 0
+		return nil
 	}
 	files, err := p.readOutputs(t, i)
 	if err != nil || len(files) == 0 || !matchesArchive(t, len(files), archiveCount(archive)) {
-		return 0
+		return nil
 	}
+	dir := p.out(t)
 	seen := make(map[string]bool, len(files))
 	for _, file := range files {
 		key := strings.ToLower(file.Name)
-		actual, err := outputInfo(p.out(t), file.Name)
+		actual, err := outputInfo(dir, file.Name)
 		if err != nil || !file.matches(actual) || seen[key] {
-			return 0
+			return nil
 		}
 		seen[key] = true
 	}
-	return len(files)
+	return files
 }
 
 // 过期归档会令下载器直接跳过链接。只隔离归属已核验的本项索引，不动成品、
 // 分片或其他项目。缺失成品可以重新传输，同名内容被改动时先提示用户处理。
 func (p locations) prepareOutput(t task, i int) error {
+	if t.album(i) {
+		_, _, err := p.albumFiles(t, i)
+		return err
+	}
 	if p.ownedParts(t.ID) != nil {
 		return errors.New(outputMissing)
 	}
 	archive := p.archive(i)
-	if err := stateFile(archive); err != nil {
+	if err := checkTransferFile(archive); err != nil {
 		return err
 	}
 	files, err := p.readOutputs(t, i)
@@ -274,6 +316,9 @@ func (p locations) verifyFinished(t *task) (count int, changed bool) {
 		}
 		if n == 0 {
 			t.Finished[i] = false
+			if i < len(t.Recorded) {
+				t.Recorded[i] = false
+			}
 			t.setFailure(i, outputMissing)
 			changed = true
 		}

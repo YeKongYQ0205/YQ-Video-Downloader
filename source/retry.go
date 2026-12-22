@@ -10,7 +10,17 @@ func (t task) failure(i int) string {
 	if i < 0 || i >= len(t.Failures) || t.Failures[i] == "" {
 		return ""
 	}
-	return legacyFailureNames.Replace(t.Failures[i])
+	message := t.Failures[i]
+	// 旧版的下载按钮状态不能说明当前作品能否查看。保留已保存的主文件提示。
+	if prefix, old := strings.CutSuffix(message, "作者或平台未允许保存这部作品。"); old && i < len(t.URLs) {
+		switch prefix {
+		case "", "图片已保存，", "视频已保存，", "音频已保存，":
+			if kind, _ := douyinTarget(t.URLs[i]); kind == "video" || kind == "note" {
+				return prefix + "上次未能读取这部抖音作品，请重试。"
+			}
+		}
+	}
+	return legacyFailureNames.Replace(message)
 }
 
 func (t *task) setFailure(i int, message string) {

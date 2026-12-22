@@ -119,8 +119,24 @@ func openFolder(path string, owner uintptr) error {
 	return windows.ShellExecute(windows.Handle(owner), verb, dir, nil, nil, windows.SW_SHOWNORMAL)
 }
 
+// FFREPORT enables a full command-line and debug log even at -v error.
+// Keep report files out of the runtime directory, including for the media
+// tools started indirectly by yt-dlp. Preserve the user's proxy settings.
+func mediaToolEnvironment() []string {
+	env := os.Environ()
+	kept := env[:0]
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "FFREPORT") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
 func downloader(p locations, args []string) *exec.Cmd {
 	cmd := exec.Command(filepath.Join(p.bin, "yt-dlp.exe"), append([]string{"--ffmpeg-location", p.bin}, args...)...)
+	cmd.Env = mediaToolEnvironment()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	return cmd
 }

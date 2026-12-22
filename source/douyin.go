@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -15,27 +16,41 @@ import (
 
 // 抖音的作品号超过 JavaScript 安全整数范围。分享、检索、下载和续传始终使用十进制字符串。
 const douyinBase = "https://www.douyin.com/video/"
-const dyPermission = "请在「设置 → 抖音视频」开启网页读取后重试。"
-const dyMissing = "没有读到可用的视频。请打开「抖音网页」播放这条作品，再点「选中当前作品」。"
+const dyNoteBase = "https://www.douyin.com/note/"
+const dyLiveBase = "https://live.douyin.com/"
+const dyReflowBase = "https://webcast.amemv.com/douyin/webcast/reflow/"
+const dyPermission = "请在「设置 → 抖音网页」开启网页读取后重试。"
+const dyMissing = "没有读到可保存的作品。请打开「抖音网页」查看作品，加载完成后再试。"
 const dyChanged = "抖音作品或画质已变化，请重新检索。"
 
 var dyIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 var dyCodePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-var dyNonVideoPattern = regexp.MustCompile(`^/(?:share/)?(?:note|live)(?:/|$)`)
-var dyVideoPattern = regexp.MustCompile(`^/(?:share/)?video/([1-9][0-9]{0,19})/?$`)
+var dyWorkPattern = regexp.MustCompile(`^/(?:share/)?(video|note)/([1-9][0-9]{0,19})/?$`)
+var dyRoomPattern = regexp.MustCompile(`^/([1-9][0-9]{0,19})/?$`)
+var dyWebRoomPattern = regexp.MustCompile(`^/(?:(?:share|follow|root)/)?live/([1-9][0-9]{0,19})/?$`)
+var dyDetailPrefix = regexp.MustCompile(`^/(?:(?:share/)?(?:video|note|live)|(?:follow|root)/live)(?:/|$)`)
+var dyReflowPattern = regexp.MustCompile(`^/(?:douyin/)?webcast/reflow/([1-9][0-9]{0,19})/?$`)
 
-// douyinTarget 区分普通网址、抖音单条作品和短链。对已知的非视频页给出明确提示，
-// 防止把推荐页、图文或直播间当作通用静态视频列表。
-func douyinTarget(raw string) (kind, id string) {
-	u := webURL(raw)
+func dyPageURL(kind, id string) string {
+	switch kind {
+	case "note":
+		return dyNoteBase + id
+	case "live":
+		return dyLiveBase + id
+	}
+	return douyinBase + id
+}
+
+// 仅保留明确的作品号、房间号或短码。直播间和同号作品始终分开。
+func douyinTarget(raw string) (kind, id string) { return douyinURLTarget(webURL(raw)) }
+
+func douyinURLTarget(u *url.URL) (kind, id string) {
 	if u == nil {
 		return "", ""
 	}
 	host := strings.ToLower(u.Hostname())
 	switch host {
-	case "www.douyin.com", "douyin.com", "www.iesdouyin.com", "iesdouyin.com", "m.douyin.com", "v.douyin.com":
-	case "live.douyin.com":
-		return "unsupported", ""
+	case "www.douyin.com", "douyin.com", "www.iesdouyin.com", "iesdouyin.com", "m.douyin.com", "v.douyin.com", "live.douyin.com", "webcast.amemv.com":
 	default:
 		return "", ""
 	}
@@ -50,17 +65,32 @@ func douyinTarget(raw string) (kind, id string) {
 		return "unsupported", ""
 	}
 	query := u.Query()
-	modal := query.Get("modal_id")
-	if dyNonVideoPattern.MatchString(u.Path) || slices.ContainsFunc(query["modal_id"], func(value string) bool { return value != modal }) {
+	if host == "webcast.amemv.com" {
+		if m := dyReflowPattern.FindStringSubmatch(u.Path); m != nil && !query.Has("modal_id") {
+			return "reflow", m[1]
+		}
 		return "unsupported", ""
 	}
-	if m := dyVideoPattern.FindStringSubmatch(u.Path); m != nil {
-		if modal != "" && modal != m[1] {
+	modal := query.Get("modal_id")
+	if host == "live.douyin.com" {
+		if m := dyRoomPattern.FindStringSubmatch(u.Path); m != nil && !query.Has("modal_id") {
+			return "live", m[1]
+		}
+		return "unsupported", ""
+	}
+	if m := dyWebRoomPattern.FindStringSubmatch(u.Path); m != nil && !query.Has("modal_id") {
+		return "live", m[1]
+	}
+	if slices.ContainsFunc(query["modal_id"], func(value string) bool { return value != modal }) {
+		return "unsupported", ""
+	}
+	if m := dyWorkPattern.FindStringSubmatch(u.Path); m != nil {
+		if query.Has("modal_id") && modal != m[2] {
 			return "unsupported", ""
 		}
-		return "video", m[1]
+		return m[1], m[2]
 	}
-	if dyIDPattern.MatchString(modal) {
+	if dyIDPattern.MatchString(modal) && !dyDetailPrefix.MatchString(u.Path) {
 		return "video", modal
 	}
 	return "unsupported", ""
@@ -68,7 +98,7 @@ func douyinTarget(raw string) (kind, id string) {
 
 // 只跟随已验证的短码。首个带作品号的 Location 即为终点，不访问重定向中的其他站点，
 // 不把分享文案附带的追踪参数、账号信息或原始跳转地址交给网页会话。
-func douyinExpand(ctx context.Context, code string, transport http.RoundTripper) string {
+func douyinExpand(ctx context.Context, code string, transport http.RoundTripper) (string, string) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	seen := make(map[string]bool)
@@ -76,42 +106,47 @@ func douyinExpand(ctx context.Context, code string, transport http.RoundTripper)
 		seen[code] = true
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://v.douyin.com/"+code+"/", nil)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		resp, err := transport.RoundTrip(req)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		resp.Body.Close()
 		switch resp.StatusCode {
 		case 301, 302, 303, 307, 308:
 		default:
-			return ""
+			return "", ""
 		}
 		next, err := req.URL.Parse(resp.Header.Get("Location"))
 		if err != nil || next.Scheme != "https" || next.User != nil || next.Port() != "" {
-			return ""
+			return "", ""
 		}
 		kind, value := douyinTarget(next.String())
-		if kind == "video" {
-			return value
+		if kind == "video" || kind == "note" || kind == "live" || kind == "reflow" {
+			return kind, value
 		}
 		if kind != "short" {
-			return ""
+			return "", ""
 		}
 		code = value
 	}
-	return ""
+	return "", ""
 }
 
 // 仅向桌面网页会话查询指定作品。检索与解析阶段只返回摘要和可用的画质，下载阶段才需要临时地址。
 type douyinSessionKey struct{}
 type douyinPlay func(context.Context, douyinQuery) douyinResult
 type douyinQuery struct {
+	Kind     string `json:"kind,omitempty"`
 	ID       string `json:"id"`
 	Download bool   `json:"download,omitempty"`
 }
 type douyinResult struct {
+	Caption                 string
+	ImageCount              int
+	Images                  []douyinImage
+	Kind                    string
 	ID, State, Title, Cover string
 	Author                  string
 	Published               publicationTime
@@ -133,10 +168,14 @@ type douyinTrack struct {
 	Audio         *douyinAudio
 }
 type douyinPlan struct {
-	id       string
-	item     itemView
-	track    douyinTrack
-	duration int64
+	temporary bool
+	images    []douyinImage
+	caption   string
+	cover     string
+	id        string
+	item      itemView
+	track     douyinTrack
+	duration  int64
 }
 
 // 两端都限定地址。即便网页中的数据被改写，也不能指示本地组件访问任意主机或本地文件。
@@ -154,6 +193,19 @@ func dyTrustedURL(raw string, domains ...string) bool {
 	return false
 }
 func dyMedia(raw string) bool { return dyTrustedURL(raw, "douyinvod.com", "douyinvod.cn") }
+
+// Only a short thumbnail may enter a progress card. Keep the verified
+// original separately in the in-memory plan for attachment transfers.
+func dyWorkCover(row *itemView, raw string) string {
+	if !dyTrustedURL(raw, "douyinpic.com", "douyinpic.cn", "byteimg.com") {
+		return ""
+	}
+	if validThumbnail(raw) {
+		row.Thumbnail = raw
+	}
+	return raw
+}
+
 func dySources(urls []string) []string {
 	var safe []string
 	for _, raw := range urls {
@@ -212,9 +264,6 @@ func (f douyinTrack) rank() int {
 
 const dyMaxBytes int64 = 32 << 30
 
-func dyTracks(raw []douyinTrack, download bool) []douyinTrack {
-	return dyTracksMode(raw, download, false)
-}
 func dyTracksMode(raw []douyinTrack, download, audio bool) []douyinTrack {
 	if len(raw) > 48 {
 		return nil
@@ -279,11 +328,22 @@ func dyTracksMode(raw []douyinTrack, download, audio bool) []douyinTrack {
 	})
 }
 
-// 查找作品和选择画质共用相同流程。不会退回通用网页提取器，也不使用其他作品的预加载数据。
-func douyinResolve(ctx context.Context, id, quality, choice string, download bool) (douyinPlan, string) {
-	return dyResolveOutput(ctx, id, quality, choice, download, "", "")
+var dyWorkMessages = map[string]string{
+	"network":     "抖音网页加载失败，请检查网络后重试。",
+	"permission":  dyPermission,
+	"verify":      "请打开「抖音网页」完成登录或验证，然后重试。",
+	"protected":   "这部抖音作品受到保护，无法保存。",
+	"denied":      "当前无法查看这部作品，请在「抖音网页」确认访问状态。",
+	"preview":     "这部作品仅提供试看，无法保存完整内容。",
+	"unavailable": "该作品暂不可用，或无法读取完整的图片或视频。",
+	"changed":     dyChanged,
 }
+
+// 查找作品和选择画质共用相同流程。不会退回通用网页提取器，也不使用其他作品的预加载数据。
 func dyResolveOutput(ctx context.Context, id, quality, choice string, download bool, mode, codec string) (douyinPlan, string) {
+	return dyResolveWork(ctx, "video", id, quality, choice, download, mode, codec)
+}
+func dyResolveWork(ctx context.Context, kind, id, quality, choice string, download bool, mode, codec string) (douyinPlan, string) {
 	var p douyinPlan
 	if !dyIDPattern.MatchString(id) {
 		return p, dyMissing
@@ -292,27 +352,21 @@ func dyResolveOutput(ctx context.Context, id, quality, choice string, download b
 	if !ok {
 		return p, "请重新打开桌面版后再试。"
 	}
-	r := play(ctx, douyinQuery{ID: id, Download: download})
-	switch r.State {
-	case "network":
-		return p, "抖音网页加载失败，请检查网络后重试。"
-	case "permission":
-		return p, dyPermission
-	case "verify":
-		return p, "请打开「抖音网页」完成登录或验证，然后重试。"
-	case "protected":
-		return p, "这条抖音视频受到保护，无法保存。"
-	case "preview":
-		return p, "这条抖音视频仅提供试看，无法保存完整视频。"
-	case "unavailable":
-		return p, "该作品暂不可用，或不是可播放的抖音视频。"
-	case "changed":
-		return p, dyChanged
-	case "ok":
-	default:
-		return p, dyMissing
+	r := play(ctx, douyinQuery{ID: id, Kind: kind, Download: download})
+	if r.State != "ok" {
+		p.temporary = r.State == "network"
+		return p, cmp.Or(dyWorkMessages[r.State], dyMissing)
 	}
-	if r.ID != id {
+	if r.ID != id || kind == "note" && r.Kind != "note" {
+		return p, dyChanged
+	}
+	if r.Kind == "note" {
+		if choice != "" || mode == "audio" {
+			return p, "图文作品没有可单独保存的音轨，请切换为作品或附件下载。"
+		}
+		return dyImagePlan(r, download)
+	}
+	if r.Kind != "" && r.Kind != "video" || len(r.Images) != 0 {
 		return p, dyChanged
 	}
 	if r.Duration < 0 || r.Duration > 3600000000 {
@@ -352,9 +406,7 @@ func dyResolveOutput(ctx context.Context, id, quality, choice string, download b
 	}
 	row := itemView{Title: cmp.Or(cleanTitle(r.Title), "抖音视频 "+id), Source: "抖音", Format: "MP4", Status: "resolved", Preferred: index + 1}
 	row.Author, row.Published = cleanTitle(r.Author), r.Published.date()
-	if validThumbnail(r.Cover) && dyTrustedURL(r.Cover, "douyinpic.com", "douyinpic.cn", "byteimg.com") {
-		row.Thumbnail = r.Cover
-	}
+	cover := dyWorkCover(&row, r.Cover)
 	if r.Duration > 0 {
 		row.Duration = durationLabel(int((r.Duration + 500) / 1000))
 	}
@@ -389,23 +441,34 @@ func dyResolveOutput(ctx context.Context, id, quality, choice string, download b
 			row.Size = chosen.AudioSize
 		}
 	}
-	return douyinPlan{id: id, item: row, track: tracks[index], duration: r.Duration}, ""
+	row.HasCaption = strings.TrimSpace(r.Caption) != ""
+	return douyinPlan{id: id, item: row, track: tracks[index], duration: r.Duration, caption: r.Caption, cover: cover}, ""
 }
 
 func douyinInspect(ctx context.Context, kind, id, quality string) inspection {
 	if kind == "short" {
-		id = douyinExpand(ctx, id, http.DefaultTransport)
+		kind, id = douyinExpand(ctx, id, http.DefaultTransport)
 		if id == "" {
-			return inspection{warning: "抖音短链接未能定位到视频，请改用抖音作品详情页链接。"}
+			return inspection{warning: "抖音短链接未能定位到作品或直播间，请粘贴完整链接。"}
 		}
-	} else if kind != "video" {
-		return inspection{warning: "请提供抖音单条视频的分享链接，或在「抖音网页」中点「选中当前作品」。"}
 	}
-	p, msg := douyinResolve(ctx, id, quality, "", false)
+	if kind == "reflow" {
+		return douyinLiveShare(ctx, id)
+	}
+	if kind == "live" {
+		return liveRoom{liveDouyin, id}.lookup(ctx, "").inspection()
+	}
+	if kind != "video" && kind != "note" {
+		return inspection{warning: "请粘贴抖音作品或直播间链接，或在「抖音网页」中选取。"}
+	}
+	p, msg := dyResolveWork(ctx, kind, id, quality, "", false, "", "")
 	if msg != "" {
 		return inspection{warning: msg}
 	}
-	return inspection{rows: []candidate{{target: videoTarget{url: douyinBase + id}, item: p.item}}}
+	if p.item.ImageCount > 0 {
+		kind = "note"
+	}
+	return inspection{rows: []candidate{{target: videoTarget{url: dyPageURL(kind, id)}, item: p.item}}}
 }
 
 func douyinPrepare(ctx context.Context, t task, i int) (douyinPlan, string) {
@@ -417,5 +480,9 @@ func douyinPrepare(ctx context.Context, t task, i int) (douyinPlan, string) {
 	if i < len(t.FormatIDs) {
 		choice = t.FormatIDs[i]
 	}
-	return dyResolveOutput(ctx, id, t.Quality, choice, true, t.Mode, t.expectedCodec(i))
+	plan, msg := dyResolveOutput(ctx, id, t.Quality, choice, true, t.Mode, t.expectedCodec(i))
+	if plan.item.ImageCount != 0 {
+		return douyinPlan{}, dyChanged
+	}
+	return plan, msg
 }

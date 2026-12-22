@@ -5,17 +5,13 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -23,50 +19,28 @@ import (
 // 媒体工具只读已落盘的本地 MP4，强制使用 MOV/MP4 解复用器，不允许把输入识别成远程播放列表。
 func dyTool(ctx context.Context, p locations, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, filepath.Join(p.bin, name+".exe"), args...)
+	cmd.Env = mediaToolEnvironment()
 	cmd.Dir = p.bin
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	return cmd
 }
 
-func dyProbe(ctx context.Context, p locations, plan douyinPlan, path string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-show_entries", "stream=codec_type,width,height,duration:format=duration", "-of", "json", path).Output()
-	var probe struct {
-		Streams []struct {
-			Kind          string `json:"codec_type"`
-			Width, Height int
-			Duration      string
-		}
-		Format struct{ Duration string }
+func (sample mediaSample) douyinTracks(plan douyinPlan) (string, bool) {
+	if !matchesDuration(sample.Format.Duration, plan.duration) {
+		return "", false
 	}
-	if err != nil || json.Unmarshal(out, &probe) != nil {
-		return false
-	}
-	complete := func(s string) bool {
-		sec, err := strconv.ParseFloat(s, 64)
-		if err != nil || !(sec > 0) || math.IsInf(sec, 0) {
-			return false
-		}
-		expected := float64(plan.duration) / 1000
-		return expected == 0 || math.Abs(sec-expected) <= max(0.5, min(2, expected*0.015))
-	}
-	if !complete(probe.Format.Duration) {
-		return false
-	}
+	var codec string
 	video, audio := false, false
-	for _, s := range probe.Streams {
-		if s.Duration != "" && s.Duration != "N/A" && !complete(s.Duration) {
+	for _, s := range sample.Streams {
+		if !s.decoded() || s.Duration != "" && s.Duration != "N/A" && !matchesDuration(s.Duration, plan.duration) {
 			continue
 		}
-		switch s.Kind {
-		case "video":
-			video = video || s.Width == plan.track.Width && s.Height == plan.track.Height
-		case "audio":
-			audio = true
+		if s.Type == "video" && s.Width == plan.track.Width && s.Height == plan.track.Height {
+			video, codec = true, codecLabel(s.Codec)
 		}
+		audio = audio || s.Type == "audio"
 	}
-	return video && (audio || !plan.track.Split && !plan.track.NeedAudio)
+	return codec, video && (audio || !plan.track.Split && !plan.track.NeedAudio)
 }
 
 // 文件名以固定站点名或批次编号开头，避免 Windows 保留设备名、路径分隔符及过长标题。
@@ -78,12 +52,7 @@ func dyName(t task, i int, plan douyinPlan) string {
 	if len(t.URLs) > 1 {
 		prefix = fmt.Sprintf("%02d - ", i+1)
 	}
-	title := []rune(strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`\/:*?"<>|`, r) {
-			return '_'
-		}
-		return r
-	}, cleanTitle(plan.item.Title)))
+	title := []rune(strings.Map(filenameRune, cleanTitle(plan.item.Title)))
 	return prefix + strings.TrimSpace(string(title[:min(len(title), 70)])) + " [" + plan.id + "].mp4"
 }
 
@@ -151,23 +120,11 @@ func dyPublish(ctx context.Context, src, dst string) error {
 		}
 		defer os.Remove(staged.Name())
 		defer staged.Close()
-		buf := make([]byte, 512<<10)
-		for {
+		if err := copyLocalMedia(ctx, staged, input); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			n, err := input.Read(buf)
-			if n > 0 {
-				if _, e := staged.Write(buf[:n]); e != nil {
-					return dyStorage
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return dyStorage
-			}
+			return dyStorage
 		}
 		if staged.Sync() != nil || staged.Close() != nil {
 			return dyStorage
@@ -206,25 +163,34 @@ func dyFinish(ctx context.Context, p locations, t task, i int, plan douyinPlan, 
 			return dyIncomplete
 		}
 	}
-	if !dyProbe(ctx, p, plan, path) {
+	sample := sampleMedia(ctx, p, path, "mov")
+	actual, ok := sample.douyinTracks(plan)
+	if !ok {
 		return dyIncomplete
 	}
-	// dyProbe 已核验实际宽高。历史记录与列表均以短边标记竖屏画质。
-	_, actual := probeContainer(ctx, p, path, "mov")
+	// 历史记录与列表均以短边标记竖屏画质。
 	if code := t.expectedCodec(i); code != "" && actual != code {
 		return errCodecChanged
 	}
-	dst := filepath.Join(p.out(t), dyName(t, i, plan))
+	return p.publishDouyin(ctx, t, i, plan, path, actual, sample)
+}
+
+func (p locations) publishDouyin(ctx context.Context, t task, i int, plan douyinPlan, path, codec string, sample mediaSample) error {
+	name, height := dyName(t, i, plan), plan.track.edge()
+	if t.Mode == "audio" {
+		name, height = strings.TrimSuffix(name, ".mp4")+".m4a", 0
+	}
+	dst := filepath.Join(p.out(t), name)
 	if err := dyPublish(ctx, path, dst); err != nil {
 		return err
 	}
-	if err := p.recordMedia(t, i, dst, plan.track.edge(), actual); err != nil {
-		if err == errOutputConflict {
+	if err := p.recordMedia(t, i, dst, height, codec, sample.audioSummary()); err != nil {
+		if t.Mode != "audio" && err == errOutputConflict {
 			return err
 		}
 		return dyStorage
 	}
-	if os.WriteFile(p.archive(i), []byte("douyin "+plan.id+"\n"), 0600) != nil {
+	if saveStateBytes(p.archive(i), []byte("douyin "+plan.id+"\n")) != nil {
 		return dyStorage
 	}
 	return nil

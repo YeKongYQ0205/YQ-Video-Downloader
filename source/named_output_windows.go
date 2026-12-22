@@ -2,50 +2,36 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
-// 自定义命名只接收本项独占目录内的固定文件名。最终名称由本机生成，不透传模板或页面字段。
+// 跨盘复制、格式核验与自定义命名都使用本项独占的暂存目录。
+// 自定义命名只接收固定文件名。最终名称由本机生成，不透传模板或页面字段。
 func (p locations) readyDir(t task, i int) string {
 	return filepath.Join(p.parts(), fmt.Sprintf("%02d", i+1), "ready")
 }
 
-// 只读取已下载的本地文件，限制为已知容器，避免把文本或播放清单当作可再次联网的输入。
-func probeNaming(ctx context.Context, p locations, path string) (int, string) {
-	demuxer := map[string]string{".mp4": "mov", ".m4v": "mov", ".mov": "mov", ".3gp": "mov", ".mkv": "matroska", ".webm": "matroska", ".ts": "mpegts", ".flv": "flv", ".avi": "avi", ".wmv": "asf", ".mpg": "mpeg", ".mpeg": "mpeg", ".ogv": "ogg"}[strings.ToLower(filepath.Ext(path))]
-	return probeContainer(ctx, p, path, demuxer)
-}
-func probeContainer(ctx context.Context, p locations, path, demuxer string) (int, string) {
-	if demuxer == "" {
-		return 0, ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	data, err := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demuxer, "-show_entries", "stream=codec_type,codec_name,height", "-of", "json", path).Output()
-	var probe struct {
-		Streams []struct {
-			Kind   string `json:"codec_type"`
-			Codec  string `json:"codec_name"`
-			Height int
+func (sample mediaSample) tracks() (int, string, bool) {
+	var height int
+	var codec string
+	var audio bool
+	for _, s := range sample.Streams {
+		if !s.decoded() {
+			continue
 		}
-	}
-	if err == nil && json.Unmarshal(data, &probe) == nil {
-		for _, s := range probe.Streams {
-			if s.Kind == "video" && s.Height > 0 && s.Height < 100000 {
-				return s.Height, codecLabel(s.Codec)
-			}
+		if s.Type == "video" && height == 0 {
+			height, codec = s.Height, codecLabel(s.Codec)
 		}
+		audio = audio || s.Type == "audio"
 	}
-	return 0, ""
+	return height, codec, audio
 }
 
-func (p locations) finishNamed(ctx context.Context, t task, i int, path string) error {
+func (p locations) finishNamed(ctx context.Context, t task, i int, path string, wantAudio bool, expectedMillis int64) error {
 	dir := p.readyDir(t, i)
 	name, ext := filepath.Base(path), filepath.Ext(path)
 	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Dir(path), dir) || (t.Naming != "" && name != "media"+ext) || !validOutputName(name) ||
@@ -57,15 +43,30 @@ func (p locations) finishNamed(ctx context.Context, t task, i int, path string) 
 	}
 	height, codec := 0, ""
 	expected := t.expectedCodec(i)
+	reject := func(reason error) error {
+		if err := isolateInvalidMedia(ctx, path); err != nil {
+			return err
+		}
+		return reason
+	}
+	sample := sampleMedia(ctx, p, path, mediaDemuxer(path))
+	if expectedMillis > 0 && !sample.matchesPlayback(expectedMillis, wantAudio || t.Mode == "audio") {
+		return reject(errMediaInvalid)
+	}
 	if t.Mode == "audio" {
-		if !strings.EqualFold(ext, ".m4a") || !validAudio(ctx, p, path, 0) {
-			return errAudioMissing
+		if !strings.EqualFold(ext, ".m4a") || !sample.audioOnly(0) {
+			return reject(errAudioMissing)
 		}
 	} else {
-		height, codec = probeNaming(ctx, p, path)
+		var audio bool
+		height, codec, audio = sample.tracks()
+		audioFile := strings.EqualFold(ext, ".mp3") || strings.EqualFold(ext, ".m4a")
+		if !audioFile && height == 0 || (audioFile || wantAudio) && !audio {
+			return reject(errMediaInvalid)
+		}
 	}
 	if expected != "" && expected != codec {
-		return errCodecChanged
+		return reject(errCodecChanged)
 	}
 	if t.Naming != "" {
 		name = t.stem(i, height, codec) + ext
@@ -77,5 +78,12 @@ func (p locations) finishNamed(ctx context.Context, t task, i int, path string) 
 	if err := dyPublish(ctx, path, dst); err != nil {
 		return err
 	}
-	return p.recordMedia(t, i, dst, height, codec)
+	if err := p.recordMedia(t, i, dst, height, codec, sample.audioSummary()); err != nil {
+		return err
+	}
+	if !t.stageMedia(i) && !strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(dst)) {
+		// 默认命名的跨盘暂存只占用本项传输时的空间。其余留在原有的批次清理流程中。
+		_ = os.Remove(path)
+	}
+	return nil
 }

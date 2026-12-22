@@ -91,6 +91,137 @@ func TestDouyinTransferResume(t *testing.T) {
 	}
 }
 
+// A mirror may respond to a resume request with 200 and fail again before
+// reaching the old offset. A later mirror should still resume at that offset.
+func TestDouyinIgnoredRangeKeepsLongerPrefix(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("0123456789"), 40000)...)
+	path := filepath.Join(t.TempDir(), "clip.part")
+	const saved = 300000
+	if err := os.WriteFile(path, src[:saved], 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if got := req.Header.Get("Range"); got != "bytes=300000-" {
+			t.Errorf("resume %d lost confirmed progress: %s", calls, got)
+		}
+		if calls == 1 {
+			res := dyHTTPBody(200, src[:160000])
+			res.ContentLength = int64(len(src))
+			return res, nil
+		}
+		res := dyHTTPBody(206, src[saved:])
+		res.Header.Set("Content-Range", "bytes 300000-400011/400012")
+		return res, nil
+	})
+	err := dyFetch(t.Context(), rt, dyPiece{fileID: "video", size: int64(len(src)), urls: []string{dyFile, dyFile + "-backup"}}, path, func(int64) {})
+	got, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || calls != 2 || !bytes.Equal(got, src) {
+		t.Fatalf("resume failed, saved=%d calls=%d err=%v", len(got), calls, err)
+	}
+}
+
+func TestDouyinSmallerMirrorDoesNotResetUnknownLength(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("x"), 1000)...)
+	path := filepath.Join(t.TempDir(), "clip.part")
+	if err := os.WriteFile(path, src[:500], 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Header.Get("Range") != "bytes=500-" {
+			t.Error("unexpected resume position")
+		}
+		if calls == 1 {
+			return dyHTTPBody(200, src[:350]), nil
+		}
+		res := dyHTTPBody(206, src[500:])
+		res.Header.Set("Content-Range", "bytes 500-1011/1012")
+		return res, nil
+	})
+	err := dyFetch(t.Context(), rt, dyPiece{fileID: "video", urls: []string{dyFile, dyFile + "-backup"}}, path, func(int64) {})
+	got, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || calls != 2 || !bytes.Equal(got, src) {
+		t.Fatalf("short mirror displaced a valid partial, saved=%d calls=%d err=%v", len(got), calls, err)
+	}
+}
+
+func TestDouyinIgnoredRangeReplacesInconsistentPrefix(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("new"), 70000)...)
+	stale := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("old"), 60000)...)
+	path := filepath.Join(t.TempDir(), "clip.part")
+	if err := os.WriteFile(path, stale, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rt := dyTestHTTP(func(*http.Request) (*http.Response, error) { return dyHTTPBody(200, src), nil })
+	err := dyFetch(t.Context(), rt, dyPiece{size: int64(len(src)), urls: []string{dyFile}}, path, func(int64) {})
+	got, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || !bytes.Equal(got, src) {
+		t.Fatalf("stale bytes mixed into replacement, saved=%d err=%v", len(got), err)
+	}
+}
+
+func TestDouyinCappedRanges(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("0123456789"), 10)...)
+	for _, known := range []int64{0, 112} {
+		path := filepath.Join(t.TempDir(), "sample.part")
+		if err := os.WriteFile(path, src[:32], 0600); err != nil {
+			t.Fatal(err)
+		}
+		next := 32
+		rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+			if next >= len(src) || req.Header.Get("Range") != fmt.Sprintf("bytes=%d-", next) {
+				t.Fatalf("unexpected range %q, next byte %d", req.Header.Get("Range"), next)
+			}
+			end := min(next+18, len(src))
+			res := dyHTTPBody(206, src[next:end])
+			res.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/112", next, end-1))
+			res.ContentLength = -1
+			next = end
+			return res, nil
+		})
+		var last int64
+		err := dyFetch(t.Context(), rt, dyPiece{size: known, urls: []string{dyFile}}, path, func(n int64) { last = n })
+		got, readErr := os.ReadFile(path)
+		if err != nil || readErr != nil || last != 112 || !bytes.Equal(got, src) {
+			t.Fatalf("valid short ranges did not complete, known=%d saved=%d last=%d err=%v", known, len(got), last, err)
+		}
+	}
+}
+
+func TestDouyinRejectsInvalidRangeBodies(t *testing.T) {
+	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("A"), 52)...)
+	for _, mode := range []string{"overrun", "encoded", "conflicting ranges"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sample.part")
+			if err := os.WriteFile(path, src[:32], 0600); err != nil {
+				t.Fatal(err)
+			}
+			rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+				res := dyHTTPBody(206, src[32:])
+				res.ContentLength = -1
+				res.Header.Set("Content-Range", "bytes 32-63/64")
+				switch mode {
+				case "overrun":
+					res.Header.Set("Content-Range", "bytes 32-47/64")
+				case "encoded":
+					res.Header.Set("Content-Encoding", "gzip")
+				case "conflicting ranges":
+					res.Header.Add("Content-Range", "bytes 0-31/64")
+				}
+				return res, nil
+			})
+			err := dyFetch(t.Context(), rt, dyPiece{size: 64, urls: []string{dyFile}}, path, func(int64) {})
+			got, readErr := os.ReadFile(path)
+			if err != dyNetwork || readErr != nil || !bytes.Equal(got, src[:32]) {
+				t.Fatalf("invalid range changed the resumable prefix, saved=%d err=%v", len(got), err)
+			}
+		})
+	}
+}
+
 // 页面没给出文件大小，且上次已经写完最后一字节。只有服务端明确确认长度才移交媒体校验。
 func TestDouyinResumeAtEnd(t *testing.T) {
 	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("A"), 20)...)
@@ -137,6 +268,47 @@ func TestDouyinTransferBoundaries(t *testing.T) {
 		if b, _ := os.ReadFile(path); len(b) != 0 {
 			t.Fatal("wrote invalid content")
 		}
+	}
+}
+
+func TestDouyinMediaAuthorizationStopsRetries(t *testing.T) {
+	for _, status := range []int{401, 403, 429} {
+		calls := 0
+		rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return dyHTTPBody(status, nil), nil
+		})
+		path := filepath.Join(t.TempDir(), "clip.part")
+		part := dyPiece{urls: []string{dyFile, dyFile + "-backup"}}
+		err := dyFetch(t.Context(), rt, part, path, func(int64) {})
+		if calls != 1 || err == nil || err == dyNetwork || strings.Contains(err.Error(), "ephemeral") {
+			t.Errorf("status %d should stop without trying a second address, calls=%d err=%v", status, calls, err)
+		}
+	}
+}
+
+func TestDouyinPageRetryAfterTemporaryFailure(t *testing.T) {
+	p, _ := parallelFixture(t)
+	p.bin = os.Getenv("VB_BIN")
+	clip := fastStartFixture(t, "320x180")
+	b := newTask([]string{dyPage})
+	b.Selection, b.Expanded, b.Concurrency = []int{0}, true, 1
+	calls := 0
+	rt := dyTestHTTP(func(*http.Request) (*http.Response, error) { return dyHTTPBody(200, clip), nil })
+	fetch := func(ctx context.Context, p locations, b task, i int, v *view, report func(view)) error {
+		web := dySession(ctx, func(_ context.Context, q douyinQuery) douyinResult {
+			calls++
+			if calls == 1 {
+				return douyinResult{State: "network"}
+			}
+			track := douyinTrack{Width: 320, Height: 180, Size: int64(len(clip)), URLs: []string{dyFile}, Codec: "unknown"}
+			return douyinResult{ID: q.ID, Title: "测试", Duration: 2000, State: "ok", Tracks: []douyinTrack{track}}
+		})
+		return douyinAttempt(web, p, b, i, v, report, rt)
+	}
+	result := runBatchTest(t, p, b, fetch)
+	if !result.ok || calls != 2 || p.verifiedCount(b, 0) != 1 {
+		t.Fatalf("temporary page failure was not retried: %d, %s", calls, result.state.Message)
 	}
 }
 

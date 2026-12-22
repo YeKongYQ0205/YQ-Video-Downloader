@@ -57,12 +57,18 @@ namespace YQDesktop
             [DllImport("user32.dll")] internal static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
             [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
 
-            // Inspect only the enabled popup of this test window. Verify the
-            // engine process, owner and exact dialog again before cancelling.
+            // GW_ENABLEDPOPUP may point to a different owned popup even while
+            // the same Shell dialog remains in the foreground. Always validate
+            // the process, owner, class, title and visibility before using it.
             internal static IntPtr Find(IntPtr owner, int engineId)
             {
-                const uint EnabledPopup = 6, Owner = 4;
-                IntPtr hwnd = GetWindow(owner, EnabledPopup);
+                const uint EnabledPopup=6;
+                var front=Verified(GetForegroundWindow(),owner,engineId);
+                return front!=IntPtr.Zero?front:Verified(GetWindow(owner,EnabledPopup),owner,engineId);
+            }
+            private static IntPtr Verified(IntPtr hwnd,IntPtr owner,int engineId)
+            {
+                const uint Owner=4;
                 uint pid;
                 if (hwnd == IntPtr.Zero || hwnd == owner || GetWindowThreadProcessId(hwnd, out pid) == 0 ||
                     pid != engineId || GetWindow(hwnd, Owner) != owner || !IsWindowVisible(hwnd)) return IntPtr.Zero;
@@ -94,7 +100,6 @@ namespace YQDesktop
             await CheckFolderPicker();
             if (phase == "folders") await CheckExplorer("#directory");
             if (collapsed) await ClickUI("#closeSide");
-            if (phase == "folders") await CheckExplorer("#homeFolder");
         }
 
         private async Task BrowseDestination(string suffix)
@@ -157,7 +162,7 @@ namespace YQDesktop
             await Wait("one-off folder used only by first batch", @"batches.size===1 && model.state.status==='done' &&
                 model.home.recentFolders[0].endsWith('本次位置') &&
                 model.state.folder.includes('本次位置') && model.home.folder===originalRoot && !destination &&
-                $('openFolder').title.endsWith(originalRoot) && $('openBatch').title===model.state.folder", 35);
+                $('resultsFolder').title.endsWith(originalRoot) && $('openBatch').title===model.state.folder", 35);
             await ClickUI("#again");
             await Search("/destination.mp4", 1);
             await ClickUI("#all");
@@ -193,17 +198,15 @@ namespace YQDesktop
             await ClickUI("#downloadAgain");
             await Wait("saved destination only after start", @"batches.size===2 && model.state.status==='done' &&
                 model.state.folder.includes('新默认位置') && model.home.folder.endsWith('新默认位置') && model.home.custom &&
-                $('openFolder').title.endsWith(model.home.folder) && !destination", 35);
+                $('resultsFolder').title.endsWith(model.home.folder) && !destination", 35);
             await SelectBatch(1);
             await Wait("new default does not move the earlier batch", @"model.state.folder.includes('本次位置') &&
-                $('openFolder').title.endsWith('新默认位置') && $('openBatch').title===model.state.folder");
+                $('resultsFolder').title.endsWith('新默认位置') && $('openBatch').title===model.state.folder");
         }
 
         private async Task TestBatchFolders()
         {
-            await ClickUI("#manager");
-            await CheckExplorer("#openFolder");
-            await ClickUI("#backHome");
+            await Wait("folder shortcut is only in results", "!$('homeFolder') && $('resultsFolder').hidden");
             for (int number = 1; number <= 2; number++)
             {
                 if (number > 1) await ClickUI("#again");
@@ -222,11 +225,11 @@ namespace YQDesktop
                 await Wait("folder test batch " + number, "model.state.batch===" + number + " && model.state.status==='done'", 30);
             }
             await SelectBatch(1);
-            await CheckExplorer("#openFolder");
             await CheckExplorer("#openBatch");
             await SelectBatch(2);
             await CheckExplorer("#openBatch");
-            await CheckExplorer("#openFolder");
+            await ClickUI("#backHome");
+            await Wait("folder shortcut is only in results", "!$('homeFolder') && $('resultsFolder').hidden");
         }
 
         private async Task CheckExplorer(string selector)
@@ -308,7 +311,7 @@ namespace YQDesktop
                         if (await Task.Run(() => FindFolder(FolderId(other.FullName))) != IntPtr.Zero)
                             throw new Exception("Matched an unrelated folder with the same name");
                         Log("OK  exact folder matched, same-name directory ignored, new window=" + !prior.Contains(hwnd));
-                        if (selector == "#homeFolder" && PickerProbe.FolderWindow(hwnd, folder))
+                        if (selector == "#resultsFolder" && PickerProbe.FolderWindow(hwnd, folder))
                             await CheckCoveredFolder(hwnd, folder);
                     }
                     finally
@@ -398,12 +401,22 @@ namespace YQDesktop
             bool perMonitor = PickerProbe.AreDpiAwarenessContextsEqual(PickerProbe.GetWindowDpiAwarenessContext(dialog), new IntPtr(-4));
             bool modal = !PickerProbe.IsWindowEnabled(Handle);
             const int ModalFrame = 1, Topmost = 8, AppWindow = 0x40000;
-            bool frame = (PickerProbe.GetWindowLongW(dialog, -20) & (ModalFrame | Topmost | AppWindow)) == 0;
             IntPtr caption = PickerProbe.IconHandle(Handle, 0), app = PickerProbe.IconHandle(Handle, 1);
             if (caption == IntPtr.Zero) caption = app;
             if (app == IntPtr.Zero) app = caption;
-            bool small = caption != IntPtr.Zero && PickerProbe.IconHandle(dialog, 0) == caption;
-            bool large = app != IntPtr.Zero && PickerProbe.IconHandle(dialog, 1) == app;
+            // The modal thread applies the two icons and frame on a timer.
+            // Wait for the same owned dialog to finish initializing under load.
+            bool small, large, frame;
+            var frameTimer = Stopwatch.StartNew();
+            while (true)
+            {
+                small = caption != IntPtr.Zero && PickerProbe.IconHandle(dialog, 0) == caption;
+                large = app != IntPtr.Zero && PickerProbe.IconHandle(dialog, 1) == app;
+                frame = (PickerProbe.GetWindowLongW(dialog, -20) & (ModalFrame | Topmost | AppWindow)) == 0;
+                if ((small && large && frame) || frameTimer.Elapsed.TotalSeconds >= 2) break;
+                await Task.Delay(80);
+                if (PickerProbe.Find(Handle, engineId) != dialog) throw new Exception("Folder picker changed during initialization");
+            }
             Log("Folder picker DPI=" + dpi + ", PerMonitorV2=" + perMonitor + ", modal=" + modal +
                 ", caption icon=" + small + ", large icon=" + large + ", caption frame=" + frame);
             PickerProbe.BoundsRect host, popup;

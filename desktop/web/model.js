@@ -6,49 +6,47 @@ const VideoBatch = (() => {
   const defaults = {concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,
     audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true};
   const subtitleNames={auto:'自动', 'zh-Hans':'简体中文', 'zh-Hant':'繁体中文', en:'英语',ja:'日语',ko:'韩语'};
-  function outputFields(value) {
+  const rates=['192','128','64'];
+  // Large retry sets use one bit per original picture. Bit zero is 001.
+  function missingPictures(item) {
+    if (Array.isArray(item.missing)) return item.missing;
+    const mask=item.missingMask, count=item.imageCount;
+    if (typeof mask!=='string' || !Number.isSafeInteger(count) || count<1 ||
+        mask.length!==Math.ceil(count/8)*2 || !/^[0-9a-f]+$/.test(mask)) return [];
+    const ids=[];
+    for (let i=0;i<mask.length;i+=2) {
+      const value=Number.parseInt(mask.slice(i,i+2),16);
+      for (let bit=0;bit<8 && i*4+bit<count;bit++) if (value & (1<<bit)) ids.push(i*4+bit+1);
+    }
+    return ids;
+  }
+  function subtitleSelection(values) {
+    if (!Array.isArray(values)) return [];
+    return values.includes('auto')?['auto']:Object.keys(subtitleNames).filter(k=>values.includes(k));
+  }
+  function mediaConfig(value={}) {
     const mode=['audio','extras'].includes(value.mode)?value.mode:'';
     const cover=value.cover===true;
-    const codec=!mode && ['H.264','H.265','AV1'].includes(value.codec)?value.codec:'';
-    const subs=Array.isArray(value.subtitles)?value.subtitles:[];
-    const subtitles=subs.includes('auto')?['auto']:Object.keys(subtitleNames).filter(k=>subs.includes(k));
-    return {mode,cover,codec,subtitles};
-  }
-  // Presets describe output only. Never copy a folder, login, naming template
-  // or download policy into a saved profile.
-  const mediaPresets={standard:{name:'默认预设'}};
-  const rates=['192','128','64'];
-  function mediaConfig(value={}) {
+    const codec=['H.264','H.265','AV1'].includes(value.codec)?value.codec:'';
     const quality=['1080','720'].includes(value.quality)?value.quality:'best';
     const audioQuality=rates.includes(value.audioQuality)?value.audioQuality:'best';
-    return {...outputFields(value),quality,audioQuality};
+    // 旧版只保存实际下载的字幕。关闭下载时仍记住语言，不把预选当作启用。
+    const subtitles=subtitleSelection(value.subtitles);
+    const languages=subtitles.length?subtitles:subtitleSelection(value.subtitleLanguages);
+    return {mode,cover,caption:value.caption===true,codec,subtitles,quality,audioQuality,subtitleLanguages:languages.length?languages:['auto']};
   }
-  function validProfileName(name) {
-    return typeof name==='string' && name.trim().length>0 && name.trim()!=='自定义' &&
-      name.length<=24 && !/[\p{Cc}\p{Cf}]/u.test(name);
-  }
-  function storedProfiles(profiles) {
-    // A personal preset saved by an older build can share the new default's name.
-    const names=new Set(), result=[];
-    if (!Array.isArray(profiles)) return result;
-    for (const raw of profiles) {
-      if (!validProfileName(raw?.name)) continue;
-      const name=raw.name.trim(), value=mediaConfig(raw);
-      if (names.has(name) || value.mode==='extras' && !value.cover && !value.subtitles.length) continue;
-      names.add(name);
-      result.push({name,...value});
-    }
-    return result;
+  function outputFields(value) {
+    const {mode,cover,caption,codec,subtitles}=mediaConfig(value);
+    return {mode,cover,...(caption?{caption}:{}),codec:mode?'':codec,subtitles};
   }
   function outputLabel(value,compact=false) {
-    const {mode,cover,codec,subtitles}=outputFields(value);
+    const {mode,cover,caption,codec,subtitles}=outputFields(value);
     const main=mode==='audio'?(compact?'仅音频':'仅音频 M4A'):mode==='extras'?'仅附件':compact?'视频':'视频含声音';
     const video=mode?'':codec||(compact?'':'自动编码');
     const captions=compact?'字幕':'字幕 '+subtitles.map(k=>subtitleNames[k]).join('、');
     const audio=mode!=='extras' && rates.includes(value.audioQuality)?'优先 '+value.audioQuality+' kbps':'';
-    return [main,video,audio,cover?'封面':'',subtitles.length?captions:''].filter(Boolean).join(' · ');
+    return [main,video,audio,cover?'封面':'',caption?'抖音文案':'',subtitles.length?captions:''].filter(Boolean).join(' · ');
   }
-  const namePresets={standard:'',episode:'{剧名} - 第{集号}集 - {标题}',course:'{序号} - {标题}',archive:'{标题} [{画质} {编码}]'};
   const namingExamples={剧名:'星河',集号:'12',标题:'夏日',画质:'1080P',编码:'H.264',序号:'01',
     作者:'小林',发布日期:'2026-06-12',来源:'bilibili',音质:'AAC 192 kbps'};
   const nameKeys=Object.keys(namingExamples);
@@ -70,20 +68,26 @@ const VideoBatch = (() => {
     const rest=value.replace(nameField,'');
     return rest!==value && !/[{}\\/:*?"<>|%\p{Cc}\p{Cf}]/u.test(rest);
   }
-  function namingPreview(value,settings={}) {
+  function namingPreview(value,settings={},batch=false) {
     const {mode,quality,codec,audioQuality}=typeof settings==='string'?{mode:settings}:settings;
+    const prefix=batch && settings.autoNumber && !value.includes('{序号}')?'01 - ':'';
     const ext=mode==='audio'?'.m4a':mode==='extras'?'':'.mp4';
     const samples=mode==='audio'?{...namingExamples,画质:'音频',编码:'AAC'}:
       mode==='extras'?{...namingExamples,画质:'附件',编码:'附件',音质:'附件'}:
       {...namingExamples,画质:quality && quality!=='best'?quality+'P':namingExamples.画质,编码:codec||namingExamples.编码};
     if (mode!=='extras' && rates.includes(audioQuality)) samples.音质='AAC '+audioQuality+' kbps';
-    return value.replace(nameField,(_,key)=>samples[key])+ext;
+    if (!value && mode==='extras') {
+      const language=settings.subtitles?.[0];
+      return prefix+samples.标题+(settings.cover?'.cover.jpg':settings.caption?'.txt':'.'+(language && language!=='auto'?language:'zh-Hans')+'.srt');
+    }
+    return prefix+(value||'{标题}').replace(nameField,(_,key)=>samples[key])+ext;
   }
   function preferences(value,legacyUpdate) {
     if (!value || typeof value!=='object') value={};
-    const p={...defaults,...mediaConfig(value),profiles:storedProfiles(value.profiles)};
-    if (p.mode==='extras' && !p.cover && !p.subtitles.length) p.mode='';
+    const p={...defaults,...mediaConfig(value)};
+    if (p.mode==='extras' && !p.cover && !p.caption && !p.subtitles.length) p.mode='';
     if (Number.isInteger(value.concurrency) && value.concurrency>=1 && value.concurrency<=8) p.concurrency=value.concurrency;
+    if (Number.isInteger(value.rateKiB) && value.rateKiB>=1 && value.rateKiB<=1048576) p.rateKiB=value.rateKiB;
     p.autoResolve=value.autoResolve===true;
     p.resolveScope=value.resolveScope==='all'?'all':'selected';
     p.autoUpdate=typeof value.autoUpdate==='boolean'?value.autoUpdate:legacyUpdate!=='off';
@@ -91,6 +95,8 @@ const VideoBatch = (() => {
     if (value.closeAction==='exit') p.closeAction='exit';
     const naming=typeof value.naming==='string'?value.naming.trim():'';
     if (naming && validNaming(naming)) p.naming=naming;
+    // 升级前的自定义模板不会自动加前缀。保留原有结果，默认命名仍开启。
+    p.autoNumber=typeof value.autoNumber==='boolean'?value.autoNumber:!p.naming;
     if (['match','copy'].includes(value.repeatPolicy)) p.repeatPolicy=value.repeatPolicy;
     p.notify=value.notify===true;
     p.biliSession=value.biliSession===true;
@@ -127,51 +133,109 @@ const VideoBatch = (() => {
 
   // null 表示其他网站。抖音链接仅保留短码或作品号，避免把分享者参数带到检索、续传记录中。
   function douyinLink(u) {
-    if (!/^(?:(?:www|m|v|live)\.)?douyin\.com$|^(?:www\.)?iesdouyin\.com$/.test(u.hostname)) return null;
-    const invalid={error:'请粘贴抖音单条视频的分享链接，或在「抖音网页」中点「选中当前作品」。'};
-    if (u.port || u.username || u.password || !/^https?:$/.test(u.protocol) || u.hostname==='live.douyin.com') return invalid;
+    if (!/^(?:(?:www|m|v|live)\.)?douyin\.com$|^(?:www\.)?iesdouyin\.com$|^webcast\.amemv\.com$/.test(u.hostname)) return null;
+    const invalid={error:'请粘贴抖音作品或直播间链接，或在「抖音网页」中选取。'};
+    if (u.port || u.username || u.password || !/^https?:$/.test(u.protocol)) return invalid;
+    if (u.hostname==='webcast.amemv.com') {
+      const room=u.pathname.match(/^\/(?:douyin\/)?webcast\/reflow\/([1-9]\d{0,19})\/?$/)?.[1];
+      return room && !u.searchParams.has('modal_id') ? {url:'https://webcast.amemv.com/douyin/webcast/reflow/'+room,room} : invalid;
+    }
     if (u.hostname==='v.douyin.com') {
       const code=u.pathname.match(/^\/([A-Za-z0-9_-]{1,64})\/?$/)?.[1];
       return code ? {url:'https://v.douyin.com/'+code+'/'} : invalid;
     }
-    const path=u.pathname.match(/^\/(?:share\/)?video\/([1-9]\d{0,19})\/?$/)?.[1];
+    // 关注和推荐页的 anchor_id 是主播标识。检索和去重只使用路径里的房间号。
+    const room=u.hostname==='live.douyin.com' ? u.pathname.match(/^\/([1-9]\d{0,19})\/?$/)?.[1] :
+      u.pathname.match(/^\/(?:(?:share|follow|root)\/)?live\/([1-9]\d{0,19})\/?$/)?.[1];
+    if (room && !u.searchParams.has('modal_id')) return {url:'https://live.douyin.com/'+room,room};
+    if (u.hostname==='live.douyin.com') return invalid;
+    const work=u.pathname.match(/^\/(?:share\/)?(video|note)\/([1-9]\d{0,19})\/?$/),path=work?.[2];
     const modal=u.searchParams.get('modal_id');
-    if (/^\/(?:share\/)?(?:note|live)(?:\/|$)/.test(u.pathname) ||
-        u.searchParams.getAll('modal_id').some(value=>value!==modal) || path && modal && path!==modal) return invalid;
+    if (!path && /^\/(?:(?:share\/)?(?:note|video|live)|(?:follow|root)\/live)(?:\/|$)/.test(u.pathname) ||
+        u.searchParams.getAll('modal_id').some(value=>value!==modal) || path && modal!==null && path!==modal) return invalid;
     const id=path||modal;
-    return douyinID(id) ? {url:douyinBase+id,id} : invalid;
+    return douyinID(id) ? {url:(work?.[1]==='note'?douyinOrigin+'/note/':douyinBase)+id,id} : invalid;
   }
 
+  // Keep the part selector, never the share/tracking parameters. The API
+  // resolves av aliases to a BV and CID before the final catalog merge.
+  function workPage(id,params) {
+    if (!/^(?:BV[A-Za-z0-9]{10}|av[1-9]\d{0,15})$/i.test(id)) return null;
+    const parts=params.getAll('p');
+    if (parts.length>1 || parts.length && !/^[1-9]\d{0,8}$/.test(parts[0])) return null;
+    const prefix=id[0].toLowerCase()==='b'?'BV':'av';
+    return new URL('https://www.bilibili.com/video/'+prefix+id.slice(2)+(parts.length?'?p='+parts[0]:''));
+  }
   function parse(input) {
     if (input.length>100000) return {error:'输入过长，请分批添加链接。'};
-    const found=input.match(/https?:\/\/[^\s<>"'“”‘’【】。，；、！？）]+/ig) || [];
-    const urls=new Set();
-    let duplicates=0, lists=0, hasBili=false, hasDouyin=false;
-    for (let link of found) {
-      // 仅在抖音短链后剥离紧贴的分享文案。
-      link=link.replace(/^(https?:\/\/v\.douyin\.com\/[a-z\d_-]{1,64}\/?)(?:复制|打开|长按|点击)[\s\S]*$/i,'$1');
-      link=link.replace(/[\].,;]+$/, '');
-      if (link.endsWith(')') && !link.includes('(')) link=link.slice(0,-1);
-      if (link.includes('\\')) return {error:'链接格式不正确，请检查后重试。'};
-      let u;
-      try { u=new URL(link); } catch { return {error:'链接格式不正确，请检查后重试。'}; }
-      if (u.username || u.password || !u.hostname || u.href.length>8192)
-        return {error:'请使用不含账号密码且长度不超过 8192 的链接。'};
-      const dy=douyinLink(u);
-      if (dy?.error) return dy;
-      if (dy) {hasDouyin=true;u=new URL(dy.url);}
-      if (urls.has(u.href)) {duplicates++; continue;}
-      urls.add(u.href);
-      if (urls.size>50) return {error:'一次最多检索 50 个链接，请分批添加。'};
-      if (biliPage(u)) hasBili=true;
-      if (!/^[1-9]\d{0,6}$/.test(u.searchParams.get('page')) &&
-          (u.searchParams.has('list') || /\/(?:channels?|users?|model|pornstar|playlists?|collections?|albums?)(?:\/|$)|\/@[^/]+/i.test(u.pathname))) lists++;
+    const invalidLines=[], lines=input.split(/\r\n?|\n/);
+    const urls=new Set(),works=new Set();
+    let duplicates=0, lists=0, hasBili=false, hasDouyin=false, hasLive=false;
+    for (const [index,line] of lines.entries()) {
+      // Consume whole web addresses first so IDs in a URL never produce
+      // an extra search. Accept share text and punctuation around IDs.
+      const found=line.matchAll(/https?:\/\/[^\s<>"'“”‘’【】。，；、！？）]+|(?<![a-z0-9_/.])(?:bv|av)[a-z0-9_?&=#%+-]*/ig);
+      const bad=()=>{if (invalidLines.at(-1)!==index+1) invalidLines.push(index+1);};
+      for (const match of found) {
+        let link=match[0];
+        if (!/^https?:/i.test(link)) {
+          if (/^av[a-z]{4,}$/i.test(link) && line.trim()!==link) continue;
+          const [id,query]=link.split(/\?(.*)/s);
+          const page=workPage(id,new URLSearchParams(query));
+          if (!page || query!==undefined && !/^p=\d+$/.test(query)) {bad();continue;}
+          link=page.href;
+        }
+        // 仅在抖音短链后剥离紧贴的分享文案。
+        link=link.replace(/^(https?:\/\/v\.douyin\.com\/[a-z\d_-]{1,64}\/?)(?:复制|打开|长按|点击)[\s\S]*$/i,'$1');
+        link=link.replace(/[\].,;]+$/, '');
+        // 聊天应用可能复制出 [网址](网址)。仅合并完全相同的抖音网址。
+        if (line[match.index-1]==='[' && /^https?:\/\/(?:(?:www|m|v|live)\.)?douyin\.com\//i.test(link)) {
+          const end=link.indexOf('](');
+          if (end>0) {
+            if (end>8192 || link.slice(end+2)!==link.slice(0,end)+')') return {error:'请直接粘贴抖音作品或直播间的网址。'};
+            link=link.slice(0,end);
+          }
+        }
+        if (link.endsWith(')') && !link.includes('(')) link=link.slice(0,-1);
+        if (link.includes('\\')) return {error:'链接格式不正确，请检查后重试。'};
+        let u;
+        try { u=new URL(link); } catch { return {error:'链接格式不正确，请检查后重试。'}; }
+        if (u.username || u.password || !u.hostname || u.href.length>8192)
+          return {error:'请使用不含账号密码且长度不超过 8192 的链接。'};
+        if (!u.port && /^(?:(?:www|m)\.)?bilibili\.com$/.test(u.hostname) && /^\/video\/(?:bv|av)/i.test(u.pathname)) {
+          u=workPage(u.pathname.slice(7).replace(/\/$/,''),u.searchParams);
+          if (!u) {bad();continue;}
+        }
+        if (u.hostname==='live.bilibili.com') {
+          const id=u.pathname.match(/^\/(?:h5\/|blanc\/)?([1-9]\d{0,18})\/?$/)?.[1];
+          if (!id || u.port) return {error:'请粘贴完整的 bilibili 直播间链接。'};
+          u=new URL('https://live.bilibili.com/'+id);
+          hasLive=true;
+        } else if (u.hostname==='b23.tv' && !u.port && /^\/[\w-]{1,64}\/?$/.test(u.pathname)) {
+          u=new URL('https://b23.tv'+u.pathname.replace(/\/$/,''));
+        }
+        const dy=douyinLink(u);
+        if (dy?.error) return dy;
+        if (dy) {
+          hasDouyin=true;u=new URL(dy.url);
+          if (dy.room) hasLive=true;
+          if (dy.id && works.has(dy.id)) {duplicates++;continue;}
+          if (dy.id) works.add(dy.id);
+        }
+        if (urls.has(u.href)) {duplicates++; continue;}
+        urls.add(u.href);
+        if (urls.size>50) return {error:'一次最多检索 50 个链接，请分批添加。'};
+        if (biliPage(u)) hasBili=true;
+        if (!/^[1-9]\d{0,6}$/.test(u.searchParams.get('page')) &&
+            (u.searchParams.has('list') || /\/(?:channels?|users?|model|pornstar|playlists?|collections?|albums?)(?:\/|$)|\/@[^/]+/i.test(u.pathname))) lists++;
+      }
     }
-    if (!urls.size) return {error:'请添加以 http:// 或 https:// 开头的链接。'};
+    const warning=invalidLines.length?'第 '+invalidLines.join('、')+' 行的 BV、av 号或分 P 编号无效。':'';
+    if (!urls.size) return {error:warning||'请添加 BV、av 号或以 http:// 或 https:// 开头的链接。',invalidLines,hasBili:false};
     const page=urls.size===1 && new URL([...urls][0]).searchParams.get('page');
     const hint=`已识别 ${urls.size} 个链接` +
       (duplicates ? `，已合并 ${duplicates} 个重复链接` : /^[1-9]\d{0,6}$/.test(page) ? `，将检索第 ${page} 页` : '');
-    return {urls:[...urls], duplicates, hasBili, hasDouyin, hint:lists ? hint+' · 含 '+lists+' 个列表' : hint};
+    return {urls:[...urls], duplicates, hasBili, hasDouyin, hasLive, warning, invalidLines, hint:lists ? hint+' · 含 '+lists+' 个列表' : hint};
   }
   function size(n) {
     if (!Number.isFinite(n) || n<=0) return '0 B';
@@ -311,7 +375,16 @@ const VideoBatch = (() => {
     }
     return {qualities,variants};
   }
-  const canSelect=item=>item.status!=='preview' && item.status!=='protected';
+  const canSelect=item=>item.status!=='preview' && item.status!=='protected' && item.status!=='live' && !item.liveID;
+  function coverLabel({count=0,total=0,pending=0,active=''}={}) {
+    const running={queued:'排队中',downloading:'下载中',paused:'已暂停'}[active];
+    const progress=count?'已下载 '+count+(total>=count?'/'+total:''):'';
+    const complete=!!(count && count===total && !pending && !running);
+    const label=running || (complete?'已下载':progress) || (pending?'待核实':'');
+    if (!label) return null;
+    const description=[running,progress,pending?'有文件暂时无法核实，请连接原磁盘后刷新。':''].filter(Boolean).join(' · ');
+    return {label,complete,description};
+  }
   function destinationOptions(folder,recentFolders=[],picked='') {
     const options=[{folder}];
     const seen=new Set([folder?.toLowerCase()]);
@@ -390,6 +463,8 @@ const VideoBatch = (() => {
       for (const item of s.items || []) {
         if (item.preferred) item.resolvedQuality=quality;
         this.items[item.link-1]=item;
+        if (item.originalFormat && item.options?.[item.originalFormat-1]) this.choices.set(item.link,item.originalFormat);
+        if (item.originalAudio && item.audioTracks?.[item.originalAudio-1]) this.audioChoices.set(item.link,item.originalAudio);
         if (!canSelect(item)) {
           this.selected.delete(item.link);
           this.choices.delete(item.link);
@@ -484,15 +559,43 @@ const VideoBatch = (() => {
         else this.selected.delete(item.link);
       }
     }
+    statusRequest({quality,mode,codec,audioQuality},ticket) {
+      const audio=mode==='audio';
+      const request={id:this.id,ticket,quality,mode:audio?'audio':'',codec:audio?'':codec,formats:{},audioTracks:{}};
+      for (const item of this.items) {
+        if (!canSelect(item) || item.status!=='resolved') continue;
+        const n=audio?0:this.choice(item,quality,codec);
+        if (n) request.formats[item.link]=n;
+        const track=this.audioChoice(item,n,request.mode,audioQuality);
+        if (track) request.audioTracks[item.link]=track;
+      }
+      return request;
+    }
+    pickRange(visible,link,checked,shift) {
+      const end=visible.findIndex(row=>row.link===link);
+      if (end<0 || !canSelect(visible[end])) return [];
+      const start=shift && this.selected.has(this.anchor)?
+        visible.findIndex(row=>row.link===this.anchor && canSelect(row)):-1;
+      const rows=start<0?[visible[end]]:visible.slice(Math.min(start,end),Math.max(start,end)+1).filter(canSelect);
+      this.setVisible(rows,start>=0 || checked);
+      if (start<0) this.anchor=checked?link:0;
+      return rows;
+    }
     filter(text) {
       const term=text.trim().toLowerCase();
-      return term ? this.items.filter(item=>[item.title,item.series,item.source,item.format].some(s=>s?.toLowerCase().includes(term))) : this.items;
+      if (term && this.collection?.title.toLowerCase().includes(term)) {
+        // Prefer the actual part titles if the same word occurs in the
+        // shared heading. Searching just for a series still finds its rows.
+        const episodes=this.items.filter(item=>this.rowLabel(item).title.toLowerCase().includes(term));
+        if (episodes.length) return episodes;
+      }
+      return term ? this.items.filter(item=>[item.title,item.author,item.series,item.source,item.format,item.liveID].some(s=>s?.toLowerCase().includes(term))) : this.items;
     }
     submission(options,{action='startSelected',repeat,duplicates,revision,skip,repeatPolicy=options.repeatPolicy,usePickedFolder,recentFolder,rememberFolder}={}) {
       if (!this.selected.size || !['results','resolved'].includes(this.phase)) return null;
       const {quality,concurrency,notify,naming}=options;
       const output=outputFields(options);
-      if (output.mode==='extras' && !output.cover && !output.subtitles.length) return null;
+      if (output.mode==='extras' && !output.cover && !output.caption && !output.subtitles.length) return null;
       const selected=[], formats={}, audioTracks={}, previews=[];
       // Only reindex the previews. The engine must see every original row and
       // check the current receipt before applying the user's skip decision.
@@ -501,14 +604,14 @@ const VideoBatch = (() => {
       for (const item of this.items) {
         const {link,title,thumbnail,duration,format}=item;
         if (!canSelect(item) || !this.selected.has(link)) continue;
-        const chosen=output.mode?0:this.choice(item,quality,output.codec);
+        const chosen=output.mode || item.imageCount?0:this.choice(item,quality,output.codec);
         if (chosen) formats[link]=chosen;
-        const audio=this.audioChoice(item,chosen,output.mode,options.audioQuality);
+        const audio=item.imageCount?0:this.audioChoice(item,chosen,output.mode,options.audioQuality);
         if (audio) audioTracks[link]=audio;
         selected.push(link);
         if (action==='startSelected' && !skipped?.has(link)) {
           const media=output.mode==='audio'?'M4A':output.mode==='extras'?'附件':chosen?item.options[chosen-1].ext:format;
-          previews.push({original:link,title,thumbnail,duration,format:media});
+          previews.push({original:link,title,thumbnail,duration,format:media,...(!output.mode && item.imageCount?{imageCount:item.imageCount}:{})});
         }
       }
       if (!selected.length) return null;
@@ -521,6 +624,7 @@ const VideoBatch = (() => {
       if (!output.mode) request.formats=formats;
       if (Object.keys(audioTracks).length) request.audioTracks=audioTracks;
       if (naming) request.naming=naming;
+      if (selected.length>1 && typeof options.autoNumber==='boolean') request.autoNumber=options.autoNumber;
       if (['ask','match','copy'].includes(repeatPolicy)) request.repeatPolicy=repeatPolicy;
       if (repeat) Object.assign(request,{repeat,duplicates});
       if (repeat && revision) request.revision=revision;
@@ -586,6 +690,6 @@ const VideoBatch = (() => {
     }
     clear() { this.jobs.clear();this.selected=''; }
   }
-  return {preferences,mediaConfig,mediaPresets,validProfileName,preferredAudio,outputLabel,audioLabel,audioMenu,validNaming,namingPreview,namePresets,nameParts,nameKeys,describePlan,parse,droppedLinks,shortcutUrl,size,time,formatSize,describe,qualityLabel,codecLabel,qualityNumbers,formatMenus,canSelect,destinationOptions,Catalog,Batches,runningBatch,remainingItems};
+  return {preferences,mediaConfig,preferredAudio,outputLabel,audioLabel,audioMenu,validNaming,namingPreview,nameParts,nameKeys,describePlan,parse,droppedLinks,shortcutUrl,size,time,formatSize,describe,qualityLabel,codecLabel,qualityNumbers,formatMenus,canSelect,coverLabel,destinationOptions,Catalog,Batches,runningBatch,remainingItems,missingPictures};
 })();
 if (typeof module!=='undefined') module.exports=VideoBatch;

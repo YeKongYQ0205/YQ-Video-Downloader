@@ -110,6 +110,9 @@ func TestBatchControlsAreIndependent(t *testing.T) {
 	if _, err := os.Stat(part); !os.IsNotExist(err) {
 		t.Fatal("B checkpoint survived cancellation")
 	}
+	if _, err := os.Stat(p.out(b)); !os.IsNotExist(err) {
+		t.Fatal("cancelled batch left an empty destination")
+	}
 	if m.running != 1 || m.jobs[a.ID].state.Status != "downloading" {
 		t.Fatal("B cancellation affected A")
 	}
@@ -121,6 +124,134 @@ func TestBatchControlsAreIndependent(t *testing.T) {
 	act(a.ID, "reset")
 	if len(m.jobs) != 0 || mediaCount(p.out(a)) != 1 {
 		t.Fatal("clearing receipts lost files")
+	}
+}
+
+func TestCancelKeepsPublishedAndUnrelatedFiles(t *testing.T) {
+	base, b := parallelFixture(t)
+	b.Selection, b.Finished[0] = []int{0, 0, 0, 0}, true
+	p, err := base.createBatch(b)
+	if err != nil || p.prepareParts() != nil || fakeSave(p, b, 0) != nil {
+		t.Fatal("setup", err)
+	}
+	keep := []string{"01 - sample.mp4", "02 - sample.en.srt", ".yq-123.tmp", "personal.part"}
+	for _, name := range keep[1:] {
+		if err := os.WriteFile(filepath.Join(p.out(b), name), []byte("video"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	temp := filepath.Join(p.parts(), "02", "ready", "media.mp4")
+	if os.MkdirAll(filepath.Dir(temp), 0700) != nil || os.WriteFile(temp, []byte("partial"), 0600) != nil {
+		t.Fatal("partial fixture")
+	}
+	m := newBatchManager(base, t.Context(), func(view) {})
+	if m.restore() != "" || len(m.jobs) != 1 {
+		t.Fatal("restore failed")
+	}
+	m.command(request{ID: b.ID, Action: "cancel", Confirmed: true})
+	if _, err := os.Stat(p.work); !os.IsNotExist(err) || len(m.jobs) != 0 {
+		t.Fatal("unfinished task or private files survived cancellation", err)
+	}
+	for _, name := range keep {
+		if got, err := os.ReadFile(filepath.Join(p.out(b), name)); err != nil || string(got) != "video" {
+			t.Fatal("cancellation touched saved file", name, err)
+		}
+	}
+	if entries, err := base.history().read(); err != nil || len(entries) != 1 || entries[0].ID != b.ID {
+		t.Fatal("verified file missing from download history", err)
+	}
+}
+
+func TestCancelledCleanupRetriesAfterRestart(t *testing.T) {
+	base, b := parallelFixture(t)
+	p, err := base.createBatch(b)
+	if err != nil || p.prepareParts() != nil {
+		t.Fatal("setup", err)
+	}
+	locked, err := os.Create(filepath.Join(p.parts(), "busy.part"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locked.Close()
+	m := newBatchManager(base, t.Context(), func(view) {})
+	m.restore()
+	m.command(request{ID: b.ID, Action: "cancel", Confirmed: true})
+	if j := m.jobs[b.ID]; j == nil || j.state.Status != "cleanup" {
+		t.Fatal("no retry offered for locked partial")
+	}
+	reopened := newBatchManager(base, t.Context(), func(view) {})
+	reopened.restore()
+	if j := reopened.jobs[b.ID]; j == nil || j.state.Status != "cleanup" {
+		t.Fatal("cancelled download appeared as resumable after restart")
+	}
+	if err := locked.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened.command(request{ID: b.ID, Action: "clean"})
+	if len(reopened.jobs) != 0 {
+		t.Fatal("retry did not clear cancelled task")
+	}
+	for _, path := range []string{p.work, p.out(b)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("cancelled data left after retry", path, err)
+		}
+	}
+}
+
+func TestCancelWithLockedCheckpoint(t *testing.T) {
+	base, b := parallelFixture(t)
+	p, err := base.createBatch(b)
+	if err != nil || p.prepareParts() != nil {
+		t.Fatal("setup", err)
+	}
+	if err := os.WriteFile(filepath.Join(p.parts(), "unfinished.part"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := newBatchManager(base, t.Context(), func(view) {})
+	m.restore()
+	lock, err := os.Open(filepath.Join(p.work, "task.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	m.command(request{ID: b.ID, Action: "cancel", Confirmed: true})
+	if _, err := os.Stat(p.parts()); !os.IsNotExist(err) {
+		t.Error("locking the checkpoint blocked cleanup of unrelated partial files")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newBatchManager(base, t.Context(), func(view) {})
+	if reopened.restore() != "" || len(reopened.jobs) != 0 {
+		t.Error("cancelled job became resumable after a locked checkpoint")
+	}
+	for _, dir := range []string{p.work, p.out(b)} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Error("left cancelled directory", dir, err)
+		}
+	}
+}
+
+func TestExitDuringCancellationCleansAfterWriterStops(t *testing.T) {
+	base, b := parallelFixture(t)
+	m := newBatchManager(base, t.Context(), func(view) {})
+	m.run = func(ctx context.Context, p locations, job task, out chan<- event) {
+		<-ctx.Done()
+		if p.prepareParts() != nil || os.WriteFile(filepath.Join(p.parts(), "last.part"), []byte("last"), 0600) != nil {
+			t.Error("worker lost its work directory too early")
+		}
+		out <- event{state: p.batchView(job, "paused"), end: &job}
+	}
+	if err := m.start(b, "start"); err != nil {
+		t.Fatal(err)
+	}
+	dir := m.jobs[b.ID].paths.work
+	m.command(request{ID: b.ID, Action: "cancel", Confirmed: true})
+	m.shutdown()
+	for _, path := range []string{dir, base.out(b)} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("cancelled task survived exit: %s (%v)", path, err)
+		}
 	}
 }
 

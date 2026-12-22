@@ -6,8 +6,44 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func (p locations) count() int {
+	dir := p.parts()
+	if p.checkWork() != nil || storagePath(dir) != nil {
+		return 0
+	}
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, item := range entries {
+		if !item.IsDir() && filepath.Ext(item.Name()) == ".ids" {
+			if info, err := item.Info(); err == nil && info.Mode().IsRegular() && !storageLink(info) {
+				n += archiveCount(filepath.Join(dir, item.Name()))
+			}
+		}
+	}
+	return n
+}
+
+// mediaCount 用于检查目录内容。任务结算由 verifiedCount 按每一项的文件清单决定。
+func mediaCount(path string) int {
+	entries, _ := os.ReadDir(path)
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if savedMedia(ext) {
+			if info, err := entry.Info(); err == nil && info.Size() > 0 {
+				count++
+			}
+		}
+	}
+	return count
+}
 
 func TestSettingsFolderDraft(t *testing.T) {
 	p, _ := parallelFixture(t)

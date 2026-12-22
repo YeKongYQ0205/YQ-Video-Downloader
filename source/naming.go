@@ -16,6 +16,29 @@ var nameToken = regexp.MustCompile(`\{(?:剧名|集号|标题|画质|编码|序�
 const invalidFilename = `\/:*?"<>|`
 const namingHelp = "请使用 80 字以内的命名模板，至少包含一个有效字段，勿输入路径或特殊符号。"
 
+// 只在超长时分配新字符串，最后一个码点留给省略号。
+func shorten(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	last := 0
+	for i := range text {
+		if limit == 0 {
+			return text[:last] + "…"
+		}
+		last = i
+		limit--
+	}
+	return text
+}
+
+func filenameRune(r rune) rune {
+	if r < 32 || strings.ContainsRune(invalidFilename, r) {
+		return '_'
+	}
+	return r
+}
+
 func validNaming(s string) bool {
 	if s == "" {
 		return true
@@ -87,7 +110,8 @@ type nameFields struct {
 	Title     string `json:"title"`
 	Height    int    `json:"height,omitempty"`
 	Codec     string `json:"codec,omitempty"`
-	Numbered  bool   `json:"numbered,omitempty"`
+	Numbered  bool   `json:"numbered,omitempty"` // 旧任务沿用原先的两位批次序号
+	Duplicate int    `json:"duplicate,omitempty"`
 }
 
 func (r candidate) nameFields(original, choice int, selected formatOption) nameFields {
@@ -122,6 +146,9 @@ func (r candidate) nameFields(original, choice int, selected formatOption) nameF
 }
 
 func (t task) validNames() bool {
+	if t.PrefixNumber && (len(t.URLs) < 2 || t.Naming == "" || strings.Contains(t.Naming, "{序号}")) {
+		return false
+	}
 	if t.Naming == "" {
 		return len(t.Names) == 0
 	}
@@ -129,25 +156,43 @@ func (t task) validNames() bool {
 		return false
 	}
 	for _, f := range t.Names {
-		if f.Title == "" || f.Episode == "" || f.Height < 0 || f.Height >= 100000 || codecLabel(f.Codec) != f.Codec || cleanTitle(f.Series) != f.Series ||
-			cleanTitle(f.Title) != f.Title || cleanTitle(f.Episode) != f.Episode || cleanTitle(f.Author) != f.Author ||
-			cleanTitle(f.Published) != f.Published || cleanTitle(f.Source) != f.Source || cleanTitle(f.Audio) != f.Audio {
+		if f.Duplicate < 0 || f.Duplicate > len(t.URLs) || (f.Numbered && f.Duplicate != 0) {
 			return false
+		}
+		if f.Title == "" || f.Episode == "" || f.Height < 0 || f.Height >= 100000 || codecLabel(f.Codec) != f.Codec {
+			return false
+		}
+		for _, value := range []string{f.Series, f.Title, f.Episode, f.Author, f.Published, f.Source, f.Audio} {
+			if cleanTitle(value) != value {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// 同批次的标题或模板可能重复。用同一组技术参数先比较，命名冲突时在末尾附批次序号。
+// 先保留所有原名，再按检索顺序给每组重名单独编号，避免和原本就带 (1) 的标题冲突。
+// 选择时固定后缀，下载先后顺序、移除其他项和断点续传都不会改变文件名。
 func (t task) disambiguate() {
-	seen := map[string]int{}
+	keys := make([]string, len(t.Names))
+	used := make(map[string]int, len(keys))
 	for i := range t.Names {
-		key := strings.ToLower(t.stem(i, 1080, "h264"))
-		if j, ok := seen[key]; ok {
-			t.Names[i].Numbered = true
-			t.Names[j].Numbered = true
-		} else {
-			seen[key] = i
+		keys[i] = strings.ToLower(t.stem(i, 1080, "h264"))
+		used[keys[i]]++
+	}
+	next := map[string]int{}
+	for i, key := range keys {
+		if used[key] < 2 {
+			continue
+		}
+		for {
+			next[key]++
+			t.Names[i].Duplicate = next[key]
+			candidate := strings.ToLower(t.stem(i, 1080, "h264"))
+			if used[candidate] == 0 {
+				used[candidate] = 1
+				break
+			}
 		}
 	}
 }
@@ -167,58 +212,57 @@ func (t task) stem(i, height int, codec string) string {
 	case "extras":
 		quality, code, audio = "附件", "附件", "附件"
 	}
-	suffix := ""
-	if f.Numbered {
+	// 自动前缀独立于用户模板，既不挤占 80 字的输入上限，也不会影响手动序号。
+	prefix, suffix := "", ""
+	if t.PrefixNumber {
+		prefix = fmt.Sprintf("%02d - ", i+1)
+	}
+	if f.Duplicate > 0 {
+		suffix = fmt.Sprintf(" (%d)", f.Duplicate)
+	} else if f.Numbered {
 		suffix = fmt.Sprintf(" (%02d)", i+1)
 	}
-	limit := 90 - len([]rune(suffix))
-	shorten := func(text string, maxLen int) string {
-		v := []rune(text)
-		if len(v) > maxLen {
-			return string(v[:maxLen-1]) + "…"
-		}
-		return text
+	limit := 90 - len(prefix) - len(suffix)
+	// 先计算固定字段占用的字数。只替换模板里的占位符，保留标题中同名的文字。
+	values := map[string]string{
+		"{集号}": shorten(f.Episode, 24), "{画质}": quality, "{编码}": code,
+		"{序号}": fmt.Sprintf("%02d", i+1), "{音质}": audio, "{发布日期}": cmp.Or(f.Published, "未知日期"),
 	}
-	// 先按字段出现次数计算文字预算。长列表中每项只构造一次替换器。
-	series, episode, number := cmp.Or(f.Series, f.Title), shorten(f.Episode, 24), fmt.Sprintf("%02d", i+1)
-	expandable := [][2]string{{"{剧名}", series}, {"{标题}", f.Title}, {"{作者}", cmp.Or(f.Author, "未知作者")}, {"{来源}", cmp.Or(f.Source, "未知来源")}}
-	compact := [][2]string{{"{集号}", episode}, {"{画质}", quality}, {"{编码}", code}, {"{序号}", number}, {"{音质}", audio}, {"{发布日期}", cmp.Or(f.Published, "未知日期")}}
 	fixed := len([]rune(t.Naming))
-	var pairs []string
-	for _, field := range compact {
-		if count := strings.Count(t.Naming, field[0]); count > 0 {
-			fixed += (len([]rune(field[1])) - len([]rune(field[0]))) * count
-			pairs = append(pairs, field[0], field[1])
+	for key, value := range values {
+		if count := strings.Count(t.Naming, key); count > 0 {
+			fixed += (len([]rune(value)) - len([]rune(key))) * count
 		}
 	}
-	var lengths, counts [4]int
-	for j, field := range expandable {
-		counts[j] = strings.Count(t.Naming, field[0])
-		lengths[j] = len([]rune(field[1]))
-		fixed -= counts[j] * len([]rune(field[0]))
+	fields := [...]struct{ key, value string }{
+		{"{剧名}", cmp.Or(f.Series, f.Title)}, {"{标题}", f.Title},
+		{"{作者}", cmp.Or(f.Author, "未知作者")}, {"{来源}", cmp.Or(f.Source, "未知来源")},
+	}
+	var lengths, counts [len(fields)]int
+	for j, field := range fields {
+		counts[j] = strings.Count(t.Naming, field.key)
+		if counts[j] > 0 {
+			lengths[j] = len([]rune(field.value))
+			fixed -= counts[j] * len([]rune(field.key))
+		}
 	}
 	width := limit
 	for ; width > 2; width-- {
 		length := fixed
-		for j, n := range counts {
-			length += n * min(lengths[j], width)
+		for j, count := range counts {
+			length += count * min(lengths[j], width)
 		}
 		if length <= limit {
 			break
 		}
 	}
-	for j, field := range expandable {
+	for j, field := range fields {
 		if counts[j] > 0 {
-			pairs = append(pairs, field[0], shorten(field[1], width))
+			values[field.key] = shorten(field.value, width)
 		}
 	}
-	name := strings.NewReplacer(pairs...).Replace(t.Naming)
-	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(invalidFilename, r) {
-			return '_'
-		}
-		return r
-	}, name)
+	name := nameToken.ReplaceAllStringFunc(t.Naming, func(key string) string { return values[key] })
+	name = strings.Map(filenameRune, name)
 	name = strings.Trim(strings.TrimSpace(shorten(name, limit)), ". ")
 	if name == "" {
 		name = "视频"
@@ -226,5 +270,5 @@ func (t task) stem(i, height int, codec string) string {
 	if !filepath.IsLocal(name + ".mp4") {
 		name = "_" + shorten(name, limit-1)
 	}
-	return name + suffix
+	return prefix + name + suffix
 }

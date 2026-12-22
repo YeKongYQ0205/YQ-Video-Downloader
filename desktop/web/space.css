@@ -1,0 +1,276 @@
+/* One account image is reused by the home and result toolbars and settings. */
+#account.active,#account.active:enabled:is(:hover,:active){
+  width:42px;height:42px;padding:2px;border:0;border-radius:50%;background:transparent
+}
+.avatar{position:relative;overflow:hidden;flex:none;font-weight:600}
+.avatar img,.spaceHero>img,.spaceCover img{display:block;position:absolute;inset:0;width:100%;height:100%}
+.avatar img,.spaceHero>img{object-fit:cover}
+.spaceCover img{object-fit:contain;background:var(--control)}
+.avatar img{border-radius:inherit}
+.avatar.pictured>:not(img){visibility:hidden}
+#account.active .avatar{width:36px;height:36px;box-shadow:0 0 0 1px var(--edge)}
+#account.active:hover .avatar{box-shadow:0 0 0 2px var(--accent)}
+#account.active:focus-visible{outline-offset:0}
+#space{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
+.spaceTop,.spaceBody,.spaceBottom,#spaceChoice,#spaceChoice label,#spacePages,#spaceTabs,#spaceCollect{display:flex;align-items:center}
+.spaceTop{
+  flex:none;position:relative;height:52px;gap:12px;padding:0 var(--space);
+  background:var(--surface);border-bottom:1px solid var(--edge)
+}
+#spaceBack{margin-left:-9px}
+#spaceBack svg{width:21px;height:21px}
+#spaceHeading{font-size:18px;outline:none}
+#spaceTabs{position:absolute;left:50%;transform:translateX(-50%);gap:8px}
+#spaceTabs button{background:transparent;border:0;border-radius:0;color:var(--body);height:44px;padding:0 13px}
+#spaceTabs button:is(:hover,[aria-pressed=true]){color:var(--accent)}
+#spaceTabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent);font-weight:650}
+#spaceLogout{font-size:13px}
+.spaceBody{align-items:stretch;flex:1;min-height:0}
+.spaceMain{flex:1;min-width:0;display:flex;flex-direction:column}
+#spaceScroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;outline:none;scroll-padding:14px}
+#spaceGroups{
+  flex:none;width:clamp(136px,18vw,220px);flex-direction:column;align-items:stretch;
+  gap:3px;overflow-y:auto;overscroll-behavior:contain;background:var(--inset);
+  border-right:1px solid var(--edge);padding:12px 9px;scroll-padding:10px
+}
+#spaceGroups h2{font-size:12px;color:var(--muted);font-weight:500;border-top:1px solid var(--edge);margin:10px 6px 3px;padding-top:13px;text-wrap:balance}
+.spaceGroup{flex:none;border:0;padding:0 11px;justify-content:space-between;background:none;height:44px}
+.spaceGroup:hover:enabled{background:var(--hover)}
+.spaceGroup[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600;box-shadow:inset 3px 0 var(--accent)}
+.spaceGroup span,.spacePersonText strong,.spaceName h2,.spaceLine{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spaceGroup small,.spaceCategory small{font-weight:400;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.spaceGroup[aria-pressed=true] small{color:inherit}
+.spaceMessage{height:100%;padding:20px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px}
+.spaceMessage .spinner{width:28px;height:28px;border-width:3px}
+
+/* The header uses the account's own cover. Without it, keep the theme background. */
+.spaceHero{position:relative;display:flex;align-items:flex-end;min-height:clamp(152px,31vh,300px);padding:24px var(--space);background:var(--surface);border-bottom:1px solid var(--edge)}
+.spaceHero.pictured{color:white}
+.spaceHero.pictured::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#0a0c18d9,rgba(10,12,24,.35) 62%,transparent)}
+.spaceIdentity{display:flex;align-items:center;gap:19px;min-width:0;position:relative;z-index:1}
+.spaceIdentity .avatar{height:78px;width:78px;border:2px solid var(--surface);font-size:30px;background:var(--tint);color:var(--accent)}
+.spaceHero.pictured .avatar{border-color:#fffe}
+.spaceIdentityText{min-width:0}
+.spaceName{display:flex;align-items:center;gap:10px}
+.spaceName h2{font-size:23px;line-height:1.5;font-weight:650}
+.spaceName>span{padding:1px 6px;border-radius:4px;line-height:18px;font-size:12px;white-space:nowrap}
+.spaceLevel{font-weight:700;background:#ffe3bc;color:#91370c}
+.spaceVip{background:#ffdfeb;color:#a81948}
+.spaceFollow{background:var(--tint);color:var(--accent)}
+.spaceIdentity p,.spaceDetail,.spacePersonText>span,.spaceWorkTitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.spaceIdentity p{font-size:13px;max-width:min(640px,70vw);margin:4px 0;color:var(--body)}
+.spaceUID{display:flex;gap:5px;align-items:center;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.spaceUID span{user-select:text}
+.spaceCopy{width:26px;height:26px;padding:0;border:none;background:none;color:inherit;border-radius:5px}
+.spaceCopy svg{width:15px;height:15px}
+.spaceHero.pictured :is(p,.spaceUID){color:#fff}
+.spaceHero.pictured .spaceCopy:enabled:hover{background:#fff3;color:white}
+.spaceProfile{max-width:1170px;margin:0 auto;padding:0 var(--space)}
+.spaceStats,.spaceLinks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.spaceStats{padding:clamp(12px,3vh,28px) 0}
+.spaceLinks{border-top:1px solid var(--edge);padding:clamp(17px,3.5vh,32px) 0;row-gap:clamp(14px,2.9vh,26px)}
+.spaceStat,.spaceShortcut{display:flex;height:auto;min-width:0;flex-direction:column;align-items:center;justify-content:center;border:0;background:none;padding:13px 6px;gap:6px;color:var(--body)}
+.spaceStat strong{font-size:20px;line-height:1.3;font-weight:620;color:var(--ink);font-variant-numeric:tabular-nums}
+.spaceStat span{font-size:13px;color:var(--muted)}
+.spaceShortcut{gap:11px;font-size:15px}
+.spaceShortcut svg{width:30px;height:30px;stroke-width:1.65;color:var(--accent)}
+button.spaceStat:hover:enabled,.spaceShortcut:hover:enabled{background:var(--tint);color:var(--accent)}
+button.spaceStat:hover :is(strong,span){color:var(--accent)}
+.spaceRetry{display:flex;margin:0 auto}
+.creator .spaceHero{min-height:clamp(134px,22vh,260px);padding-block:15px}
+.creator .spaceStats{grid-template-columns:repeat(5,minmax(0,1fr));padding:8px 0}
+.creator .spaceStat{padding:7px 0;gap:3px}
+.creator .spaceStat strong{font-size:18px}
+#spaceHeading{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.spaceTop .actions span{display:none}
+.withUploads .spaceTop .square:not(#spaceBack){width:auto;padding-inline:10px}
+.withUploads .spaceTop .actions span{display:inline;font-size:13px}
+.withUploads #spaceScroll{scroll-padding-top:62px}
+.spaceLibrary{--filters:clamp(310px,32vw + 128px,560px);--pad:clamp(16px,2.2vw,28px);--rail:48px}
+.creator .spaceLibrary{border-top:1px solid var(--edge)}
+.spacePublications{padding:0 var(--pad);height:var(--rail);display:flex;align-items:center;gap:9px;font-size:17px;font-weight:640}
+.spacePublications span{font-size:14px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+/* The filters share the title row at the top. As it scrolls away, they
+   remain beside the pinned category tabs without rebuilding the controls. */
+.spaceFilters{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:3;height:var(--rail);width:var(--filters);margin:0 var(--pad) calc(-1 * var(--rail)) auto}
+.spaceFilters .filter{position:relative;flex:1;min-width:0;gap:2px;padding-left:1px;height:32px;background:var(--surface)}
+.spaceSuggestions{
+  position:absolute;top:calc(100% + 6px);inset-inline:-1px;
+  padding:5px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--edge);border-radius:10px;
+  background:var(--surface);color:var(--ink);box-shadow:0 10px 28px #0003
+}
+.spaceSuggestion,.spaceSuggestions p{padding:7px 10px;line-height:22px}
+.spaceSuggestion{
+  display:grid;grid-template-columns:minmax(0,max-content) max-content minmax(0,1fr);
+  cursor:pointer;white-space:nowrap;overflow:hidden;border-radius:5px
+}
+.spaceSuggestion>*{overflow:hidden;text-overflow:ellipsis}
+.spaceSuggestion[aria-selected=true]{background:var(--hover)}
+.spaceSuggestions p{font-size:13px}
+.spaceSuggestion mark,.spaceWorkTitle mark{color:var(--accent);background:none;font-weight:650}
+.spaceFind,.spaceFind:enabled:hover{height:28px;width:30px;padding:0;flex:none;border:0;background:none;color:var(--muted)}
+.spaceFind:enabled:hover{color:var(--accent)}
+.spaceFind svg{width:17px;height:17px}
+#spaceOrder{font-size:13px;height:32px;padding:0 10px;flex:none}
+.spaceRail{position:sticky;top:0;z-index:2;background:var(--bg);height:var(--rail);padding:0 calc(var(--filters) + var(--pad) + 12px) 0 var(--pad);box-shadow:inset 0 -1px var(--edge)}
+.spaceCategories{display:flex;align-items:stretch;position:relative;overflow-x:auto;scrollbar-width:thin;gap:clamp(12px,2.1vw,28px);height:100%}
+.spaceCategory,.spaceCategory:enabled:hover{flex:none;height:auto;padding:0 3px;background:none;border:none;border-radius:0;gap:7px}
+.spaceCategory:focus-visible{outline-offset:-3px}
+.spaceCategory:enabled:hover,.spaceCategory[aria-pressed=true]{color:var(--accent)}
+.spaceCategory[aria-pressed=true]{font-weight:650;box-shadow:inset 0 -2px var(--accent)}
+.spaceCategory[aria-pressed=true] small{color:inherit}
+.spaceGallery .spaceMessage{min-height:160px}
+.spaceGallery:has(.spinner){min-height:100vh}
+.spaceGallery .spaceWorks{grid-template-columns:repeat(4,minmax(0,1fr))}
+
+/* Each title is an independent button. Only the cover changes selection. */
+.spaceWorks,.spacePeople{display:grid;align-content:start;gap:22px clamp(15px,1.8vw,25px);padding:20px clamp(16px,2.2vw,28px)}
+.spaceWorks{grid-template-columns:repeat(4,minmax(0,1fr))}
+.spaceWork,.spaceCaption{min-width:0}
+.spaceWork{display:flex;flex-direction:column;gap:8px}
+/* Geometry belongs to the layout, never to the hover or selection state. */
+.spaceCover{
+  position:relative;overflow:hidden;border:none;padding:0;width:100%;height:auto;aspect-ratio:16/9;
+  flex:none;border-radius:8px
+}
+.spaceCover,.spaceCover:enabled:is(:hover,:active){background:var(--control);color:var(--muted)}
+.spaceCover>svg{width:29px;height:29px;stroke-width:1.4}
+.spaceCover::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none}
+.spaceCover:enabled:hover::after{background:#0001;box-shadow:inset 0 0 0 2px var(--accent)}
+.spaceCover[aria-pressed=true]::after{background:#1b101a38;box-shadow:inset 0 0 0 3px var(--brand)}
+.spaceCover:focus-visible{outline-offset:3px}
+.spaceTick,.spaceTime,.spaceSaved{position:absolute;z-index:1;color:white;background:#10131fd6;line-height:1}
+.spaceSaved{display:flex;align-items:center;gap:3px;top:7px;right:7px;padding:4px 6px;border-radius:4px;font-size:12px;font-weight:500}
+.spaceSaved svg{width:14px;height:14px;stroke-width:2.5}
+.spaceSaved{max-width:calc(100% - 12px);font-variant-numeric:tabular-nums;white-space:nowrap;pointer-events:none}
+.subscriptions .spaceSaved{top:auto;bottom:6px;right:5px;padding:4px 5px;flex-wrap:wrap;white-space:normal;line-height:1.3;justify-content:center}
+.spaceTick{display:none;place-items:center;top:8px;left:8px;width:22px;height:22px;border:1.5px solid #fff;border-radius:6px}
+.spaceCover:enabled:is(:focus-visible,:hover) .spaceTick,.spaceCover[aria-pressed=true] .spaceTick{display:grid}
+.spaceCover[aria-pressed=true] .spaceTick{background:var(--primary)}
+.spaceTick svg{width:16px;height:16px;stroke-width:2.5}
+.spaceCover[aria-pressed=false] .spaceTick svg{visibility:hidden}
+.spaceTime{right:7px;bottom:7px;border-radius:4px;padding:4px 6px;font-size:12px;font-variant-numeric:tabular-nums}
+.spaceCaption{display:flex;flex:1;flex-direction:column;align-items:flex-start;gap:5px}
+.spaceWorkTitle{
+  max-width:100%;width:100%;height:auto;line-height:1.45;text-align:left;white-space:normal;
+  font-size:14px;font-weight:550;background:transparent;border:0;border-radius:2px;padding:0;color:var(--ink)
+}
+.spaceWorkTitle:enabled:is(:hover,:active),.spaceAuthor:enabled:hover{background:transparent;color:var(--accent)}
+.spaceDetail,.spaceLine{max-width:100%;font-size:12px;line-height:1.55}
+.spaceDetail{color:var(--body)}
+:is(.favorites,.spaceGallery,.feed,.updates) .spaceCaption{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:2.9em;align-content:start;font-size:14px}
+.spacePeople{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;padding:12px}
+.spacePerson,.spaceAuthor{justify-content:flex-start;border:0;background:transparent;padding:0;max-width:100%;height:auto;text-align:left}
+.spacePerson{gap:14px;padding:13px 14px;min-height:88px}
+.spaceAuthor{margin-top:auto;border-radius:4px;font-size:12px;color:var(--muted);height:24px}
+.spaceAuthor:enabled:hover{background:transparent}
+.spacePerson .avatar{width:58px;height:58px;font-size:21px}
+.spaceAuthor .avatar{width:21px;height:21px;font-size:11px}
+.spacePersonText{min-width:0;display:flex;flex-direction:column;gap:4px}
+.spacePersonText strong{font-weight:500}
+.spacePerson .spacePersonText strong{font-size:15px;color:var(--ink)}
+.spacePerson:enabled:hover strong{color:var(--accent)}
+.spacePersonText>span{font-size:13px;font-weight:400;white-space:normal;color:var(--muted)}
+.subscriptions .spaceWorks{grid-template-columns:repeat(3,minmax(0,1fr));gap:21px}
+.subscriptions .spaceWork,.history .spaceWork,.later .spaceWork{flex-direction:row;gap:14px}
+.subscriptions .spaceCover{width:clamp(90px,10.3vw,131px);flex:none;align-self:flex-start;aspect-ratio:3/4}
+.subscriptions .spaceCaption{padding:2px 0 4px}
+.subscriptions .spaceDetail{margin-bottom:auto}
+.subscriptions .spaceWorkTitle,.history .spaceWorkTitle,.later .spaceWorkTitle{font-size:15px;font-weight:600}
+.history .spaceWorks,.later .spaceWorks{display:flex;flex-direction:column;gap:0;padding-block:3px}
+.history .spaceWork,.later .spaceWork{border-bottom:1px solid var(--edge);padding:15px 0;gap:20px}
+.history .spaceCover,.later .spaceCover{width:clamp(147px,19vw,222px);align-self:flex-start;flex:none}
+:is(.history,.later) .spaceCaption{align-self:stretch;padding-block:2px}
+:is(.history,.later) .spaceLine{font-size:13px}
+:is(.history,.later) .spaceAuthor{font-size:13px;height:28px}
+:is(.history,.later) .spaceAuthor .avatar{height:24px;width:24px}
+
+.spaceBottom,#spaceCollect{
+  min-height:61px;flex:none;justify-content:space-between;gap:12px;padding:9px clamp(12px,1.8vw,22px);
+  border-top:1px solid var(--edge);background:var(--surface);white-space:nowrap;font-size:13px
+}
+#spaceChoice{gap:10px}
+#spaceChoice label{gap:7px;cursor:pointer}
+#spaceCount{font-size:12px;color:var(--muted)}
+#spacePages{gap:7px;margin:0 auto;color:var(--muted)}
+#spaceJump{display:none}
+#spacePage{background:var(--inset);border:1px solid var(--line);border-radius:6px;width:48px;height:32px;text-align:center;color:var(--ink)}
+#spacePage:read-only{border:0;background:transparent;width:25px}
+#spacePrev svg{transform:rotate(180deg)}
+#spacePages button{height:32px;width:32px}
+#spaceNumbers{display:flex;align-items:center;gap:3px}
+#spaceNumbers button{width:auto;min-width:32px;border:0;padding-inline:6px;background:none;color:var(--body);font-variant-numeric:tabular-nums}
+#spaceNumbers button:enabled:hover{color:var(--accent);background:var(--tint)}
+#spaceNumbers button[aria-current=page]{background:var(--primary);color:white}
+@media(min-width:981px){
+  #spaceNumbers:not([hidden])~#spacePageCount,#spaceNumbers:not([hidden],.withJump)~#spacePage{display:none}
+  #spaceNumbers.withJump:not([hidden])~#spaceJump{display:block;order:1;margin-left:8px}
+  #spaceNumbers.withJump:not([hidden])~#spacePage{order:2}
+}
+@media(max-width:980px){
+  #spaceNumbers{display:none}
+}
+#spaceDownloads{margin-left:0}
+#spaceDownloads button{height:36px;padding:0 13px}
+#spaceCollect{justify-content:center}
+@media(min-width:1220px){
+  .spaceWorks{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .spaceHero{min-height:clamp(220px,34vh,315px)}
+}
+@media(max-width:935px){
+  .spaceWorks,.spaceGallery .spaceWorks{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .subscriptions .spaceWorks{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .spacePerson{gap:10px;padding:11px 9px;min-height:76px}
+  .spacePerson .avatar{width:50px;height:50px}
+  .spacePeople{gap:4px 9px;padding:9px}
+  .spaceBottom,#spaceChoice,#spacePages,#spaceDownloads{gap:6px}
+  #spaceDownloads button{padding-inline:10px}
+}
+@media(max-width:810px){
+  #spaceGroups{padding-inline:6px}
+  .spaceGroup{padding-inline:8px;height:40px;font-size:13px}
+  .spaceTop{height:48px;gap:8px}
+  .spaceTop .actions{gap:6px}
+  .spaceHero{min-height:140px;padding-block:17px}
+  .spaceIdentity .avatar{width:62px;height:62px}
+  .spaceIdentity{gap:14px}
+  .spaceName h2{font-size:20px}
+  .spaceLibrary{--pad:14px;--rail:44px}
+  .spaceFilters{gap:6px}
+  .spaceSuggestion{font-size:13px;padding-inline:8px}
+  #spaceOrder{padding-inline:7px}
+  .spaceCategory{gap:5px;font-size:13px}
+  .spaceStats,.spaceLinks{padding-block:12px}
+  .spaceStat,.spaceShortcut{padding:10px 0}
+  .spaceStat strong{font-size:18px}
+  .spaceStat span{font-size:12px}
+  .spaceShortcut{font-size:14px;gap:8px}
+  .spaceShortcut svg{width:25px;height:25px}
+  .spaceBottom{min-height:54px;padding:7px 10px;font-size:12px}
+  #spaceChoice{flex-direction:column;gap:1px}
+  #spaceChoice label{gap:4px}
+  #spacePages{gap:4px}
+  #spacePage{width:38px}
+  #spaceDownloads button{padding-inline:8px}
+  .spacePeople{grid-template-columns:1fr}
+  .spaceWorks{gap:16px 13px;padding:14px}
+  .spaceCaption{gap:4px}
+  .spaceWorkTitle,:is(.favorites,.spaceGallery,.feed,.updates) .spaceCaption{font-size:13px}
+}
+@media(max-width:680px){
+  .spaceWorks,.spaceGallery .spaceWorks{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #spaceGroups{width:128px}
+  .spaceBottom{padding-inline:7px}
+  .subscriptions .spaceWork,.history .spaceWork,.later .spaceWork{gap:10px}
+  .subscriptions .spaceCaption{padding-block:0}
+  .subscriptions .spaceWorkTitle{font-size:14px}
+  .spaceSaved{top:5px;right:5px;font-size:11px;padding:3px 4px}
+}
+@media(max-height:540px){
+  .spaceHero,.creator .spaceHero{min-height:120px;padding-block:11px}
+  .spaceStats,.spaceLinks{padding-block:7px;row-gap:7px}
+  .spaceStat,.spaceShortcut{padding-block:6px}
+  .spaceShortcut{gap:7px;font-size:14px}
+  .spaceShortcut svg{width:25px;height:25px}
+  .creator .spaceStats{padding-block:5px}
+}

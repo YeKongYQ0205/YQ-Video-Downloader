@@ -22,24 +22,20 @@ type attachmentTrack struct {
 	auto           bool
 }
 
+// 下载选项、历史回执和附件文件名共用同一份字幕语言表。
+var subtitleLabels = map[string]string{
+	"auto": "字幕", "zh-Hans": "简体中文字幕", "zh-Hant": "繁体中文字幕",
+	"en": "英语字幕", "ja": "日语字幕", "ko": "韩语字幕",
+}
+
 func attachmentLabel(kind string) string {
 	switch kind {
 	case "cover":
 		return "封面"
-	case "zh-Hans":
-		return "简体中文字幕"
-	case "zh-Hant":
-		return "繁体中文字幕"
-	case "en":
-		return "英语字幕"
-	case "ja":
-		return "日语字幕"
-	case "ko":
-		return "韩语字幕"
-	case "auto":
-		return "字幕"
+	case "caption":
+		return "文案"
 	}
-	return ""
+	return subtitleLabels[kind]
 }
 
 func (s *attachmentSource) addTracks(groups map[string][]attachmentTrack, auto bool) {

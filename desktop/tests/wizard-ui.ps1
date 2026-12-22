@@ -79,7 +79,7 @@ namespace YQTest {
             if (!PostMessageW(Find(label),245,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Cannot click "+label);
         }
         public void CheckDataOptions(bool keep) {
-            foreach (var name in new[]{"清除个人设置（含下载预设和默认保存位置）","清除下载历史记录（含查重记录和最近保存位置）","清除本机 YQ 中 bilibili 和抖音的登录信息"}) {
+            foreach (var name in new[]{"清除个人设置（含下载选项和默认保存位置）","清除下载历史记录（含查重记录和最近保存位置）","清除本机 YQ 中 bilibili 和抖音的登录信息"}) {
                 var box=Find(name);
                 if (TreeMessage(box,0xF0,0,IntPtr.Zero)!=(IntPtr)1) throw new Exception("Wrong default: "+name);
                 if (!keep) continue;

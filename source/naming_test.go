@@ -117,6 +117,24 @@ func TestNamingOriginalEpisodeAndCodec(t *testing.T) {
 	}
 }
 
+func TestTitleBoundariesAndLiteralTemplateText(t *testing.T) {
+	full := strings.Repeat("镜", 119) + "📷"
+	for input, want := range map[string]string{
+		" \t作品\u200b一\n ": "作品 一",
+		full:              full,
+		full + "尾":        strings.Repeat("镜", 119) + "…",
+		"\xff标题":          "�标题",
+	} {
+		if got := cleanTitle(input); got != want {
+			t.Fatalf("cleanTitle(%q) = %q, want %q", input, got, want)
+		}
+	}
+	job := task{Naming: "{标题}-{标题}-{集号}-{作者}", Names: []nameFields{{Title: "{作者}/$1", Author: "小林", Episode: "3"}}}
+	if got := job.stem(0, 0, ""); got != "{作者}_$1-{作者}_$1-3-小林" {
+		t.Fatal("a replacement was interpreted as a template", got)
+	}
+}
+
 func TestNamingSanitizeAndParts(t *testing.T) {
 	for _, template := range []string{`..\{标题}`, "{格式}", "{标题}{", "{标题}}", "a:b", "{标题}\n{画质}", "%(title)s", "...", "{剧名}*", strings.Repeat("字", 81)} {
 		if validNaming(template) {
@@ -151,6 +169,81 @@ func TestNamingSanitizeAndParts(t *testing.T) {
 	}
 }
 
+func TestBatchNumbering(t *testing.T) {
+	c := videoCatalog{id: "id", rows: []candidate{
+		{target: videoTarget{url: "https://example.test/1"}, item: itemView{Title: "晴空"}},
+		{target: videoTarget{url: "https://example.test/2"}, item: itemView{Title: "海边"}},
+	}}
+	var on, off request
+	if json.Unmarshal([]byte(`{"id":"id","selected":[1,2],"autoNumber":true}`), &on) != nil ||
+		json.Unmarshal([]byte(`{"id":"id","selected":[1,2],"autoNumber":false}`), &off) != nil {
+		t.Fatal("bad numbering requests")
+	}
+	if job, ok := c.selection(on); !ok || job.Naming != "" {
+		t.Fatal("default numbered downloads must keep the original naming path")
+	}
+	check := func(r request, want string) {
+		t.Helper()
+		job, ok := c.selection(r)
+		raw, err := json.Marshal(job)
+		var restored task
+		if !ok || err != nil || json.Unmarshal(raw, &restored) != nil || !restored.validSelection() || len(restored.Names) != len(r.Selected) {
+			t.Fatalf("missing naming state for %q", want)
+		}
+		if got := restored.stem(len(restored.Names)-1, 0, ""); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	for _, mode := range []string{"", "audio", "extras"} {
+		r := off
+		r.Mode, r.Cover = mode, true
+		check(r, "海边")
+	}
+	for _, r := range []request{on, off} {
+		r.Naming = "{标题}_{序号}"
+		check(r, "海边_02")
+	}
+	custom := on
+	custom.Naming = "片名-{标题}"
+	check(custom, "02 - 片名-海边")
+	check(custom.without([]int{1}), "片名-海边")
+	check(request{ID: c.id, Selected: []int{1, 2}, Naming: custom.Naming}, "片名-海边")
+	extras := on
+	extras.Mode, extras.Cover = "extras", true
+	check(extras, "02 - 海边")
+	c.rows[1].item.Title = "晴空"
+	check(off, "晴空 (2)")
+	c.rows[1].item.Title = strings.Repeat("长", 110)
+	custom.Naming = strings.Repeat("字", 76) + "{标题}"
+	if job, ok := c.selection(custom); !ok || !strings.HasPrefix(job.stem(1, 0, ""), "02 - ") || len([]rune(job.stem(1, 0, ""))) > 90 {
+		t.Fatal("numbering broke template or file name length limits")
+	}
+}
+
+func TestDuplicateSuffixesByName(t *testing.T) {
+	c := videoCatalog{id: "group"}
+	r := request{ID: c.id, Naming: "{标题}"}
+	for i, title := range []string{"其他", "夏日", "海边", "夏日", "海边", "夏日", "秋色", "秋色", "秋色 (1)"} {
+		c.rows = append(c.rows, candidate{target: videoTarget{url: "https://example.test/" + strconv.Itoa(i)}, item: itemView{Title: title}})
+		r.Selected = append(r.Selected, i+1)
+	}
+	b, ok := c.selection(r)
+	raw, err := json.Marshal(b)
+	var restored task
+	if !ok || err != nil || json.Unmarshal(raw, &restored) != nil || !restored.validSelection() {
+		t.Fatal("restoring duplicate suffixes")
+	}
+	for i, want := range []string{"其他", "夏日 (1)", "海边 (1)", "夏日 (2)", "海边 (2)", "夏日 (3)", "秋色 (2)", "秋色 (3)", "秋色 (1)"} {
+		if got := restored.stem(i, 0, ""); got != want {
+			t.Errorf("file %d: got %q want %q", i, got, want)
+		}
+	}
+	// A resumed checkpoint must still address a file named by the previous version.
+	if json.Unmarshal([]byte(`{"title":"旧版","episode":"2","numbered":true}`), &restored.Names[0]) != nil || restored.stem(0, 0, "") != "旧版 (01)" {
+		t.Fatal("legacy numbered filename changed")
+	}
+}
+
 func TestNamedFileFromDirectVideo(t *testing.T) {
 	bin := os.Getenv("VB_BIN")
 	if bin == "" {
@@ -179,6 +272,33 @@ func TestNamedFileFromDirectVideo(t *testing.T) {
 	if !e.ok || err != nil || string(want) != string(got) || p.verifiedCount(b, 0) != 1 {
 		t.Fatal("unexpected name or bytes", e.ok, e.state.Message, err)
 	}
+	t.Run("batch-without-numbers", func(t *testing.T) {
+		dir, _ := parallelFixture(t)
+		dir.bin = bin
+		catalog := videoCatalog{id: "two", rows: []candidate{
+			{target: videoTarget{url: srv.URL + "/one.mp4"}, item: itemView{Title: "夏日"}},
+			{target: videoTarget{url: srv.URL + "/two.mp4"}, item: itemView{Title: "海边"}},
+			{target: videoTarget{url: srv.URL + "/three.mp4"}, item: itemView{Title: "夏日"}},
+		}}
+		var r request
+		if json.Unmarshal([]byte(`{"id":"two","selected":[1,2,3],"autoNumber":false}`), &r) != nil {
+			t.Fatal("invalid request")
+		}
+		job, valid := catalog.selection(r)
+		if !valid {
+			t.Fatal("rejected batch")
+		}
+		job.Concurrency = 2
+		if result := runBatchTest(t, dir, job, attempt); !result.ok {
+			t.Fatal("batch failed", result.state.Message)
+		}
+		for i, name := range []string{"夏日 (1).mp4", "海边.mp4", "夏日 (2).mp4"} {
+			media, err := os.ReadFile(filepath.Join(dir.out(job), name))
+			if err != nil || string(media) != string(want) || dir.verifiedCount(job, i) != 1 {
+				t.Fatal("unexpected unnumbered file", name, err)
+			}
+		}
+	})
 }
 
 // 1000 行的预检不能在桌面窗口等待时反复分配大型替换器。长标题仍要保留集号和技术参数。

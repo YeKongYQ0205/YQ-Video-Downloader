@@ -32,12 +32,16 @@ func newBatchManager(base locations, ctx context.Context, send func(view)) *batc
 }
 
 func (m *batchManager) publish(b *batchJob, reply string) {
-	s := b.state.forPage(b.page)
+	s := b.state
+	if b.page > 0 && b.page != s.Page {
+		s = s.forPage(b.page)
+	}
 	if s.Page > 0 {
 		b.page = s.Page
 	}
 	s.ID, s.Batch, s.Reply, s.Running = b.task.ID, b.task.Batch, reply, m.running
 	s.Quality = b.task.Quality
+	s.Caption = b.task.Caption
 	if reply == "startSelected" {
 		s.Skipped = b.task.skipped
 	}
@@ -68,6 +72,12 @@ func (m *batchManager) restore() string {
 		m.serial = max(m.serial, b.task.Batch)
 		m.jobs[b.task.ID] = b
 		b.state = b.paths.batchView(b.task, "paused")
+		if b.paths.cancelled(b.task.ID) {
+			// 清理被占用的文件时退出过。不得再把用户取消的批次恢复为下载任务。
+			b.cleanupTo = "removed"
+			m.clear(b, "removed", "restore")
+			continue
+		}
 		m.stopped(b, "restore")
 	}
 	return warning
@@ -113,7 +123,7 @@ func (m *batchManager) clear(b *batchJob, target, reply string) {
 			m.send(view{Status: "note", ID: b.task.ID, Reply: "history", Running: m.running, Message: historyWarning})
 		}
 	}
-	if err := b.paths.cleanup(); err != nil {
+	if err := b.paths.finishBatch(b.task, target == "removed"); err != nil {
 		b.cleanupTo = target
 		b.state = b.paths.batchView(b.task, "cleanup")
 		b.state.Completed = saved
@@ -123,26 +133,35 @@ func (m *batchManager) clear(b *batchJob, target, reply string) {
 	}
 	b.cleanupTo = ""
 	if target != "done" {
-		m.forget(b, reply, "本批下载已取消，已保存的文件会保留。")
+		m.forget(b, reply, "已取消本批下载并清理未完成的任务，已保存的文件会保留。")
 		return
 	}
 	b.state = view{Status: "done", ID: b.task.ID, Folder: b.paths.out(b.task), Links: len(b.task.URLs),
 		Completed: saved, Notify: b.task.Notify, Finished: b.task.finishedLinks(), Removed: b.task.removedCount()}
 	m.publish(b, reply)
 	// Only the receipt and output path are needed for this window's history.
-	b.task = task{ID: b.task.ID, Batch: b.task.Batch, Quality: b.task.Quality, Mode: b.task.Mode, Codec: b.task.Codec, Cover: b.task.Cover, Subtitles: b.task.Subtitles}
+	b.task = task{ID: b.task.ID, Batch: b.task.Batch, Quality: b.task.Quality, Mode: b.task.Mode, Codec: b.task.Codec, Cover: b.task.Cover, Caption: b.task.Caption, Subtitles: b.task.Subtitles}
 }
 
 func (m *batchManager) stopped(b *batchJob, reply string) {
 	b.state.Completed, _ = b.paths.verifyFinished(&b.task)
-	b.task.showStopped(&b.state, b.state.knownItems())
+	b.task.showStopped(&b.state, nil, b.paths)
 	switch {
 	case b.state.Removed == len(b.task.URLs):
 		m.clear(b, "removed", reply)
 	case len(b.state.Finished)+b.state.Removed == len(b.task.URLs) && b.state.Completed > 0:
 		m.clear(b, "done", reply)
 	default:
+		m.retryRemoved(b)
 		m.publish(b, reply)
+	}
+}
+
+// 仅在所有写入者都停止后，才可同时处理多个已移除项。
+func (m *batchManager) retryRemoved(b *batchJob) {
+	if b.task.removedCount() > 0 && b.paths.clearRemoved(b.task, 0) != nil {
+		m.send(view{Status: "note", ID: b.task.ID, Reply: "cleanup", Running: m.running,
+			Message: "已移除下载项。部分临时文件暂时无法清理，将在重新打开或本批结束时重试。"})
 	}
 }
 
@@ -174,16 +193,39 @@ func (m *batchManager) command(req request) {
 		} else {
 			m.publish(b, action)
 		}
+	case action == "prioritize":
+		queued := false
+		if q := b.state.queue; b.cancel != nil && q != nil {
+			for _, entry := range q.waiting {
+				if entry.link == req.Link && (entry.row == nil || entry.row.Status == "queued") {
+					queued = true
+					break
+				}
+			}
+		}
+		if !queued {
+			note("仅排队中的项目可以置顶。")
+			return
+		}
+		select {
+		case b.task.controls <- itemControl{Link: req.Link, Priority: true}:
+			b.page = 1
+			m.publish(b, action)
+		default:
+			note("操作过于频繁，请稍后再试。")
+		}
 	case action == "pauseItem" || action == "resumeItem" || action == "removeItem":
 		i, remove := req.Link-1, action == "removeItem"
 		switch {
 		case req.Link < 1 || req.Link > b.state.Links:
 			note("此下载项已失效。")
+		case req.Picture != 0 && (action != "resumeItem" || req.Picture < 1 || req.Picture > b.task.details(i).ImageCount || !b.task.album(i)):
+			note("图片序号已失效，请重新核对。")
 		case remove && !req.Confirmed:
 			note("请先确认要删除的下载项。")
 		case b.cancel != nil:
 			select {
-			case b.task.controls <- itemControl{Link: req.Link, Pause: action == "pauseItem", Remove: remove}:
+			case b.task.controls <- itemControl{Link: req.Link, Pause: action == "pauseItem", Remove: remove, Picture: req.Picture}:
 				m.publish(b, action)
 			default:
 				note("操作过于频繁，请稍后再试。")
@@ -195,10 +237,10 @@ func (m *batchManager) command(req request) {
 				note("无法保存任务变更，请重试。")
 				return
 			}
-			b.paths.clearInput(b.task, i)
 			m.stopped(b, action)
 		case action == "resumeItem":
 			b.task.resumeOnly(req.Link)
+			b.task.retryLink, b.task.retryPicture = req.Link, req.Picture
 			m.launch(b, action)
 		default:
 			m.publish(b, action)
@@ -263,7 +305,8 @@ func (m *batchManager) receive(ev event) {
 		} else {
 			b.state.Status = "failed"
 		}
-		b.task.showStopped(&b.state, last)
+		b.task.showStopped(&b.state, last, b.paths)
+		m.retryRemoved(b)
 		m.publish(b, "")
 	}
 }
@@ -287,9 +330,9 @@ func (m *batchManager) shutdown() {
 		}
 		b.cancel = nil
 		m.running--
-		if ev.ok || b.stop == "cancel" {
+		if ev.ok || b.stop == "cancel" || ev.end.removedCount() == len(ev.end.URLs) {
 			_ = b.paths.history().remember(*ev.end)
-			_ = b.paths.cleanup()
+			_ = b.paths.finishBatch(*ev.end, !ev.ok)
 		}
 	}
 }

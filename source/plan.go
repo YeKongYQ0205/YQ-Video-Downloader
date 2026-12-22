@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 )
@@ -22,27 +23,27 @@ func (req request) reply(plan downloadPlan) view {
 }
 
 func (req request) without(links []int) request {
+	req.Formats, req.AudioTracks = maps.Clone(req.Formats), maps.Clone(req.AudioTracks)
 	skip := make(map[int]bool, len(links))
 	for _, n := range links {
 		skip[n] = true
+		delete(req.Formats, n)
+		delete(req.AudioTracks, n)
 	}
-	picked, formats, tracks := req.Selected, req.Formats, req.AudioTracks
-	req.Selected = nil
-	req.Formats = map[int]int{}
-	req.AudioTracks = map[int]int{}
-	for _, n := range picked {
-		if skip[n] {
-			continue
-		}
-		req.Selected = append(req.Selected, n)
-		if option, ok := formats[n]; ok {
-			req.Formats[n] = option
-		}
-		if track, ok := tracks[n]; ok {
-			req.AudioTracks[n] = track
-		}
-	}
+	req.Selected = slices.DeleteFunc(slices.Clone(req.Selected), func(n int) bool { return skip[n] })
 	return req
+}
+
+// 查重结果按编号升序且不重复。只向后查找，同时拒绝逆序、重复和未知编号。
+func validSkip(links, skip []int) bool {
+	for _, n := range skip {
+		i := slices.Index(links, n)
+		if i < 0 {
+			return false
+		}
+		links = links[i+1:]
+	}
+	return true
 }
 
 // 先核对历史快照，再接受逐项选择。未确认的不同规格或旧记录必须交回用户决定。
@@ -71,13 +72,7 @@ func (result *downloadPlan) decide(req request) []int {
 					return links
 				}
 			case "partial":
-				if req.Revision != "" && slices.IsSorted(req.Skip) && len(req.Skip) <= len(links) {
-					for i, n := range req.Skip {
-						if i > 0 && req.Skip[i-1] == n || !slices.Contains(links, n) {
-							result.Confirm = true
-							return nil
-						}
-					}
+				if req.Revision != "" && validSkip(links, req.Skip) {
 					return req.Skip
 				}
 			}

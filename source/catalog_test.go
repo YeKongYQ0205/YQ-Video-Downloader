@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -147,6 +148,82 @@ func TestCatalogCollection(t *testing.T) {
 	}
 }
 
+func TestCatalogDouyinLiveShareAndRoom(t *testing.T) {
+	const current = "9876543210123456789"
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = liveTransportFunc(func(r *http.Request) (*http.Response, error) {
+		switch raw := r.URL.String(); raw {
+		case dyReflowBase + "123", dyReflowBase + current:
+			data, _ := json.Marshal([]any{1, fmt.Sprintf(`d:["$","$L",null,{"data":{"room":{"idStr":"%s","owner":{"webRid":"321"}}}}]`, strings.TrimPrefix(raw, dyReflowBase))})
+			return liveResponse("<script>self.__rsc_f.push(" + string(data) + ")</script>"), nil
+		case dyLiveBase + "321":
+			return liveResponse(livePage("321", 2, `{"flv_pull_url":{"HD1":"https://pull.douyincdn.com/live.flv"}}`)), nil
+		default:
+			t.Fatal("unexpected request")
+			return nil, context.Canceled
+		}
+	})
+	read := func(raw, label string) inspection {
+		t.Helper()
+		g := inspect(t.Context(), locations{}, videoTarget{url: raw}, true, "")
+		if len(g.rows) != 1 || g.rows[0].target.url != dyLiveBase+"321" {
+			t.Fatalf("missing room for %s", label)
+		}
+		g.rows[0].item.Title = label // Distinguish which lookup supplied the final card.
+		return g
+	}
+	stale := read(dyReflowBase+"123", "old")
+	direct := read(dyLiveBase+"321", "direct")
+	share := read(dyReflowBase+current, "share")
+	for _, tc := range []struct {
+		name   string
+		groups []inspection
+		want   string
+	}{
+		{"old then room", []inspection{stale, direct}, "direct"},
+		{"room then old", []inspection{direct, stale}, "direct"},
+		{"old only", []inspection{stale}, "old"},
+		{"two old shares", []inspection{stale, stale}, "old"},
+		{"two valid links", []inspection{share, direct}, "share"},
+		{"two valid links reversed", []inspection{direct, share}, "direct"},
+		{"old and current shares", []inspection{stale, share}, "share"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := videoCatalog{id: "live", phase: "searching", total: len(tc.groups), groups: make([]inspection, len(tc.groups))}
+			for i := len(tc.groups) - 1; i >= 0; i-- {
+				c.receive(inspectionUpdate{i, tc.groups[i]}, func(view) {})
+			}
+			if len(c.rows) != 1 || c.rows[0].item.Link != 1 || c.rows[0].item.Title != tc.want {
+				t.Fatalf("wrong room count, order or source: %+v", c.rows)
+			}
+			m := liveManager{catalog: &c}
+			row := m.row(c.id, 1)
+			if tc.want == "old" {
+				if row != nil || c.rows[0].item.LiveState != "changed" || len(c.rows[0].item.LiveQualities) != 0 {
+					t.Fatal("stale share enabled a different broadcast")
+				}
+			} else if row == nil || row.liveSession != current || len(row.LiveQualities) != 1 || row.Message != "" {
+				t.Fatal("current broadcast is not available for recording")
+			}
+		})
+	}
+	t.Run("other rooms and restrictions", func(t *testing.T) {
+		card := func(platform, id, problem string) inspection {
+			return liveInfo{liveRoom: liveRoom{platform, id}, problem: problem, session: current}.inspection()
+		}
+		c := videoCatalog{groups: []inspection{
+			card(liveBili, "321", "changed"), stale, card(liveDouyin, "654", "denied"),
+			direct, card(liveBili, "321", ""), card(liveDouyin, "654", ""),
+		}}
+		c.combine()
+		if len(c.rows) != 3 || c.rows[0].item.Source != liveBili || c.rows[0].item.LiveState != "changed" ||
+			c.rows[1].item.Link != 2 || c.rows[1].item.Title != "direct" || c.rows[2].item.LiveState != "denied" {
+			t.Fatal("replacement changed row order, another platform, or an access restriction")
+		}
+	})
+}
+
 func TestCatalogLargeBatch(t *testing.T) {
 	c := videoCatalog{id: "many", phase: "searching", total: 1, groups: make([]inspection, 1)}
 	var rows []candidate
@@ -269,6 +346,7 @@ func TestCatalogLocalDownloadOnlySelected(t *testing.T) {
 	p, _ := parallelFixture(t)
 	p.bin = bin
 	var first, second atomic.Int32
+	clip := fastStartFixture(t, "320x180")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.RequestURI() {
 		case "/list?page=4":
@@ -277,7 +355,7 @@ func TestCatalogLocalDownloadOnlySelected(t *testing.T) {
 		case "/first.mp4?part=1", "/second.mp4?part=2":
 			w.Header().Set("Content-Type", "video/mp4")
 			if r.Method == http.MethodHead {
-				w.Header().Set("Content-Length", "40960")
+				w.Header().Set("Content-Length", fmt.Sprint(len(clip)))
 				return
 			}
 			if r.URL.Path == "/first.mp4" {
@@ -285,7 +363,7 @@ func TestCatalogLocalDownloadOnlySelected(t *testing.T) {
 			} else {
 				second.Add(1)
 			}
-			http.ServeContent(w, r, "clip.mp4", time.Time{}, strings.NewReader(strings.Repeat("video", 8192)))
+			http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(clip))
 		default:
 			t.Errorf("unexpected path %s", r.URL.RequestURI())
 			w.WriteHeader(http.StatusNotFound)
@@ -315,7 +393,7 @@ func TestCatalogLocalDownloadOnlySelected(t *testing.T) {
 	}
 	run(request{Action: "resolve", ID: c.id, Selected: []int{1, 2}, Concurrency: 2, Quality: "720"})
 	for _, row := range c.rows {
-		if row.item.Status != "resolved" || row.item.Title == "" || row.item.Format != "MP4" || row.item.Size != 40960 {
+		if row.item.Status != "resolved" || row.item.Title == "" || row.item.Format != "MP4" || row.item.Size != int64(len(clip)) {
 			t.Errorf("metadata missing: %+v", row)
 		}
 	}
@@ -343,6 +421,9 @@ func TestCatalogLocalDownloadOnlySelected(t *testing.T) {
 			saved, _ := filepath.Glob(filepath.Join(p.out(b), "*.mp4"))
 			if !e.ok || len(saved) != 1 || first.Load() != 0 || second.Load() < 1 {
 				t.Fatalf("incorrect selection %+v, files=%d requests=%d/%d", e.state, len(saved), first.Load(), second.Load())
+			}
+			if got, err := os.ReadFile(saved[0]); err != nil || !bytes.Equal(got, clip) {
+				t.Fatal("selected clip changed", err)
 			}
 			return
 		case <-ctx.Done():

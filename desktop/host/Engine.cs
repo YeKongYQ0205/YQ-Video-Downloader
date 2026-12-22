@@ -13,6 +13,7 @@ namespace YQDesktop
     internal sealed class Engine : IDisposable
     {
         internal const int MaxRequest = 512 * 1024;
+        internal const int MaxGalleryFrame = 2 * 1024 * 1024;
         private const int MaxResponse = 2 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly BlockingCollection<byte[]> commands = new BlockingCollection<byte[]>(64);
@@ -52,10 +53,10 @@ namespace YQDesktop
             reader = Task.Run((Action)ReadLoop);
         }
 
-        internal bool Send(string json)
+        internal bool Send(string json, bool gallery = false)
         {
             byte[] body = Utf8.GetBytes(json);
-            if (body.Length == 0 || body.Length > MaxRequest || commands.IsAddingCompleted) return false;
+            if (body.Length == 0 || body.Length > (gallery ? MaxGalleryFrame : MaxRequest) || commands.IsAddingCompleted) return false;
             try { return commands.TryAdd(body); }
             catch (InvalidOperationException) { return false; }
         }

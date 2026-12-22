@@ -33,15 +33,16 @@ namespace YQDesktop
                     throw new Exception("Second launch did not exit cleanly");
             }
             for (int i = 0; i < 40 && !Visible; i++) await Task.Delay(50);
-            if (!Visible || !busy) throw new Exception("Second launch did not restore the active download window");
+            if (!Visible || !busy || !tray.Visible) throw new Exception("Second launch did not restore the active download window and tray icon");
             await Wait("tray wake-up retains both batches", "batches.size===2 && batches.running===2 && model.state.batch===2");
         }
 
         private async Task OpenManagerSettings()
         {
-            await Wait("only the default folder shortcut on the manager toolbar", @"!model.pending && model.view==='transfers' &&
-                Array.from($('toolbar').querySelectorAll('nav button')).filter(b=>b.getClientRects().length).map(b=>b.id).join(',')==='openFolder' &&
-                $('openFolder').title.endsWith(model.home.folder) && $('openBatch').title===model.state.folder");
+            await Wait("only the selected batch folder beside the status", @"!model.pending && model.view==='transfers' &&
+                Array.from($('toolbar').querySelectorAll('nav button')).filter(b=>b.getClientRects().length).map(b=>b.id).join(',')==='bandwidth' &&
+                !$('openFolder') && $('openBatch').title===model.state.folder && $('openBatch').closest('.stats') &&
+                $('openBatch').getBoundingClientRect().left>$('stage').getBoundingClientRect().right");
             await Script("document.dispatchEvent(new KeyboardEvent('keydown',{key:',',ctrlKey:true,cancelable:true}))");
             await Wait("keyboard opens manager settings", "model.side && !$('downloadOptions').hidden");
         }
@@ -61,17 +62,12 @@ namespace YQDesktop
                     .every(e=>!e.getClientRects().length||(e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth+1))");
             await OpenManagerSettings();
             await ClickUI("#defaultFolder");
-            await Wait("default directory held in the draft", @"!model.pending && model.home.custom && $('path').textContent.endsWith('并行下载') && settings.dirty");
-            await ClickUI("#cancelOutput");
-            await Wait("cancel restores unchanged folder", @"!settings.dirty && model.home.custom && !$('directory').disabled &&
-                $('path').textContent.endsWith('首批位置') && !$('defaultFolder').hidden");
-            await ClickUI("#defaultFolder");
-            await Wait("new ticket after cancelled folder", "!model.pending && settings.dirty && $('path').textContent.endsWith('并行下载')");
+            await Wait("default directory applied immediately", @"!model.pending && !model.home.custom && !$('directory').disabled &&
+                $('path').textContent.endsWith('并行下载') && $('defaultFolder').hidden");
             await ClickUI("#mediaTab");
-            await ClickUI("input[name=quality][value='1080']+span");
-            await ClickUI("#applyOutput");
+            await Script("$('quality').value='1080';$('quality').dispatchEvent(new Event('change'))");
             await Wait("default changed only for new batches", @"!model.pending && !model.home.custom && model.home.folder.endsWith('并行下载')
-                && batchA.state.folder.includes('首批位置') && batches.running===1 && !settings.dirty && prefs.quality==='1080'");
+                && batchA.state.folder.includes('首批位置') && batches.running===1 && prefs.quality==='1080'");
             await ClickUI("#closeSide");
             await ClickUI("#newBatch");
             await Search("/batch-b.mp4\n/quality.m3u8", 2);
@@ -103,15 +99,14 @@ namespace YQDesktop
             await Wait("third batch waits at shared limit", @"model.state.batch===3 && model.state.status==='queued' &&
                 batches.remaining===3 && batchB.state.bytes>progressB && batchA.state.status==='downloading' && fitsMulti()");
             string checkpointC = await SelectedCheckpoint();
+            string destinationC = json.Deserialize<string>(await Script("model.state.folder"));
             await OpenManagerSettings();
             await ClickUI("#more");
-            await Wait("draft does not raise concurrency", "prefs.concurrency===2 && model.state.status==='queued'");
-            await ClickUI("#applyOutput");
+            await Wait("concurrency applies before leaving settings", "model.side && prefs.concurrency===3 && JSON.parse(localStorage.preferences).concurrency===3");
             await ClickUI("#closeSide");
             await Wait("higher limit starts waiting job", "prefs.concurrency===3 && model.state.bytes>=65536 && batchA.state.status==='downloading' && batchB.state.status==='downloading'");
             await OpenManagerSettings();
             await ClickUI("#less");
-            await ClickUI("#applyOutput");
             await ClickUI("#closeSide");
             await Wait("lower limit lets old transfers drain", "prefs.concurrency===2 && [...batches.jobs.values()].every(j=>j.state.status==='downloading')");
             await ClickUI("#toggle");
@@ -148,7 +143,7 @@ namespace YQDesktop
             await ClickUI("#accept");
             await Wait("cancelling C preserves A and B", @"batches.size===2 && batches.running===1 && batches.current===batchB &&
                 batchA.state.status==='paused' && batchB.state.status==='downloading' && !model.pending");
-            if (Directory.Exists(checkpointC)) throw new Exception("Cancelled batch still owns temporary files");
+            if (Directory.Exists(checkpointC) || Directory.Exists(destinationC)) throw new Exception("Cancelled batch still owns temporary files");
             await SelectBatch(1);
             if (!busy) throw new Exception("Background batch lost the native exit guard");
             trayMenu.Items[2].PerformClick();

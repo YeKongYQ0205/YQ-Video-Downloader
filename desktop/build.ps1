@@ -80,10 +80,12 @@ try {
     if ($Check) {
         Invoke-BuildStep $go @('vet','-tags','desktop','./...')
         Invoke-BuildStep $go @('test','-count=1','-tags','desktop','./...')
-        Invoke-BuildStep 'node.exe' @('--check',"$PSScriptRoot\web\app.js")
-        Invoke-BuildStep 'node.exe' @('--check',"$PSScriptRoot\web\settings.js")
-        Invoke-BuildStep 'node.exe' @('--check',"$PSScriptRoot\web\updates.js")
-        Invoke-BuildStep 'node.exe' @('--test',"$PSScriptRoot\tests\model.test.cjs","$PSScriptRoot\tests\bili.test.cjs","$PSScriptRoot\tests\douyin.test.cjs")
+        $scripts = Get-ChildItem -LiteralPath "$PSScriptRoot\web","$PSScriptRoot\host" -Filter '*.js' -File
+        foreach ($script in $scripts) {
+            Invoke-BuildStep 'node.exe' @('--check', $script.FullName)
+        }
+        $modelTests = @(Get-ChildItem -LiteralPath "$PSScriptRoot\tests" -Filter '*.test.cjs' -File | Sort-Object Name)
+        Invoke-BuildStep 'node.exe' (@('--test') + $modelTests.FullName)
     }
     if ($TestUI) {
         $env:YQ_TEST_ENGINE = "$Output\Harness.exe"
@@ -121,28 +123,9 @@ $compilerArgs = @(
     '/reference:System.dll','/reference:System.Core.dll','/reference:System.Web.Extensions.dll',
     '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:System.Net.Http.dll',
     "/reference:$lib\Microsoft.Web.WebView2.Core.dll","/reference:$lib\Microsoft.Web.WebView2.WinForms.dll",
-    "/resource:$root\desktop\assets\icons\128.png,web.icon.png",
-    "/resource:$root\desktop\assets\icons\32.png,web.icon-small.png",
-    "/resource:$PSScriptRoot\使用说明.txt,guide.txt",
-    "/resource:$PSScriptRoot\host\douyin.js,host.douyin.js",
-    "/resource:$PSScriptRoot\host\bili.js,host.bili.js",
-    "/resource:$PSScriptRoot\host\bili-qr.js,host.bili-qr.js",
-    "/resource:$PSScriptRoot\vendor\qrcodegen.js,host.qrcodegen.js"
+    $assemblyInfo
 )
-foreach ($asset in @('bili-banner.png','bili-scan.png','bili-tv.gif')) {
-    $compilerArgs += "/resource:$PSScriptRoot\assets\login\$asset,web.$asset"
-}
-foreach ($asset in @('index.html','app.css','model.js','updates.js','settings.js','app.js')) {
-    $compilerArgs += "/resource:$PSScriptRoot\web\$asset,web.$asset"
-}
-if ($TestUI) {
-    $compilerArgs += @('/define:UITEST', "$PSScriptRoot\tests\DesktopTests.cs",
-        "$PSScriptRoot\tests\BiliTests.cs", "$PSScriptRoot\tests\PickerTests.cs",
-        "$PSScriptRoot\tests\LayoutTests.cs", "$PSScriptRoot\tests\DouyinTests.cs",
-        "$PSScriptRoot\tests\BatchTests.cs")
-}
-$compilerArgs += @($assemblyInfo,"$PSScriptRoot\release\ReleaseClient.cs")
-$compilerArgs += (Get-ChildItem -LiteralPath "$PSScriptRoot\host" -Filter '*.cs').FullName
+$compilerArgs += @(& "$PSScriptRoot\client-files.ps1" -TestUI:$TestUI)
 Invoke-BuildStep $csc $compilerArgs
 if ($TestUI) {
     & "$PSScriptRoot\tests\run-ui.ps1" -Exe $exe -Tools "$root\native" -Online $TestOnline

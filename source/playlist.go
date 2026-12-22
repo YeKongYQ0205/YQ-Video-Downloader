@@ -15,19 +15,9 @@ import (
 
 var listPath = regexp.MustCompile(`(?i)/(?:@[^/]+|channels?|users?|model|pornstar|playlists?|lists?|collections?|albums?|videos|feed|search|series|sets)(?:/|$)`)
 
-// Only regular video files have a reliable Content-Length. Manifests,
-// individual segments and audio are also recognized as direct media URLs.
-func videoFile(ext string) bool {
-	switch ext {
-	case ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".flv", ".avi", ".mpg", ".mpeg", ".wmv", ".3gp", ".ogv":
-		return true
-	}
-	return false
-}
-
 func mediaLink(u *url.URL) bool {
 	ext := strings.ToLower(path.Ext(u.Path))
-	return videoFile(ext) || ext == ".ts" || ext == ".m3u8" || ext == ".mpd" || ext == ".mp3" || ext == ".m4a"
+	return savedMedia(ext) || ext == ".m3u8" || ext == ".mpd"
 }
 
 func mayBePlaylist(raw string, single bool) bool {

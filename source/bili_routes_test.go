@@ -16,6 +16,58 @@ import (
 	"time"
 )
 
+// A well-formed short MP4 decodes successfully on its own. It must still
+// match the duration of the specific episode that was resolved for download.
+func TestBiliShortResponseNeverCountsAsComplete(t *testing.T) {
+	t.Setenv("NO_PROXY", "*")
+	short := fastStartFixture(t, "320x180")
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(short))
+	}))
+	defer s.Close()
+	for _, mode := range []string{"", "audio"} {
+		p, _ := parallelFixture(t)
+		p.bin = os.Getenv("VB_BIN")
+		b := newTask([]string{ep34489})
+		b.Expanded, b.Selection, b.Mode = true, []int{0}, mode
+		ev := runBatchTest(t, p, b, func(ctx context.Context, p locations, b task, i int, v *view, report func(view)) error {
+			ctx = usingBili(ctx, func(context.Context, biliQuery) biliResult {
+				info := biliInfo{Duration: 10000, Quality: 80, Durl: []biliDirect{{URL: "https://a.bilivideo.com/clip.mp4", Length: 10000}}}
+				return biliResult{Title: "完整性检查", Access: "guest", Info: info}
+			})
+			routes, msg := biliDownloads(ctx, p, b, i)
+			if msg != "" || len(routes) != 1 {
+				t.Error("unable to create test route", msg)
+				return errors.New("invalid test route")
+			}
+			c := routes[0]
+			c.payload = bytes.ReplaceAll(c.payload, []byte("https://a.bilivideo.com"), []byte(s.URL))
+			return runDownloadCommand(ctx, p, b, i, v, report, c)
+		})
+		if ev.ok || p.verifiedCount(b, 0) != 0 || mediaCount(p.out(b)) != 0 || ev.state.Message != errMediaInvalid.Error() {
+			t.Errorf("%q accepted a two-second sample for a ten-second episode or reported the wrong failure: ok=%t message=%q", mode, ev.ok, ev.state.Message)
+		}
+	}
+}
+
+func TestRouteFailureIgnoresUnrelatedNumbers(t *testing.T) {
+	for _, message := range []string{
+		"ERROR: IncompleteRead(403 bytes read, 40100 more expected)",
+		"ERROR: [BiliBili] ep404123: HTTP Error 503: Service Unavailable",
+		"ERROR: 1401123: connection timed out",
+	} {
+		if _, err := downloadFailure(message, "failed"); !errors.Is(err, errRouteNetwork) {
+			t.Errorf("network failure misclassified as a restriction: %s", message)
+		}
+	}
+	for _, message := range []string{"HTTP Error 403: network access forbidden", "HTTP Error 404: not found", "HTTP Error 429: Too Many Requests", "HTTP Error 401: login required"} {
+		if _, err := downloadFailure(message, "failed"); err != nil {
+			t.Errorf("access or rate limit should not trigger an automatic retry: %s", message)
+		}
+	}
+}
+
 // 每次只交付一个音视频组合，交叉验证两条轨道分别只有一个可用节点的情况。
 func TestBiliBackupTracks(t *testing.T) {
 	r := sampleBili(t)
@@ -73,7 +125,7 @@ func TestBiliBackupTransfer(t *testing.T) {
 	}
 	t.Setenv("NO_PROXY", "*")
 	var first, second atomic.Int32
-	content := strings.Repeat("video-b", 8192)
+	content := fastStartFixture(t, "320x180")
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/primary.mp4" {
 			first.Add(1)
@@ -86,7 +138,7 @@ func TestBiliBackupTransfer(t *testing.T) {
 		}
 		second.Add(1)
 		w.Header().Set("Content-Type", "video/mp4")
-		http.ServeContent(w, r, "clip.mp4", time.Time{}, strings.NewReader(content))
+		http.ServeContent(w, r, "clip.mp4", time.Time{}, bytes.NewReader(content))
 	}))
 	defer s.Close()
 	p, _ := parallelFixture(t)
@@ -95,7 +147,7 @@ func TestBiliBackupTransfer(t *testing.T) {
 	b.Expanded, b.Selection = true, []int{0}
 	switched := 0
 	ev := runBatchTest(t, p, b, func(ctx context.Context, p locations, b task, i int, v *view, report func(view)) error {
-		info := biliInfo{Duration: 60000, Quality: 80, Durl: []biliDirect{{URL: "https://a.bilivideo.com/primary.mp4", Backup: []string{"https://b.bilivideo.cn/backup.mp4"}, Size: int64(len(content))}}}
+		info := biliInfo{Duration: 2000, Quality: 80, Durl: []biliDirect{{URL: "https://a.bilivideo.com/primary.mp4", Backup: []string{"https://b.bilivideo.cn/backup.mp4"}, Size: int64(len(content))}}}
 		ctx = usingBili(ctx, func(context.Context, biliQuery) biliResult {
 			return biliResult{Title: "线路测试", Access: "login", Info: info}
 		})
@@ -120,7 +172,7 @@ func TestBiliBackupTransfer(t *testing.T) {
 		t.Fatal("switch", ev.ok, ev.state.Message, first.Load(), second.Load(), switched, len(files))
 	}
 	got, err := os.ReadFile(files[0])
-	if err != nil || string(got) != content {
+	if err != nil || !bytes.Equal(got, content) {
 		t.Fatal("wrong contents", err)
 	}
 }
@@ -194,7 +246,7 @@ func TestBiliDASHBackupTransfer(t *testing.T) {
 	}
 	out := filepath.Join(p.out(b), "星河 15 [180P MPEG-4].mp4")
 	want := douyinPlan{track: douyinTrack{Width: 320, Height: 180, Split: true}, duration: 2000}
-	if p.verifiedCount(b, 0) != 1 || !dyProbe(t.Context(), p, want, out) {
+	if _, valid := dyProbe(t.Context(), p, want, out); p.verifiedCount(b, 0) != 1 || !valid {
 		t.Fatal("missing audio, mismatched dimensions or incomplete mux")
 	}
 }

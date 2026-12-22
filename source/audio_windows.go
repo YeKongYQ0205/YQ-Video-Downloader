@@ -6,46 +6,56 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 )
 
 var errAudioMissing = errors.New("未找到可用的完整音轨，无法保存为 M4A。")
 var errCodecChanged = errors.New("没有符合所选编码的可用视频，请重新解析或选择其他编码。")
 
-// M4A 必须有实际音轨且没有视频轨。只读取本地 MOV/MP4，避免打开外部播放列表。
-func validAudio(ctx context.Context, p locations, path string, duration int64) bool {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	out, err := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-show_entries", "stream=codec_type,codec_name,channels:format=duration", "-of", "json", path).Output()
-	var data struct {
-		Streams []struct {
-			Type     string `json:"codec_type"`
-			Codec    string `json:"codec_name"`
-			Channels int
+func (sample mediaSample) audioSummary() string {
+	for _, audio := range sample.Streams {
+		if audio.Type != "audio" {
+			continue
 		}
-		Format struct{ Duration string }
+		if audio.Tags.Language == "und" {
+			audio.Tags.Language = ""
+		}
+		rate, _ := strconv.Atoi(audio.Rate)
+		return audioDescription(formatOption{AudioCodec: audio.Codec, AudioRate: (rate + 500) / 1000, Language: audio.Tags.Language})
 	}
-	if err != nil || json.Unmarshal(out, &data) != nil {
-		return false
+	return ""
+}
+
+// 旧回执可能只记了文件属性。补查仍只读取本地文件的第一条音轨。
+func probeAudioSummary(ctx context.Context, p locations, path string) string {
+	demux := mediaDemuxer(path)
+	if demux == "" {
+		return ""
 	}
-	secs, err := strconv.ParseFloat(data.Format.Duration, 64)
-	if err != nil || !(secs > 0) || math.IsInf(secs, 0) {
-		return false
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demux, "-select_streams", "a:0", "-show_entries", "stream=codec_type,codec_name,bit_rate:stream_tags=language", "-of", "json", path).Output()
+	var result mediaSample
+	if err != nil || json.Unmarshal(data, &result) != nil {
+		return ""
 	}
-	if duration > 0 && math.Abs(secs-float64(duration)/1000) > max(0.5, min(2, secs*0.015)) {
+	return result.audioSummary()
+}
+
+// M4A 必须有实际音轨且没有视频轨。只读取本地 MOV/MP4，避免打开外部播放列表。
+func (sample mediaSample) audioOnly(duration int64) bool {
+	if !matchesDuration(sample.Format.Duration, duration) {
 		return false
 	}
 	audio := false
-	for _, st := range data.Streams {
+	for _, st := range sample.Streams {
 		if st.Type == "video" {
 			return false
 		}
-		if st.Type == "audio" && st.Channels > 0 && st.Codec != "" {
+		if st.Type == "audio" && st.decoded() {
 			audio = true
 		}
 	}
@@ -68,19 +78,12 @@ func dyFinishAudio(ctx context.Context, p locations, t task, i int, plan douyinP
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if dyTool(ctx, p, "ffmpeg", append(append(args, enc...), "-f", "ipod", output)...).Run() == nil && validAudio(ctx, p, output, plan.duration) {
-			name := strings.TrimSuffix(dyName(t, i, plan), ".mp4") + ".m4a"
-			dst := filepath.Join(p.out(t), name)
-			if err := dyPublish(ctx, output, dst); err != nil {
-				return err
-			}
-			if err := p.recordOutput(t, i, dst); err != nil {
-				return dyStorage
-			}
-			if os.WriteFile(p.archive(i), []byte("douyin "+plan.id+"\n"), 0600) != nil {
-				return dyStorage
-			}
-			return nil
+		if dyTool(ctx, p, "ffmpeg", append(append(args, enc...), "-f", "ipod", output)...).Run() != nil {
+			continue
+		}
+		sample := sampleMedia(ctx, p, output, "mov")
+		if sample.audioOnly(plan.duration) {
+			return p.publishDouyin(ctx, t, i, plan, output, "", sample)
 		}
 	}
 	return errAudioMissing

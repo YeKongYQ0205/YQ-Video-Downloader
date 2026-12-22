@@ -79,165 +79,233 @@ namespace YQDesktop
             finally { trayMenu.Close(); }
         }
 
-        private async Task TestSettingsDraft()
+        private async Task OpenResultMedia()
         {
-            await Wait("settings draft starts on the home screen", "editing() && !model.pending");
+            await ClickUI("#toolbarSettings");
+            await ClickUI("#mediaTab");
+        }
+
+        private async Task TestImmediateSettings()
+        {
+            await Wait("settings starts on the home screen", "editing() && !model.pending");
             await Script(@"window.originalPreferences=JSON.stringify(prefs);
                 window.changeSetting=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new Event('change',{bubbles:true}))};
-                window.settingsFit=()=>['downloadOptions','settingsActions','nameSequence','nameTokens','nameSeparators'].every(id=>{
+                window.settingsFit=()=>['downloadOptions','nameSequence','nameTokens','nameSeparators','namePreview','numberOption'].every(id=>{
                     const el=$(id);return !el.getClientRects().length||el.scrollWidth<=el.clientWidth+1;
-                }) && $('applyOutput').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1");
+                });
+                window.centered=el=>{const r=el.getBoundingClientRect();return r.width>0 && Math.abs(r.left+r.width/2-innerWidth/2)<=1};
+                window.edgeContrast=(el,background=document.body)=>{
+                    const style=getComputedStyle(el);
+                    if (!el.getClientRects().length || !parseFloat(style.borderTopWidth) || style.borderTopColor.startsWith('rgba')) return 0;
+                    const luminance=rgb=>{
+                        const [r,g,b]=rgb.match(/\d+/g).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
+                        return .2126*r+.7152*g+.0722*b;
+                    };
+                    const a=luminance(style.borderTopColor), b=luminance(getComputedStyle(background).backgroundColor);
+                    return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+                };
+                window.stored=()=>JSON.parse(localStorage.preferences)");
             await Wait("new application images loaded", "Array.from(document.querySelectorAll('img[src^=icon]')).every(i=>i.complete && i.naturalWidth>0)");
+            await Wait("home shortcuts and no update button", @"Array.from(document.querySelectorAll('.shortcuts button')).map(b=>b.id).join(',')===
+                'homeDouyin,homeBasket,manager,settings' && !$('homeFolder') && !$('tray') &&
+                !$('checkUpdate') && !$('statusBar').innerText.includes('检查更新') &&
+                $('version').getClientRects().length",3);
             await Snapshot("phase1-home");
+            await Script("$('links').blur();saveOption('theme','light')");
+            await Snapshot("phase1-home-light");
+            await Wait("light search field, paste, login and shortcut borders", @"edgeContrast($('editor'))>=3 &&
+                edgeContrast($('paste'),$('editor'))>=3 && edgeContrast($('account'))>=3 &&
+                Array.from(document.querySelectorAll('.shortcuts button>span')).every(el=>edgeContrast(el)>=3)",3);
+            await Script("saveOption('theme','dark')");
+            await Script(@"receive({status:'catalog',id:'no-match',phase:'results',items:[],total:0,
+                warning:'未检索到视频，请检查链接或换用视频详情页。'})");
+            await Wait("empty result button centered below the message", @"!$('empty').hidden && centered($('revise')) &&
+                $('revise').getBoundingClientRect().top>$('emptyText').getBoundingClientRect().bottom && $('revise').offsetHeight>=40 &&
+                !$('filterBox').getClientRects().length",3);
+            await Snapshot("phase1-empty-results");
+            await Script("receive({status:'catalog',id:'no-match',phase:'closed'})");
             CaptureTrayMenu("tray-dark");
             await ClickUI("#settings");
-            await Wait("initial settings fit", "settingsFit() && !settings.dirty && $('repeatPolicy').value==='ask'");
+            await Wait("naming always shows a title, fields and an example", @"settingsFit() && $('repeatPolicy').value==='ask' &&
+                !$('contentShortcut') && !$('namePreset') && !$('editName') && !$('settingsActions') && !$('leaveSettings') &&
+                $('nameSequence').innerText==='标题' && $('nameTokens').getClientRects().length && $('namePreview').innerText.includes('示例') &&
+                $('namePreview').innerText.includes('01 - 夏日.mp4') && $('autoNumber').checked &&
+                $('autoNumber').getAttribute('role')==='switch' && $('numberOption').getBoundingClientRect().bottom<=$('downloadOptions').getBoundingClientRect().bottom &&
+                !$('side').innerText.includes('保存设置')",3);
             await Snapshot("phase1-settings");
+            await ClickUI("#autoNumber");
+            await Wait("numbering off immediately changes the example", @"!$('autoNumber').checked && stored().autoNumber===false &&
+                $('namePreview').innerText.includes('夏日.mp4') && !$('namePreview').innerText.includes('01 - ') &&
+                $('namingHelp').innerText.includes('夏日 (1)') && $('namingHelp').innerText.includes('夏日 (2)') && settingsFit()",3);
+            await Snapshot("phase1-no-numbers");
+            await ClickUI("#closeSide");
+            await ClickUI("#settings");
+            await Wait("numbering off survives reopening", "!$('autoNumber').checked && prefs.autoNumber===false");
             await OpenPicker("#repeatPolicy","repeat-policy");
-            await OpenPicker("#namePreset","naming-options");
-            await Script("changeSetting('namePreset','course');changeSetting('repeatPolicy','match')");
-            await ClickUI("#editName");
-            await ClickUI("#nameSpec");
-            await Wait("preset and file suffix", @"$('nameSequence').children.length===8 && $('naming').value==='{序号} - {标题} [{画质} {编码}]' &&
-                $('namePreview').textContent.includes('01 - 夏日') && settings.dirty && settingsFit()");
+            await Script("changeSetting('repeatPolicy','match')");
+            await ClickUI("#nameSeparators button");
+            await ClickUI("#nameTokens button:nth-child(4)");
+            await Wait("default title is editable, every change persists", @"prefs.naming==='{标题} - {画质}' &&
+                stored().naming===prefs.naming && stored().repeatPolicy==='match' && settingsFit()",3);
+            await ClickUI("#nameRaw");
+            await Script("changeSetting('naming','{序号} - {标题} [{画质} {编码}]')");
+            await ClickUI("#nameRaw");
+            await Wait("direct entry builds tokens and preview", @"$('nameSequence').children.length===8 &&
+                $('namePreview').textContent.includes('01 - 夏日') && $('autoNumber').disabled &&
+                stored().naming==='{序号} - {标题} [{画质} {编码}]' && settingsFit()",3);
             await ClickUI("#nameSequence button:nth-child(3)");
             await Snapshot("phase1-template");
             await ClickUI("#nameLeft");
-            await Wait("moved token and literal", "$('naming').value.startsWith('{序号}{标题} - ')");
+            await Wait("moved token and literal", "stored().naming.startsWith('{序号}{标题} - ')");
             await Script("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))");
-            await Wait("keyboard reorders fields", "$('naming').value.startsWith('{序号} - {标题}')");
+            await Wait("keyboard reorders fields", "stored().naming.startsWith('{序号} - {标题}')");
             await Script(@"window.dragName=(a,b)=>{
                 const parts=$('nameSequence').children, start=parts[a], end=parts[b], dataTransfer=new DataTransfer();
                 for (const [el,type] of [[start,'dragstart'],[end,'dragover'],[end,'drop'],[start,'dragend']])
                     el.dispatchEvent(new DragEvent(type,{dataTransfer,bubbles:true,cancelable:true}));
             };dragName(2,0)");
-            await Wait("drag reorders fields", "$('naming').value.startsWith('{标题}{序号} - ')");
+            await Wait("drag reorders fields", "stored().naming.startsWith('{标题}{序号} - ')");
             await Script("dragName(0,2)");
-            await Wait("drag restores original order", "$('naming').value.startsWith('{序号} - {标题}')");
+            await Wait("drag restores original order", "stored().naming.startsWith('{序号} - {标题}')");
             await ClickUI("#nameRemove");
             await ClickUI("#nameTokens button:nth-child(7)");
-            await Wait("author token inserted", "$('naming').value.includes('{作者}') && !$('naming').value.includes('{标题}')");
+            await Wait("author token inserted", "prefs.naming.includes('{作者}') && !prefs.naming.includes('{标题}')");
             await ClickUI("#nameRaw");
-            await Script("changeSetting('naming','{标题}/无效')");
-            await Wait("invalid template blocks save", "$('applyOutput').disabled && $('namePreview').textContent.includes('特殊符号')");
-            await ClickUI("#closeSide");
-            await Wait("invalid leave cannot save", "$('leaveSettings').open && $('saveSettings').disabled");
-            await ClickUI("#keepEditing");
-            await Script("changeSetting('namePreset','episode')");
-            await ClickUI("#nameRaw");
-            await ClickUI("#nameSpec");
+            await Script("window.validName=prefs.naming;changeSetting('naming','{标题}/无效');changeSetting('concurrency','9')");
+            await Wait("invalid fields keep the last valid values", @"$('naming').getAttribute('aria-invalid')==='true' &&
+                $('concurrency').getAttribute('aria-invalid')==='true' && $('namePreview').textContent.includes('特殊符号') &&
+                stored().naming===validName && stored().concurrency===JSON.parse(originalPreferences).concurrency",3);
             await ClickUI("#mediaTab");
-            await ClickUI("input[name=quality][value='720']+span");
+            await Script("changeSetting('quality','720')");
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='light']+span");
             await ClickUI("#notify");
+            await Wait("unrelated changes apply despite invalid fields", @"prefs.quality==='720' && stored().theme==='light' &&
+                stored().notify && stored().naming===validName && document.documentElement.dataset.theme==='light' &&
+                !document.querySelector('#side .rail .modified')",3);
             await ClickUI("#downloadTab");
-            await Wait("only live theme and sample change", @"JSON.stringify(prefs)===originalPreferences &&
-                $('namePreview').textContent.includes('720P') && $('repeatPolicy').value==='match' && document.documentElement.dataset.theme==='light' &&
-                document.querySelectorAll('#side .rail .modified').length===3");
-            await Script("$('downloadOptions').scrollTop=$('downloadOptions').scrollHeight");
+            await Script("changeSetting('concurrency','3');changeSetting('naming','{标题} [{画质} {编码}]')");
+            await ClickUI("#nameRaw");
+            await Wait("sample follows latest quality", "$('namePreview').textContent.includes('720P') && stored().concurrency===3",3);
             await Snapshot("phase1-template-light");
+            await Wait("light settings fields and stepper stand out", @"edgeContrast($('directory'))>=3 &&
+                edgeContrast($('repeatPolicy'))>=3 && edgeContrast($('nameSequence'))>=3 &&
+                edgeContrast(document.querySelector('.stepper'))>=3",3);
             CaptureTrayMenu("tray-light");
-            if (!settingsDirty) throw new System.Exception("Native close guard was not armed");
             Close();
-            if (Visible || !tray.Visible) throw new System.Exception("X did not keep the draft in the tray");
-            await Wait("hide to tray leaves the draft intact", "settings.dirty && !$('leaveSettings').open && $('notify').checked");
-            trayMenu.Items[2].PerformClick();
-            await Wait("tray exit protects unsaved settings", "$('leaveSettings').open && $('saveSettings').textContent.includes('继续')");
-            // Reopen before the previous dialog's queued close event fires.
-            await Script("$('keepEditing').click();$('closeSide').click()");
-            await Wait("ordinary back protects settings", "$('leaveSettings').open");
-            await Snapshot("phase1-leave");
-            await ClickUI("#discardSettings");
-            await Wait("discard restores original settings", "!model.side && !settings.dirty && JSON.stringify(prefs)===originalPreferences && document.documentElement.dataset.theme===prefs.theme");
-            await ClickUI("#settings");
-            await Script("changeSetting('repeatPolicy','copy');changeSetting('namePreset','archive')");
+            if (Visible || !tray.Visible) throw new System.Exception("X did not hide to tray");
+            trayMenu.Items[0].PerformClick();
+            await Wait("tray restores settings without a prompt", "model.side && !document.querySelector('dialog[open]') && $('notify').checked");
             await ClickUI("#closeSide");
-            await ClickUI("#saveSettings");
-            await Wait("save all on leave", @"!model.side && !settings.dirty && JSON.parse(localStorage.preferences).repeatPolicy==='copy' &&
-                prefs.naming==='{标题} [{画质} {编码}]'");
+            await Wait("back returns immediately", "!model.side && !document.querySelector('dialog[open]')",3);
             await ClickUI("#settings");
-            await Wait("reopen with persisted preset", "$('namePreset').value==='archive' && $('repeatPolicy').value==='copy'");
-            await ClickUI("#editName");
+            await Wait("reopening retains naming and policy", "$('naming').value==='{标题} [{画质} {编码}]' && $('repeatPolicy').value==='match'");
             await ClickUI("#nameDefault");
-            await Script("changeSetting('repeatPolicy','ask');document.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true}))");
-            await Wait("control-S restores defaults", "!settings.dirty && JSON.stringify(prefs)===originalPreferences");
-            await Script(@"window.savedHome={...model.home,status:'idle'};
-                changeSetting('namePreset','course'); receive({status:'offline'})");
-            await Wait("engine disconnect keeps draft editable", @"model.side && settings.dirty && document.body.dataset.page==='settings' &&
-                model.screen==='setup' && $('namePreset').value==='course' && JSON.stringify(prefs)===originalPreferences",3);
+            await Wait("default naming restores the numbering switch", @"!prefs.naming && !stored().naming && stored().autoNumber &&
+                $('autoNumber').checked && !$('autoNumber').disabled && $('nameSequence').innerText==='标题' &&
+                $('namePreview').textContent.includes('01 - 夏日.mp4')",3);
+            await Script(@"window.savedHome={...model.home,status:'idle'};changeSetting('repeatPolicy','copy');receive({status:'offline'})");
+            await Wait("disconnect keeps applied values", "model.screen==='setup' && stored().repeatPolicy==='copy'",3);
             await Script("receive(savedHome)");
-            await Wait("engine restore retains unsaved edits", "model.side && model.screen==='compose' && settings.dirty && $('namePreset').value==='course'");
-            await ClickUI("#cancelOutput");
-            await ClickUI("#closeSide");
-            await TestProfilesAndAbout();
+            await Wait("engine restore keeps applied settings", "model.screen==='compose' && prefs.repeatPolicy==='copy'");
+            await Script("if(model.side) side(false);saveOptions({...JSON.parse(originalPreferences),repeatPolicy:'ask',naming:''})");
+            await TestMediaAndAbout();
         }
 
-        private async Task TestProfilesAndAbout()
+        private async Task TestMediaAndAbout()
         {
             await ClickUI("#settings");
             await ClickUI("#mediaTab");
-            await Wait("download presets start with only the default", @"$('mediaPreset').options.length===1 &&
-                $('mediaPreset').value==='standard' && $('mediaPreset').selectedOptions[0].textContent==='默认预设' &&
-                $('removeProfile').hidden && !$('cover').checked && !$('withSubtitles').checked &&
-                $('modeVideo').checked && $('audioQuality').value==='best' && !$('codec').value",3);
-            await Snapshot("default-preset");
-            await OpenPicker("#mediaPreset","default-preset-open");
-            await OpenPicker("#codec","codec-open",true);
-            await Wait("keyboard selection changes the draft", "$('codec').value==='H.264' && settings.dirty && model.side",3);
-            await ClickUI("#resetOutput");
+            await Script(@"window.mediaLayout=()=>['codec','quality','audioQuality','modeVideo','cover','subAuto','subKo'].map(id=>{
+                    const el=$(id), r=el.getBoundingClientRect();
+                    return el.disabled || !r.width || !r.height ? null : [r.x,r.y,r.width,r.height].join();
+                });
+                window.initialMediaLayout=mediaLayout();
+                window.stableMedia=()=>mediaLayout().every((rect,i)=>rect && rect===initialMediaLayout[i])");
+            await Wait("download contents has no presets and aligned selectors", @"!$('mediaPreset') && !$('profileDialog') && !$('saveProfile') &&
+                !$('cover').checked && !$('withSubtitles').checked && $('modeVideo').checked && $('subAuto').checked && stableMedia() &&
+                $('audioQuality').value==='best' && $('quality').value==='best' && !$('codec').value &&
+                ['quality','audioQuality'].every(id=>{const a=$(id).getBoundingClientRect(), b=$('codec').getBoundingClientRect();
+                    return Math.abs(a.left-b.left)<1 || Math.abs(a.top-b.top)<1})",3);
+            await Snapshot("phase2-media-default");
             await ClickUI("#generalTab");
+            await ClickUI("input[name=theme][value='light']+span");
+            await ClickUI("#mediaTab");
+            await ClickUI("#cover");
+            await Snapshot("media-video-light");
+            await OpenPicker("#codec","codec-open",true);
+            await Wait("keyboard selection applies immediately", "$('codec').value==='H.264' && stored().codec==='H.264' && model.side",3);
+            await Script("changeSetting('quality','1080');changeSetting('audioQuality','128')");
+            await ClickUI("#modeAudio+span");
+            await Wait("audio preserves preferences and positions", @"stableMedia() && stored().codec==='H.264' &&
+                $('quality').value==='1080' && $('audioQuality').value==='128' && !prefs.subtitles.length",3);
+            await Snapshot("media-audio-light");
+            await ClickUI("#modeExtras+span");
+            await Wait("extras keeps all four groups in place", @"stableMedia() && $('codec').value==='H.264' &&
+                stored().quality==='1080' && stored().audioQuality==='128' && prefs.cover",3);
+            await Script("changeSetting('codec','H.265');changeSetting('quality','720');changeSetting('audioQuality','192')");
+            await ClickUI("#subHans");
+            await ClickUI("#subEn");
+            await ClickUI("#closeSide");
+            await ClickUI("#settings");
+            await ClickUI("#mediaTab");
+            await Wait("extras reopens with stored preferences and subtitles still off", @"stableMedia() && $('modeExtras').checked &&
+                $('codec').value==='H.265' && $('quality').value==='720' && $('audioQuality').value==='192' &&
+                $('subHans').checked && $('subEn').checked && !$('subAuto').checked && !$('withSubtitles').checked && !stored().subtitles.length",3);
+            await Snapshot("media-extras-light");
+            await ClickUI("#caption");
+            await ClickUI("#withSubtitles");
+            await Wait("enabling subtitles uses the selected languages without scrolling", @"stableMedia() &&
+                $('allExtras').checked && stored().caption && stored().subtitles.join()==='zh-Hans,en'",3);
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#allExtras");
+            await Wait("turning off attachments keeps languages and video settings", @"stableMedia() && !prefs.mode && !prefs.cover && !prefs.caption &&
+                !prefs.subtitles.length && $('subHans').checked && $('subEn').checked && stored().codec==='H.265'",3);
+            await ClickUI("#allExtras");
+            await Wait("all attachments reuse selected languages", "stableMedia() && prefs.cover && prefs.caption && stored().subtitles.join()==='zh-Hans,en'",3);
+            await ClickUI("#resetOutput");
+            await Wait("restore automatic defaults without hiding languages", @"stableMedia() && !prefs.codec &&
+                $('subAuto').checked && !$('subEn').checked && !$('withSubtitles').checked && !stored().subtitles.length",3);
+            await ClickUI("#generalTab");
+            await ClickUI("input[name=theme][value='dark']+span");
             await Wait("X defaults to tray", "prefs.closeAction==='tray' && document.querySelector('input[name=closeAction][value=tray]').checked");
             await Snapshot("close-behavior");
             await ClickUI("input[name=closeAction][value=exit]+span");
-            await Wait("X is a settings draft", "settings.dirty && $('generalTab').classList.contains('modified') && prefs.closeAction==='tray'");
-            if (!closeToTray) throw new System.Exception("Unsaved close preference reached the host");
-            await ClickUI("#cancelOutput");
-            await Wait("cancelling X changes restores tray", "!settings.dirty && document.querySelector('input[name=closeAction][value=tray]').checked");
+            await Wait("close preference immediately persisted", "stored().closeAction==='exit' && prefs.closeAction==='exit'");
+            if (closeToTray) throw new System.Exception("Close preference did not reach the host");
+            await ClickUI("input[name=closeAction][value=tray]+span");
             await Wait("automatic resolution is opt-in", "!$('autoResolve').checked && $('scopeOption').hidden",3);
             await ClickUI("#autoResolve");
             await Script("changeSetting('resolveScope','all')");
-            await Wait("all scope is a draft", "!prefs.autoResolve && !$('scopeOption').hidden && $('resolveHint').textContent.includes('全部')");
+            await Wait("all scope applies immediately", "prefs.autoResolve && stored().resolveScope==='all' && !$('scopeOption').hidden");
             await Snapshot("phase2-general");
             await ClickUI("#mediaTab");
-            await ClickUI("input[name=quality][value='720']+span");
-            await ClickUI("#withSubtitles");
-            await Script("changeSetting('audioQuality','64')");
-            await ClickUI("#cover");
-            await Wait("custom label is not a second selectable preset", @"$('mediaPreset').value==='custom' &&
-                $('mediaPreset').selectedOptions[0].hidden && $('mediaPreset').selectedOptions[0].disabled && !$('saveProfile').disabled");
-            await ClickUI("#saveProfile");
-            await Script("changeSetting('profileName','自定义')");
-            await Wait("built-in custom label is reserved", "$('addProfile').disabled && $('profileError').textContent.includes('自定义')");
-            await Script("changeSetting('profileName','  默认预设  ')");
-            await Wait("preset names are unique", "$('profileDialog').open && $('addProfile').disabled && $('profileError').textContent.includes('已有')");
-            await Script("changeSetting('profileName','我的网课')");
-            await Snapshot("phase2-profile-dialog");
-            await ClickUI("#addProfile");
-            await Wait("profile remains in draft", @"!$('profileDialog').open && prefs.profiles.length===0 &&
-                $('mediaPreset').selectedOptions[0].textContent==='我的网课' && !$('removeProfile').hidden");
             await ClickUI("#modeExtras+span");
-            await Wait("attachments still hide media choices", "!$('audioQuality').getClientRects().length && $('cover').checked && $('subAuto').checked");
+            await Wait("attachments cannot become empty", "prefs.mode==='extras' && prefs.cover && stableMedia()",3);
+            await ClickUI("#cover");
+            await Wait("last attachment stays checked", @"prefs.cover && $('cover').checked && stored().mode==='extras' &&
+                $('outputHint').classList.contains('invalid') && $('outputHint').innerText.includes('已保留封面') && $('note').hidden",3);
+            await ClickUI("#withSubtitles");
+            await ClickUI("#cover");
+            await ClickUI("#subEn");
+            await ClickUI("#subEn");
+            await Wait("empty language group falls back to automatic", "$('subAuto').checked && stored().subtitles.join()==='auto'",3);
             await ClickUI("#modeAudio+span");
-            await Wait("manual audio mode keeps bitrate choice", "$('modeAudio').checked && $('audioQuality').value==='64' && $('audioQuality').getClientRects().length");
-            await Script("changeSetting('mediaPreset','standard')");
-            await Wait("default clears only media choices and keeps the personal preset", @"$('mediaPreset').options.length===2 &&
-                $('mediaPreset').options[0].textContent==='默认预设' && $('mediaPreset').options[1].textContent==='我的网课' &&
-                $('modeVideo').checked && !document.querySelector('input[name=quality][value=best]').disabled &&
-                document.querySelector('input[name=quality][value=best]').checked && $('audioQuality').value==='best' &&
-                !$('codec').value && !$('cover').checked && !$('withSubtitles').checked && $('removeProfile').hidden &&
-                $('autoResolve').checked && $('resolveScope').value==='all'");
-            await Script("changeSetting('mediaPreset','mine-0')");
-            await Wait("custom profile restores media only", @"$('audioQuality').value==='64' && $('cover').checked && $('subAuto').checked &&
-                $('resolveScope').value==='all' && $('repeatPolicy').value==='ask' && !$('naming').value");
-            await Wait("desktop video preset keeps subtitle choices and help above save bar", @"innerWidth<980 || innerHeight<670 ||
-                ($('subtitleHint').getBoundingClientRect().bottom<=document.querySelector('.mediaActions').getBoundingClientRect().top &&
+            await Script("changeSetting('audioQuality','64')");
+            await Wait("audio mode keeps bitrate choice", "prefs.mode==='audio' && stored().audioQuality==='64' && $('audioQuality').getClientRects().length");
+            await ClickUI("#modeVideo+span");
+            await Script("changeSetting('quality','720')");
+            await ClickUI("#cover");
+            await Wait("media reset only changes download contents", "stored().cover && stored().quality==='720' && prefs.autoResolve && prefs.resolveScope==='all'");
+            await Wait("subtitle language help is visible on desktop", @"innerWidth<980 || innerHeight<670 ||
+                ($('subtitleHint').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top &&
                 document.querySelector('.mediaScroll').scrollTop===0)",3);
-            await Snapshot("phase2-profile");
-            await OpenPicker("#mediaPreset","profiles-open");
+            await Snapshot("phase2-media");
+            await OpenPicker("#quality","quality-open");
             await ClickUI("#aboutTab");
             await Wait("about uses live desktop version", @"$('aboutVersion').textContent.includes('v'+updates.version) &&
-                $('aboutVersion').textContent.includes('免安装版') && $('aboutAutoUpdate').checked===prefs.autoUpdate");
+                $('aboutVersion').textContent.includes('免安装版') && $('aboutAutoUpdate').checked===prefs.autoUpdate &&
+                $('aboutUpdate').getClientRects().length && !$('statusBar').innerText.includes('检查更新')");
             await Snapshot("phase2-about");
             await ClickUI("#sendFeedback");
             await ClickUI("#aboutReleases");
@@ -256,81 +324,50 @@ namespace YQDesktop
             await ClickUI("#closeGuide");
             await ClickUI("#aboutAutoUpdate");
             await ClickUI("#aboutUpdate");
-            await Wait("update dialog shares draft", @"$('updateDialog').open && updates.phase==='current' &&
-                $('autoUpdate').checked!==prefs.autoUpdate && $('autoUpdate').checked===$('aboutAutoUpdate').checked");
+            await Wait("update dialog shares the applied option", @"$('updateDialog').open && updates.phase==='current' &&
+                $('autoUpdate').checked===prefs.autoUpdate && stored().autoUpdate===prefs.autoUpdate && $('autoUpdate').checked===$('aboutAutoUpdate').checked");
             await ClickUI("#autoUpdate");
-            await Wait("update dialog restores preference", "$('aboutAutoUpdate').checked===prefs.autoUpdate && !$('aboutTab').classList.contains('modified')");
+            await Wait("update dialog restores preference", "$('aboutAutoUpdate').checked===prefs.autoUpdate && stored().autoUpdate===JSON.parse(originalPreferences).autoUpdate");
             await ClickUI("#closeUpdate");
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='light']+span");
+            await Snapshot("general-light");
             await ClickUI("#aboutTab");
             await Wait("light about page shares the theme", "document.documentElement.dataset.theme==='light' && !$('aboutOptions').hidden");
             await Snapshot("phase2-about-light");
+            await Wait("light about actions and current navigation tab are outlined", @"['aboutUpdate','viewManual','sendFeedback','aboutReleases']
+                .every(id=>edgeContrast($(id))>=3) && edgeContrast($('aboutTab'),$('aboutTab').parentElement)>=3",3);
             await ClickUI("#mediaTab");
+            await Snapshot("phase2-media-light");
+            await Wait("light preference selectors are distinct from group frames", @"['codec','quality','audioQuality','resetOutput']
+                .every(id=>edgeContrast($(id))>=3) && ['attachments','subtitleOptions'].every(id=>edgeContrast($(id))>=2)",3);
             await OpenPicker("#audioQuality","audio-light");
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='dark']+span");
             await ClickUI("#aboutTab");
             await ClickUI("#aboutAutoUpdate");
-            await ClickUI("#applyOutput");
-            await Wait("all three settings persist", @"!settings.dirty && prefs.autoResolve && prefs.resolveScope==='all' &&
-                prefs.autoUpdate!==JSON.parse(originalPreferences).autoUpdate && prefs.profiles.length===1 &&
-                prefs.audioQuality==='64' && JSON.parse(localStorage.preferences).profiles[0].name==='我的网课'");
+            await Wait("all three settings persist", @"prefs.autoResolve && prefs.resolveScope==='all' &&
+                stored().autoUpdate!==JSON.parse(originalPreferences).autoUpdate && stored().audioQuality==='64' && stored().cover");
             await ClickUI("#closeSide");
             await ClickUI("#settings");
             await ClickUI("#mediaTab");
-            await Wait("named preset survives reopening", "$('mediaPreset').value==='mine-0' && $('audioQuality').value==='64'");
-            await ClickUI("#removeProfile");
-            await ClickUI("#accept");
-            await Wait("removing saved profile leaves current options intact", @"$('mediaPreset').value==='custom' && $('cover').checked &&
-                $('audioQuality').value==='64' && prefs.profiles.length===1 && settings.dirty");
-            await ClickUI("#cancelOutput");
-            await ClickUI("#mediaTab");
-            await Wait("cancel restores named preset", "$('mediaPreset').value==='mine-0' && !settings.dirty");
-            await ClickUI("#removeProfile");
-            await ClickUI("#accept");
+            await Wait("saved options survive reopening", "$('withSubtitles').checked && $('cover').checked && $('audioQuality').value==='64'");
             await ClickUI("#resetOutput");
-            await Wait("removing the last personal preset and resetting leaves only default", @"$('mediaPreset').value==='standard' &&
-                $('mediaPreset').options.length===1 && $('removeProfile').hidden");
+            await Wait("media reset keeps general options", @"!prefs.cover && !prefs.subtitles.length && !prefs.mode && prefs.quality==='best' &&
+                prefs.audioQuality==='best' && prefs.autoResolve && prefs.resolveScope==='all'");
             await ClickUI("#generalTab");
             await Script("changeSetting('resolveScope','selected')");
             await ClickUI("#autoResolve");
             await ClickUI("#aboutTab");
             await ClickUI("#aboutAutoUpdate");
-            await ClickUI("#applyOutput");
-            await Wait("reset preserves prior unrelated settings", "JSON.stringify(prefs)===originalPreferences && !settings.dirty");
+            await Wait("reset preserves prior unrelated settings", "JSON.stringify(prefs)===originalPreferences");
             await ClickUI("#closeSide");
-            await Script("saveOptions({profiles:[{name:'默认预设',mode:'audio',audioQuality:'64'}]})");
-            await ClickUI("#settings");
-            await ClickUI("#mediaTab");
-            await Wait("an older personal preset with the default name remains distinguishable", @"$('mediaPreset').options.length===2 &&
-                $('mediaPreset').options[1].textContent==='默认预设（个人）' && $('mediaPreset').value==='standard'");
-            await Script("changeSetting('mediaPreset','mine-0')");
-            await Wait("legacy personal preset can still be used", @"$('modeAudio').checked && $('audioQuality').value==='64' &&
-                !$('removeProfile').hidden && prefs.profiles[0].name==='默认预设'");
-            await ClickUI("#resetOutput");
-            await Wait("reset leaves personal entry intact", @"$('mediaPreset').value==='standard' && $('mediaPreset').options.length===2 &&
-                $('removeProfile').hidden && !settings.dirty");
-            await ClickUI("#closeSide");
-            await Script("saveOptions({profiles:[{name:'特别长的课程名称与视频编码及字幕封面下载预设',quality:'720'}]})");
-            await ClickUI("#settings");
-            await ClickUI("#mediaTab");
-            await Script("changeSetting('mediaPreset','mine-0')");
-            await OpenPicker("#mediaPreset","long-preset");
-            await Wait("long profile fits while preserving full title", @"$('mediaPreset').title.endsWith('封面下载预设') &&
-                $('mediaOptions').scrollWidth<=$('mediaOptions').clientWidth+1 && $('mediaPreset').getBoundingClientRect().right<=innerWidth &&
-                $('mediaPreset').scrollWidth<=$('mediaPreset').clientWidth+1 &&
-                $('mediaPreset').querySelector('selectedcontent').textContent===$('mediaPreset').title");
-            await ClickUI("#resetOutput");
-            await ClickUI("#closeSide");
-            await Script("saveOptions({profiles:[]})");
-            await Wait("saved options unchanged after compatibility test", "JSON.stringify(prefs)===originalPreferences");
         }
 
         // Exercise the actual WebView at the host's DPI without starting a download.
         private async Task TestLayouts()
         {
-            await TestSettingsDraft();
+            await TestImmediateSettings();
             TestCovers();
             Size original = Size;
             string idle = await Script("model.state");
@@ -363,9 +400,14 @@ namespace YQDesktop
                 };
                 window.destinationPlan=()=>receivePlan({id:model.catalog.id,ticket:planTicket,plan:{same:false,
                     outputNeed:809500672,outputFree:182*1024**3,tempNeed:587202560,tempFree:42*1024**3,tempFolder:'C:\\Temp'}});
-                window.managerToolbar=()=>toolbarButtons()==='openFolder' && !$('openFolder').disabled &&
-                    $('openFolder').title.endsWith(model.home.folder) && $('openFolder').getBoundingClientRect().left>innerWidth/2 &&
-                    $('backHome').getClientRects().length && !$('resultsFolder').getClientRects().length;
+                window.managerToolbar=()=>toolbarButtons()==='bandwidth' && !$('openFolder') &&
+                    $('backHome').getClientRects().length && !$('resultsFolder').getClientRects().length &&
+                    (!batches.size ? !$('openBatch').getClientRects().length :
+                      (!$('openBatch').disabled && $('openBatch').title===model.state.folder &&
+                       $('openBatch').getBoundingClientRect().left>innerWidth/2 &&
+                       Math.abs($('openBatch').getBoundingClientRect().right-$('openBatch').parentElement.getBoundingClientRect().right)<=3 &&
+                       ($('stage').hidden || Math.abs($('openBatch').getBoundingClientRect().top+$('openBatch').offsetHeight/2-
+                        $('stage').getBoundingClientRect().top-$('stage').offsetHeight/2)<2)));
                 window.matchFormatFrames=()=>{
                     const rows=$('videos').children;
                     return [['audioTrack',0,1],['quality',1,0],['encoding',0,1]].every(([col,a,b])=>{
@@ -419,7 +461,7 @@ namespace YQDesktop
                 layoutRows[15].thumbnail=location.origin+'/coast.svg';
                 receive({status:'catalog',id:'layout',phase:'results',items:layoutRows,total:16});
                 receive({status:'catalog',id:'layout',phase:'resolved',total:16,completed:16})");
-            await Wait("aligned results columns", "fitsPage() && matchesColumns() && model.catalog.selected.size===4");
+            await Wait("aligned results columns", "!$('outputOptions') && !$('resolveAll') && centered($('filterBox')) && fitsPage() && matchesColumns() && model.catalog.selected.size===4");
             await Wait("results keep account, settings and footer folder without the tray shortcut",
                 "toolbarButtons()==='account,toolbarSettings' && $('resultsFolder').getClientRects().length && !$('resultsFolder').disabled");
             await Wait("single audio, resolution and codec match the menu frames without arrows", "matchFormatFrames()", 2);
@@ -659,43 +701,32 @@ namespace YQDesktop
             await ClickUI("#collectionToggle");
             await Script(@"$('videos').scrollTop=220; window.earlierTop=$('videos').scrollTop;
                 chooseTrack(7,'quality',2);");
-            await ClickUI("#outputOptions");
+            await OpenResultMedia();
+            await Snapshot("01-media");
             await ClickUI("#modeAudio+span");
             await ClickUI("#generalTab");
             await ClickUI("#mediaTab");
-            await Wait("draft survives tab changes but has not affected the catalog", "$('modeAudio').checked && !prefs.mode");
-            await Script("pressKey('Escape')");
-            await Wait("escape protects the draft", "$('leaveSettings').open && model.side && !prefs.mode");
-            await ClickUI("#keepEditing");
-            await Wait("continued draft retained", "$('modeAudio').checked && !$('leaveSettings').open");
-            await ClickUI("#closeSide");
-            await ClickUI("#discardSettings");
-            await Wait("explicit discard preserves exact list position", @"!prefs.mode && model.catalog.choices.get(7)===2 &&
-                Math.abs($('videos').scrollTop-earlierTop)<2 && document.activeElement===$('outputOptions')");
-            await ClickUI("#outputOptions");
-            await Wait("fresh settings open from saved state", "$('modeVideo').checked && !$('codec').disabled");
-            await Snapshot("01-media");
-            await ClickUI("#cancelOutput");
-            await ClickUI("#outputOptions");
-            await ClickUI("#modeAudio+span");
+            await Wait("output applies immediately across tabs", "$('modeAudio').checked && prefs.mode==='audio' && stored().mode==='audio'");
             await ClickUI("#cover");
-            await ClickUI("#applyOutput");
+            await Script("pressKey('Escape')");
+            await Wait("escape preserves list, format and focus without asking", @"!model.side && !document.querySelector('dialog[open]') &&
+                model.catalog.choices.get(7)===2 && Math.abs($('videos').scrollTop-earlierTop)<2 && document.activeElement===$('toolbarSettings')");
             await Wait("audio mode retains the selected episodes and hides video controls", @"!model.side && prefs.mode==='audio' &&
-                $('outputLabel').textContent==='音频＋附件' && model.catalog.selected.size===4 &&
+                prefs.cover && model.catalog.selected.size===4 &&
                 !$('videos').querySelector('.encoding').getClientRects().length && matchesColumns() &&
                 !model.catalog.submission(prefs).request.formats");
             await Script("chooseTrack(2,'audioTrack',2)");
             await Wait("audio only submits an independent track and its own size", @"model.catalog.submission(prefs).request.audioTracks[2]===2 &&
                 $('videos').children[1].querySelector('.fileSize').innerText==='≈ 8 MB'", 2);
-            await ClickUI("#outputOptions");
+            await OpenResultMedia();
             await ClickUI("#resetOutput");
-            await ClickUI("#applyOutput");
+            await ClickUI("#closeSide");
             await Wait("video mode restores the exact manual track", @"!model.side && !prefs.mode &&
                 model.catalog.submission(prefs).request.formats[7]===2 && model.catalog.submission(prefs).request.audioTracks[2]===2 && model.catalog.selected.size===4 &&
                 Math.abs($('videos').scrollTop-earlierTop)<2 && matchesColumns()", 3);
-            await ClickUI("#outputOptions");
+            await OpenResultMedia();
             await Script("$('codec').value='AV1';$('codec').dispatchEvent(new Event('change'))");
-            await ClickUI("#applyOutput");
+            await ClickUI("#closeSide");
             await Wait("missing preferred codec is explicit and manual choices take priority", @"prefs.codec==='AV1' &&
                 knownCodecMenus() && $('videos').children[5].querySelector('.encoding .fixedFormat')?.innerText==='编码未知' &&
                 $('videos').children[2].hasAttribute('data-no-codec') &&
@@ -705,9 +736,9 @@ namespace YQDesktop
             await Wait("manual track can resolve a codec mismatch", @"!$('videos').children[2].hasAttribute('data-no-codec') &&
                 model.catalog.submission(prefs).request.formats[3]===4 && matchesColumns()", 3);
             await Wait("manual fallback offers only the actual codecs", @"!$('videos').children[2].querySelector('.encoding option[value=""0""]')", 2);
-            await ClickUI("#outputOptions");
+            await OpenResultMedia();
             await ClickUI("#resetOutput");
-            await ClickUI("#applyOutput");
+            await ClickUI("#closeSide");
             await Script("$('videos').scrollTop=0;$('pageTitle').focus()");
             foreach (int width in new int[]{ 875, 866, 750, 742 }) {
                 int chrome = Width - (int)(int.Parse(await Script("innerWidth")) * DeviceDpi / 96.0);
@@ -716,11 +747,11 @@ namespace YQDesktop
                 await Wait("intermediate width " + width, @"fitsPage() && matchesColumns() && matchFormatFrames() &&
                     $('videos').children[1].querySelector('.audioTrack select').getClientRects().length &&
                     $('download').getBoundingClientRect().right<=innerWidth &&
-                    $('outputOptions').getBoundingClientRect().left>=$('reviewLine').getBoundingClientRect().right-1", 3);
+                    centered($('filterBox')) && $('filterBox').getBoundingClientRect().right<=document.querySelector('#toolbar nav').getBoundingClientRect().left", 3);
             }
             Size = MinimumSize;
             await Task.Delay(360);
-            await Wait("small results layout", "fitsPage() && matchesColumns() && $('selection').getBoundingClientRect().bottom<=document.querySelector('footer').getBoundingClientRect().top+1");
+            await Wait("small results layout", "fitsPage() && matchesColumns() && centered($('filterBox')) && $('selection').getBoundingClientRect().bottom<=document.querySelector('footer').getBoundingClientRect().top+1");
             await Script("chooseTrack(2,'audioTrack',1)");
             await Wait("small window still offers usable audio selection", @"(()=>{
                 const value=$('videos').children[1].querySelector('.audioTrack .selectedFormat');
@@ -752,16 +783,33 @@ namespace YQDesktop
             await Wait("cancel event retains audio and results", @"!destination && !$('destinationDialog').open &&
                 model.catalog.audioChoices.get(2)===1 && model.view==='results'");
             await Script("model.home.folder=layoutHome;model.home.recentFolders=layoutRecent");
-            await ClickUI("#outputOptions");
+            await OpenResultMedia();
+            await Script("window.initialMediaLayout=mediaLayout()");
             await ClickUI("#withSubtitles");
-            await Wait("narrow video controls and actions fit", @"fitsPage() &&
-                $('applyOutput').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top");
+            await Wait("narrow media controls fit without jumping", @"stableMedia() && fitsPage() &&
+                $('subtitleOptions').scrollWidth<=$('subtitleOptions').clientWidth+1 &&
+                $('subtitleHint').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top &&
+                $('mediaOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1",3);
             await Snapshot("02-small-media");
-            await OpenPicker("#mediaPreset","small-preset");
-            await ClickUI("#cancelOutput");
-            await ClickUI("#outputOptions");
-            await Wait("reopen at the top of the saved settings", @"document.querySelector('.mediaScroll').scrollTop===0 &&
-                !$('withSubtitles').checked && $('modeVideo').checked && $('subtitleOptions').hidden");
+            await Script("saveOption('theme','light')");
+            await Snapshot("02-small-media-light");
+            int frame = Height - (int)(int.Parse(await Script("innerHeight")) * DeviceDpi / 96.0);
+            foreach (int height in new[] { 480,530,625,675 }) {
+                Height = frame + height * DeviceDpi / 96;
+                await Task.Delay(200);
+                await Wait("all groups fit a narrow window at height " + height, @"fitsPage() &&
+                    $('subtitleOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1 &&
+                    document.querySelector('.mediaScroll').scrollTop===0",2);
+            }
+            Size = MinimumSize;
+            await Task.Delay(250);
+            await Script("saveOption('theme','dark')");
+            await OpenPicker("#quality","small-quality");
+            await ClickUI("#closeSide");
+            await OpenResultMedia();
+            await Wait("reopen at the top with applied settings", @"document.querySelector('.mediaScroll').scrollTop===0 &&
+                $('withSubtitles').checked && $('modeVideo').checked && !$('subtitleOptions').hidden");
+            await ClickUI("#resetOutput");
             await ClickUI("#generalTab");
             await ClickUI("#autoResolve");
             await Wait("automatic scope fits at minimum width", @"fitsPage() && !$('scopeOption').hidden &&
@@ -774,7 +822,9 @@ namespace YQDesktop
                 $('aboutOptions').scrollWidth<=$('aboutOptions').clientWidth+1 &&
                 $('aboutUpdate').getBoundingClientRect().right<=innerWidth");
             await Snapshot("phase2-small-about");
-            await ClickUI("#cancelOutput");
+            await ClickUI("#generalTab");
+            await ClickUI("#autoResolve");
+            await ClickUI("#closeSide");
             await Script(@"model.catalog.warning='部分链接没有返回完整资料。'.repeat(9);
                 model.catalog.collection.intro='旅途的第一站，记录海边的光影和街道。'.repeat(6);
                 showCollection(model.catalog);refreshResults();$('biliSummary').open=true;clearPlan()");
@@ -829,8 +879,8 @@ namespace YQDesktop
                         $(id).click();
                     } finally {post=send;}
                 };
-                window.pagingFits=()=>fitsPage() &&
-                    ['prevPage','nextPage','queuePage','openBatch','cancel','retryFailed','toggle'].every(id=>{
+                window.pagingFits=()=>fitsPage() && managerToolbar() &&
+                    ['prevPage','nextPage','queuePage','cancel','retryFailed','toggle'].every(id=>{
                         const el=$(id), r=el.getBoundingClientRect();
                         return r.width>0 && r.left>=0 && r.right<=innerWidth+1 &&
                             r.top>=$('queue').getBoundingClientRect().bottom-1 &&
@@ -869,6 +919,28 @@ namespace YQDesktop
             await Wait("wide transfer actions fit", @"managerToolbar() && fitsPage() && !$('queue').hidden && $('toolbar').offsetHeight<=52 &&
                 Array.from($('transfers').querySelectorAll('.rail')).some(rail=>rail.offsetWidth<=195 || rail.offsetHeight<=44)");
             await Snapshot("01-manager");
+            await Script("saveOption('theme','light')");
+            await Snapshot("01-manager-light");
+            await Wait("light transfer controls remain distinct", @"edgeContrast($('openBatch'))>=3 &&
+                edgeContrast($('toggle'))>=3 && edgeContrast($('items').querySelector('.itemToggle'),$('queue'))>=3 && fitsPage()",3);
+            await Script("saveOption('theme','dark')");
+            await Script(@"model.previews=[{title:'傍晚的海岸线',duration:632}];
+                window.demoB={id:'second',batch:2,links:1,completed:0,folder:'D:\\视频\\海岸线'};
+                receive({...demoB,reply:'startSelected',status:'paused',paused:1,
+                    items:[{link:1,status:'paused',format:'M3U8',size:164207002,bytes:9730785}]})");
+            await Wait("paused batch uses the folder on its own row", @"managerToolbar() && $('stage').innerText.includes('02') &&
+                $('stage').innerText.includes('已暂停') && $('openBatch').title.endsWith('海岸线') && !$('speed').innerText",3);
+            await Snapshot("01-paused-manager");
+            await Script(@"receive({...demoB,status:'downloading',links:38,
+                items:[{link:1,status:'downloading',size:164207002,bytes:10000000}]})");
+            await ClickUI("#backHome");
+            await Wait("running batch summary centered, lower and slightly larger", @"centered($('batchNotice')) &&
+                $('batchNotice').innerText==='共 2 批 · 下载中 2 · 剩余 44 项' &&
+                parseFloat(getComputedStyle($('batchNotice')).fontSize)>=14 &&
+                $('batchNotice').getBoundingClientRect().top-document.querySelector('.shortcuts').getBoundingClientRect().bottom>=28",3);
+            await Snapshot("01-running-home");
+            await ClickUI("#manager");
+            await Script("receive({status:'removed',id:demoB.id})");
             await ClickUI("#finishedTab");
             await Wait("switch to saved items without affecting active tasks", "managerToolbar() && fitsPage() && $('finishedRows').childElementCount===2 && $('items').childElementCount===6 && $('cancel').hidden");
             await Snapshot("01-finished");
@@ -878,6 +950,9 @@ namespace YQDesktop
             await Wait("return to active tasks", "!$('queue').hidden && $('items').childElementCount===6");
             await Script(@"receive({id:'demo',batch:1,status:'done',links:8,removed:6,completed:2,finished:[1,2],folder:'D:\\视频\\摄影基础课'})");
             await Wait("last unfinished removed after clearing earlier rows", "managerToolbar() && model.finished && !$('clearDone').hidden && !$('batchActions').hidden && !$('openBatch').disabled");
+            await ClickUI("#activeTab");
+            await Wait("finished batch folder stays available on empty active tab", @"managerToolbar() && $('emptyQueue').getClientRects().length &&
+                $('stage').innerText.includes('下载已完成') && $('openBatch').getClientRects().length");
             await Script(@"try{for(let i=2;i<=20;i++){
                 model.previews=[{title:layoutRows[(i-2)%layoutRows.length].title}];
                 receive({id:'extra'+i,batch:i,reply:'startSelected',status:'queued',links:1000,completed:0,

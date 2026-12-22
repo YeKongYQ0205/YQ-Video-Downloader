@@ -14,7 +14,7 @@ $product=Import-PowerShellDataFile -LiteralPath "$PSScriptRoot\Product.psd1"
 $repo=$product.Repository
 $version=$product.Version
 $tag="v$version"
-if ($SourceArchive -and $Mode -ne 'Verify') { throw 'Source archives are verified separately and never auto-uploaded.' }
+if ($SourceArchive -and $Mode -eq 'Draft') { throw 'Source archives are verified separately and never auto-uploaded.' }
 if ($repo -cne 'YeKongYQ0205/YQ-Video-Downloader') { throw 'Unexpected repository.' }
 if ($Mode -ne 'Verify' -and $ConfirmTag -cne $tag) { throw "Specify -ConfirmTag $tag to authorize the selected operation." }
 $assets=(Resolve-Path -LiteralPath $Assets).Path
@@ -68,9 +68,15 @@ if ($Mode -ne 'Verify') {
     }
 }
 if ($Mode -eq 'Draft' -and !$existing) {
-    $notes=($product.Notes | ForEach-Object { "- $_" }) -join [Environment]::NewLine
-    $notes+=[Environment]::NewLine+[Environment]::NewLine+"[下载小型下载器](https://github.com/$repo/releases/download/$tag/$download)　·　[完整安装包](https://github.com/$repo/releases/download/$tag/$setup)"
-    Invoke-YQGitHub @('release','create',$tag,'--repo',$repo,'--draft','--title',"YQ视频下载器 $tag · Windows 11",'--notes',$notes)
+    $notesFile=Join-Path $PSScriptRoot "..\..\docs\releases\$tag.md"
+    if (Test-Path -LiteralPath $notesFile -PathType Leaf) {
+        $notes=[IO.File]::ReadAllText($notesFile).Trim()
+        if (!$notes) { throw 'Empty release notes.' }
+    } else {
+        $notes=($product.Notes | ForEach-Object { "- $_" }) -join [Environment]::NewLine
+        $notes+=[Environment]::NewLine+[Environment]::NewLine+"[完整安装包](https://github.com/$repo/releases/download/$tag/$setup) · [在线安装助手](https://github.com/$repo/releases/download/$tag/$download)"
+    }
+    Invoke-YQGitHub @('release','create',$tag,'--repo',$repo,'--draft','--title',"YQ视频下载器 $tag",'--notes',$notes)
 }
 if ($Mode -eq 'Verify' -and !$existing) { Write-Host 'No matching GitHub release yet. No files were uploaded.'; return }
 $release=Invoke-YQGitHub @('release','view',$tag,'--repo',$repo,'--json','databaseId,isDraft,isPrerelease,tagName,assets') | ConvertFrom-Json
@@ -82,7 +88,7 @@ if ($Mode -eq 'Draft') {
     }
 }
 $remote=Invoke-YQGitHub @('api',"repos/$repo/releases/$($release.databaseId)/assets") | ConvertFrom-Json
-if ($Mode -eq 'Verify') {
+if ($Mode -eq 'Verify' -or ($Mode -eq 'Publish' -and $SourceArchive)) {
     $archiveName="YQVideoDownloader-Source-$version.zip"
     $sourceAsset=@($remote | Where-Object { $_.name -ceq $archiveName })
     if ($sourceAsset.Count -gt 1 -or ($SourceArchive -and $sourceAsset.Count -ne 1)) { throw 'Source archive count mismatch.' }

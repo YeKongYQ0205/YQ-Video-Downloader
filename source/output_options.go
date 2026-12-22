@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"slices"
 	"strings"
 )
@@ -17,16 +16,7 @@ func validOutputOptions(mode, codec string, cover bool, subs []string) bool {
 		return false
 	}
 	for i, lang := range subs {
-		switch lang {
-		case "auto":
-			if len(subs) > 1 {
-				return false
-			}
-		case "zh-Hans", "zh-Hant", "en", "ja", "ko":
-		default:
-			return false
-		}
-		if slices.Contains(subs[:i], lang) {
+		if subtitleLabels[lang] == "" || lang == "auto" && len(subs) > 1 || slices.Contains(subs[:i], lang) {
 			return false
 		}
 	}
@@ -34,10 +24,10 @@ func validOutputOptions(mode, codec string, cover bool, subs []string) bool {
 }
 
 func (t task) validOutputOptions() bool {
-	if !validOutputOptions(t.Mode, t.Codec, t.Cover, t.Subtitles) {
+	if !validOutputOptions(t.Mode, t.Codec, t.Cover || t.Caption, t.Subtitles) {
 		return false
 	}
-	if (t.Mode != "" || t.Codec != "" || t.Cover || len(t.Subtitles) > 0) && len(t.Selection) != len(t.URLs) {
+	if (t.Mode != "" || t.Codec != "" || t.Cover || t.Caption || len(t.Subtitles) > 0) && len(t.Selection) != len(t.URLs) {
 		return false
 	}
 	if t.Mode == "extras" && (len(t.FormatIDs) > 0 || t.Naming == "") {
@@ -73,6 +63,9 @@ func (t task) target(i int) videoTarget {
 }
 
 func (t task) expectedCodec(i int) string {
+	if t.album(i) {
+		return ""
+	}
 	if i < len(t.FormatIDs) && t.FormatIDs[i] != "" {
 		if i < len(t.ChosenCodecs) {
 			return t.ChosenCodecs[i]
@@ -87,10 +80,14 @@ func (t task) audioID(i int) string {
 	if i >= len(t.FormatIDs) {
 		return ""
 	}
-	if t.Mode == "audio" {
-		return t.FormatIDs[i]
+	return audioSelector(t.FormatIDs[i], t.Mode)
+}
+
+func audioSelector(selector, mode string) string {
+	if mode == "audio" {
+		return selector
 	}
-	_, id, _ := strings.Cut(t.FormatIDs[i], "+")
+	_, id, _ := strings.Cut(selector, "+")
 	return id
 }
 
@@ -147,15 +144,6 @@ func outputEstimate(item itemView, choice int, mode string) sizeEstimate {
 	// 混流源仍需先下载再提取，按完整源的空间做保守预算。
 	e.Merge, e.Estimated = true, true
 	return e
-}
-
-func douyinCover(ctx context.Context, target videoTarget) (string, string) {
-	kind, id := douyinTarget(target.url)
-	if kind != "video" {
-		return "", dyChanged
-	}
-	plan, msg := douyinResolve(ctx, id, "best", "", false)
-	return plan.item.Thumbnail, msg
 }
 
 // 混流提取及明确指定编码时先在本项临时目录内核验，避免将错误格式发布到成品目录。

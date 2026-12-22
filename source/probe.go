@@ -259,6 +259,20 @@ func mediaHeaders(ctx context.Context, raw, source string) (int64, bool) {
 // inspect 是检索与解析的共同入口。两者均不创建下载目录、恢复记录或下载归档。
 // flat 为真时允许返回多行，精确解析一个目标时只能返回一行。
 func inspect(ctx context.Context, p locations, target videoTarget, flat bool, quality string) inspection {
+	if flat {
+		if u := webURL(target.url); u != nil && strings.EqualFold(u.Host, "b23.tv") {
+			if page := biliShare(ctx, target.url); page != "" {
+				target.url = page
+			}
+		}
+		if id := biliLiveID(target.url); id != "" {
+			info := liveRoom{liveBili, id}.lookup(ctx, "")
+			if info.problem == "" || info.problem == "offline" || info.problem == "unavailable" {
+				info.biliSummary(ctx)
+			}
+			return info.inspection()
+		}
+	}
 	if kind, id := douyinTarget(target.url); kind != "" {
 		return douyinInspect(ctx, kind, id, quality)
 	}

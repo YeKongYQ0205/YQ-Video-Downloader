@@ -33,8 +33,18 @@ func TestDouyinTargets(t *testing.T) {
 			t.Errorf("%s gave %s %s", raw, kind, id)
 		}
 	}
-	for _, raw := range []string{"https://www.douyin.com/note/" + dyOne, "https://www.douyin.com/user/abc",
-		"https://live.douyin.com/1234", "https://www.douyin.com/video/0", "https://www.douyin.com/?modal_id=1e10",
+	for raw, want := range map[string]string{
+		"https://www.douyin.com/note/" + dyOne:                           "note:" + dyOne,
+		"https://www.iesdouyin.com/share/note/" + dyOne + "/?from=share": "note:" + dyOne,
+		"https://live.douyin.com/1234?from=home":                         "live:1234",
+		"https://www.douyin.com/live/1234":                               "live:1234",
+	} {
+		kind, id := douyinTarget(raw)
+		if kind+":"+id != want {
+			t.Errorf("wrong route for %s", raw)
+		}
+	}
+	for _, raw := range []string{"https://www.douyin.com/user/abc", "https://live.douyin.com/123/feed", "https://live.douyin.com/123?modal_id=456", "https://www.douyin.com/video/0", "https://www.douyin.com/?modal_id=1e10",
 		"https://www.douyin.com/video/111?modal_id=222", "https://v.douyin.com/abc/extra",
 		"https://www.douyin.com/live/123?modal_id=456", dyPage + "?modal_id=" + dyOne + "&modal_id=" + dyTwo} {
 		if k, _ := douyinTarget(raw); k != "unsupported" {
@@ -51,6 +61,37 @@ func TestDouyinTargets(t *testing.T) {
 	}
 }
 
+func TestDouyinFollowLiveTarget(t *testing.T) {
+	const followed = "https://www.douyin.com/follow/live/123456789012"
+	const canonical = "https://live.douyin.com/123456789012"
+	for _, raw := range []string{followed, followed + "/", followed + "?anchor_id=9999999999999999"} {
+		if kind, id := douyinTarget(raw); kind != "live" || id != "123456789012" || originalPage(raw) != canonical {
+			t.Errorf("unexpected follow room target: %s %s", kind, id)
+		}
+	}
+	for _, raw := range []string{followed + "?modal_id=1", followed + "?modal%5Fid=1", followed + "/extra", followed + "/extra?modal_id=1",
+		"https://www.douyin.com/follow/live/0", "https://www.douyin.com/follow/live?anchor_id=1", "https://v.douyin.com/follow/live/123"} {
+		if kind, _ := douyinTarget(raw); kind != "unsupported" {
+			t.Errorf("misrouted %s as %s", raw, kind)
+		}
+	}
+}
+
+func TestDouyinRecommendedLiveTarget(t *testing.T) {
+	const root = "https://www.douyin.com/root/live/"
+	for _, tail := range []string{"123", "123/", "123?anchor_id=999"} {
+		raw := root + tail
+		if kind, id := douyinTarget(raw); kind != "live" || id != "123" || originalPage(raw) != "https://live.douyin.com/123" {
+			t.Errorf("wrong recommended room for %q: %s %s", tail, kind, id)
+		}
+	}
+	for _, tail := range []string{"", "0", "?anchor_id=123", "123?modal_id=9", "123?modal%5Fid=9", "123/other?modal_id=9"} {
+		if kind, _ := douyinTarget(root + tail); kind != "unsupported" {
+			t.Errorf("misrouted recommended room %q as %s", tail, kind)
+		}
+	}
+}
+
 // 短链仅允许在指定站点跳转，拿到作品号就结束，绝不能把用户粘贴的查询参数转发出去。
 func TestDouyinShareRedirect(t *testing.T) {
 	for _, tc := range []struct {
@@ -61,7 +102,7 @@ func TestDouyinShareRedirect(t *testing.T) {
 		{dyPage, true}, {"http://www.douyin.com/video/" + dyOne, false},
 		{"https://www.douyin.com.invalid/video/" + dyOne, false}, {"https://untrusted.invalid/track", false},
 		{"https://www.douyin.com:8888/video/" + dyOne, false}, {"https://v.douyin.com/start/", false},
-		{"https://www.iesdouyin.com/share/note/" + dyOne + "/", false},
+		{"https://www.iesdouyin.com/share/note/" + dyOne + "/", true},
 	} {
 		calls := 0
 		rt := dyTestHTTP(func(r *http.Request) (*http.Response, error) {
@@ -71,7 +112,7 @@ func TestDouyinShareRedirect(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {tc.location}}, Body: io.NopCloser(strings.NewReader(""))}, nil
 		})
-		id := douyinExpand(t.Context(), "start", rt)
+		_, id := douyinExpand(t.Context(), "start", rt)
 		if (id == dyOne) != tc.expect || calls != 1 {
 			t.Errorf("wrong redirect decision for %q calls=%d", tc.location, calls)
 		}
@@ -94,13 +135,13 @@ func TestDouyinSameSizePreference(t *testing.T) {
 	split := full
 	split.Split, split.Codec, split.Bitrate, split.FileID = true, "h264", 2500000, "separate"
 	split.Audio = &douyinAudio{Size: 15, FileID: "audio", URLs: []string{dyFile + "-audio"}}
-	tracks := dyTracks([]douyinTrack{split, full}, true)
+	tracks := dyTracksMode([]douyinTrack{split, full}, true, false)
 	if len(tracks) != 2 || tracks[0].FileID != "complete" || tracks[1].FileID != "separate" {
 		t.Fatal("complete MP4 must win over a higher bitrate split track")
 	}
 	avc := full
 	avc.Codec, avc.FileID = "h264", "avc"
-	tracks = dyTracks([]douyinTrack{split, full, avc}, true)
+	tracks = dyTracksMode([]douyinTrack{split, full, avc}, true, false)
 	if len(tracks) != 2 || tracks[0].FileID != "avc" || tracks[1].FileID != "complete" {
 		t.Fatal("expected H.264 among complete MP4 files")
 	}

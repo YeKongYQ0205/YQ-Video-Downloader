@@ -55,15 +55,20 @@ func TestParallelCheckpoint(t *testing.T) {
 	p, b := parallelFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	release := make(chan struct{})
+	release, second := make(chan struct{}), make(chan struct{})
 	events := make(chan event)
 	fetch := func(ctx context.Context, p locations, b task, i int, v *view, report func(view)) error {
 		v.Status, v.Speed = "downloading", int64(i+1)
 		report(*v)
+		// 让第 2 项一直运行到第 3 项失败，稳定覆盖失败卡片与两个活动项同时出现的情况。
+		ready := release
+		if i == 1 {
+			ready = second
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-release:
+		case <-ready:
 		}
 		if i == 2 {
 			v.Message = "暂不支持此链接。"
@@ -73,16 +78,33 @@ func TestParallelCheckpoint(t *testing.T) {
 	}
 	go runDownloads(ctx, p, b, events, fetch)
 	var first []itemView
+	sawFailure := false
 	previous := 0
 	for {
 		ev := <-events
 		v := ev.state
-		if v.Completed < previous || v.Links != 4 || len(v.Items) > 2 {
+		failed := 0
+		for _, item := range v.Items {
+			if item.Status == "failed" {
+				failed++
+				if item.Link != 3 || item.Message == "" {
+					t.Errorf("unexpected failed item: %+v", item)
+				}
+			}
+		}
+		if v.Completed < previous || v.Links != 4 || len(v.Items)-failed > b.Concurrency || failed != v.Failed || failed > 1 {
 			t.Fatal("invalid progress", v)
+		}
+		if failed == 1 && !sawFailure {
+			if v.Completed != 1 || len(v.Items) != 3 || v.Items[0].Link != 2 || v.Items[2].Link != 4 {
+				t.Errorf("failed link did not give its slot to the fourth transfer: %+v", v.Items)
+			}
+			sawFailure = true
+			close(second)
 		}
 		previous = v.Completed
 		if ev.end != nil {
-			if ev.ok || v.Completed != 3 || v.Message == "" || len(v.Items) != 0 ||
+			if ev.ok || !sawFailure || v.Completed != 3 || v.Message == "" || len(v.Items) != 0 ||
 				len(first) != 2 || first[0].Link != 1 || first[1].Link != 2 {
 				t.Fatal("partial batch or mutable snapshot", v, first)
 			}
@@ -122,7 +144,8 @@ func TestCancelWaitsForWorkers(t *testing.T) {
 	events := make(chan event)
 	exited := make(chan int, len(b.URLs))
 	go runDownloads(ctx, p, b, events, func(ctx context.Context, p locations, b task, i int, v *view, report func(view)) error {
-		v.Speed = 1
+		// Only a running transfer contributes to the aggregate speed.
+		v.Status, v.Speed = "downloading", 1
 		report(*v)
 		<-ctx.Done()
 		for range 8 {
@@ -359,6 +382,127 @@ func TestDesktopPagingAndRetryCommands(t *testing.T) {
 	}
 	if v := displays[other.ID]; v.Page != 1 || v.Waiting != 75 || v.Paused != 75 || v.Status != "paused" {
 		t.Fatal("command affected another batch")
+	}
+}
+
+func TestResumeOneKeepsOtherAlbumRetries(t *testing.T) {
+	for _, count := range []int{4, 1030} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			base, _ := parallelFixture(t)
+			b := newTask([]string{dyNoteBase + dyOne, dyNoteBase + dyTwo, "https://test.example/3"})
+			b.Root, b.Expanded, b.Selection = base.root, true, []int{0, 0, 0}
+			b.Details = make([]mediaDetails, len(b.URLs))
+			for i, size := range []int{4, count} {
+				b.Details[i] = mediaDetails{Title: fmt.Sprintf("图集%d", i+1), Page: b.URLs[i], Platform: "抖音",
+					ImageCount: size, AlbumDigest: strings.Repeat("a", 64)}
+				b.setFailure(i, "部分图片未保存。")
+			}
+			b.setFailure(2, "视频下载失败。")
+			p, err := base.createBatch(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := p.itemDir(b, 1)
+			if p.prepareParts() != nil || os.MkdirAll(dir, 0700) != nil {
+				t.Fatal("album setup")
+			}
+			// Only 002 belongs to the receipt. The other file is not ours.
+			if err := os.WriteFile(filepath.Join(dir, "002.png"), attachmentPNG(t), 0600); err != nil {
+				t.Fatal(err)
+			}
+			untouched := filepath.Join(dir, "004.png")
+			if err := os.WriteFile(untouched, []byte("unrelated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			files := make([]savedOutput, count)
+			if files[1], err = sidecarInfo(dir, "cover", "002.png"); err != nil || saveJSON(p.receipt(1), files) != nil {
+				t.Fatal("album receipt")
+			}
+			var last view
+			m := newBatchManager(base, t.Context(), func(v view) { last = v })
+			defer m.shutdown()
+			m.run = func(ctx context.Context, p locations, job task, events chan<- event) {
+				runDownloads(ctx, p, job, events, func(_ context.Context, _ locations, _ task, i int, v *view, report func(view)) error {
+					if i != 0 || v.picture != 1 {
+						t.Errorf("unexpected retry %d/%d", i, v.picture)
+					}
+					v.Status = "downloading"
+					report(*v)
+					v.Message = "图片仍然缺失。"
+					return errors.New("fixture")
+				})
+			}
+			if warning := m.restore(); warning != "" || len(last.Items) != 3 {
+				t.Fatal("restore", warning)
+			}
+			want := last.Items[1]
+			if want.ImageDone != 1 || count == 4 && !slices.Equal(want.Missing, []int{1, 3, 4}) ||
+				count > 1024 && !strings.HasPrefix(want.MissingMask, "fdff") {
+				t.Fatal("missing picture choices on restore")
+			}
+			m.command(request{Action: "resumeItem", ID: b.ID, Link: 1, Picture: 1})
+			var running view
+			deadline := time.After(5 * time.Second)
+			for m.running != 0 {
+				select {
+				case ev := <-m.events:
+					m.receive(ev)
+					if last.Status == "downloading" {
+						running = last
+					}
+				case <-deadline:
+					t.Fatal("single-picture retry did not finish")
+				}
+			}
+			if len(running.Items) != 3 || running.Items[2].ImageCount != 0 || running.Items[2].Message != b.failure(2) {
+				t.Fatal("unexpected waiting items")
+			}
+			got := running.Items[1]
+			if got.Link != want.Link || got.Status != "failed" || got.Message != want.Message || got.Title != want.Title ||
+				got.Format != want.Format || got.ImageCount != count || got.ImageDone != 1 ||
+				!slices.Equal(got.Missing, want.Missing) || got.MissingMask != want.MissingMask {
+				t.Fatalf("second album lost retry choices while the first was running: %d/%d", got.ImageDone, got.ImageCount)
+			}
+			if data, err := os.ReadFile(untouched); err != nil || string(data) != "unrelated" {
+				t.Fatal("unowned picture changed")
+			}
+		})
+	}
+}
+
+func TestDouyinManyAlbumRetriesFitQueue(t *testing.T) {
+	missing := make([]int, dyMaxImages-1)
+	for i := range missing {
+		missing[i] = i + 2
+	}
+	var waiting []view
+	for n := 1; n <= maxWaitingItems+1; n++ {
+		waiting = append(waiting, view{Link: n, Status: "failed", ImageCount: dyMaxImages, ImageDone: 1, Missing: missing, Thumbnail: strings.Repeat("&", 2048), Title: strings.Repeat("图", 240)})
+	}
+	s := snapshot(view{Links: len(waiting)}, nil, waiting)
+	for _, page := range []int{1, 2, 1} {
+		v := s.forPage(page)
+		raw, err := json.Marshal(v)
+		if err != nil || len(raw) > 2<<20 {
+			t.Fatal("oversize failed album queue", len(raw), err)
+		}
+		var decoded struct {
+			Items []struct {
+				MissingMask string
+				Missing     []int
+			}
+		}
+		if json.Unmarshal(raw, &decoded) != nil || len(decoded.Items) == 0 {
+			t.Fatal("missing retry controls")
+		}
+		for _, r := range decoded.Items {
+			if len(r.Missing) > 0 || len(r.MissingMask) != (dyMaxImages+7)/8*2 || !strings.HasPrefix(r.MissingMask, "feff") {
+				t.Fatal("incorrect retry mask")
+			}
+		}
+	}
+	if !slices.Equal(s.queue.waiting[0].row.Missing, missing) {
+		t.Fatal("mutated queue")
 	}
 }
 

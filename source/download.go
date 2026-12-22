@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,24 +38,6 @@ func archiveCount(path string) int {
 		}
 	}
 	return n
-}
-
-// mediaCount 用于检查目录内容。任务结算由 verifiedCount 按每一项的文件清单决定。
-func mediaCount(path string) int {
-	entries, _ := os.ReadDir(path)
-	count := 0
-	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if savedMedia(ext) {
-			if info, err := entry.Info(); err == nil && info.Size() > 0 {
-				count++
-			}
-		}
-	}
-	return count
 }
 
 // num 统一处理下载器返回的小数、未知标记和异常大值。零表示当前没有可用的测量值。
@@ -83,15 +66,12 @@ func cleanTitle(text string) string {
 		}
 		return c
 	}, text)
-	r := []rune(strings.TrimSpace(text))
-	if len(r) > 120 {
-		return string(r[:119]) + "…"
-	}
-	return string(r)
+	return shorten(strings.TrimSpace(text), 120)
 }
 
 var errTemporaryDownload = errors.New("temporary download error")
 var errRouteNetwork = fmt.Errorf("media route: %w", errTemporaryDownload)
+var downloadHTTPStatus = regexp.MustCompile(`\bhttp(?: error| status(?: code)?)?[: ]+(\d{3})\b`)
 
 // 工具的原始错误可能含路径或临时地址。提示和重试类型分别返回，文案变更不影响重试策略。
 func reason(s, fallback string) string {
@@ -102,6 +82,12 @@ func reason(s, fallback string) string {
 func downloadFailure(s, fallback string) (string, error) {
 	s = strings.ToLower(s)
 	has := func(v string) bool { return strings.Contains(s, v) }
+	// Episode identifiers and read counts often include three-digit numbers.
+	// Only an explicit HTTP status should decide whether another route is safe.
+	status := ""
+	if m := downloadHTTPStatus.FindStringSubmatch(s); m != nil {
+		status = m[1]
+	}
 	switch {
 	case has("no space"), has("disk full"):
 		return "磁盘空间不足，请腾出空间再继续。", nil
@@ -111,12 +97,14 @@ func downloadFailure(s, fallback string) (string, error) {
 		return "没有符合所选画质的视频格式。", nil
 	case has("unsupported url"), has("not a valid url"):
 		return "暂不支持此链接。请使用视频页、列表页或视频直链。", nil
-	case has("sign in"), has("403"), has("login"), has("private video"), has("401"):
+	case status == "429", has("too many requests"):
+		return "站点请求过于频繁，请稍后再试。", nil
+	case has("sign in"), status == "403", has("forbidden"), has("login"), has("private video"), status == "401", has("unauthorized"):
 		return "站点限制了访问，请检查视频是否可公开打开。", nil
-	case has("404"), has("drm"):
+	case status == "404", has("drm"):
 		return "部分视频不可用，请检查原链接。", nil
 	case has("timed out"), has("timeout"), has("network"), has("connection"), has("resolve"), has("getaddrinfo"),
-		has("http error 500"), has("http error 502"), has("http error 503"), has("http error 504"),
+		status == "500", status == "502", status == "503", status == "504",
 		has("incomplete read"), has("incompleteread"), has("unexpected eof"), has("bytes read,"):
 		return "网络连接异常，请检查网络后继续。", errRouteNetwork
 	case has("not found"), has("unavailable"):
@@ -203,7 +191,7 @@ func line(s string, v *view, p locations) bool {
 }
 
 // downloadBase 统一设置输出模板、断点续传、合并策略与重试参数。
-// 成品写到用户选定的批次目录，临时片段统一留在独立的续传目录。
+// 所有输出先在本项的暂存目录核验，再原子移入用户选定的目录。
 func downloadBase(p locations, t task, i int) []string {
 	name := "%(playlist_index&{} - |)s%(title).85s.%(ext)s"
 	temp := p.parts()
@@ -216,10 +204,11 @@ func downloadBase(p locations, t task, i int) []string {
 	}
 	// 并发视频越多，给每个视频的分片并发额度越少，单项最低仍有一个传输通道。
 	fragments := max(1, 6/parallelism(t))
-	home := p.out(t)
-	if t.stageMedia(i) {
-		home = p.readyDir(t, i)
+	if t.rateBytes > 0 {
+		// Per-fragment limits must not multiply the slot's allowance.
+		fragments = 1
 	}
+	home := p.readyDir(t, i)
 	if t.Naming != "" {
 		name = "media.%(ext)s"
 	}
@@ -232,6 +221,9 @@ func downloadBase(p locations, t task, i int) []string {
 		"--socket-timeout", "24", "--retry-sleep", "2", "--download-archive", p.archive(i),
 		"-P", "home:" + home, "-P", "temp:" + temp,
 		"-o", name}
+	if t.rateBytes > 0 {
+		args = append(args, "--limit-rate", strconv.FormatInt(t.rateBytes, 10))
+	}
 	if t.Mode == "audio" {
 		args = append(args, "--extract-audio", "--audio-format", "m4a", "--audio-quality", "192K")
 	}
@@ -340,6 +332,8 @@ func attempt(ctx context.Context, p locations, t task, i int, v *view, report fu
 }
 
 type downloadCommand struct {
+	choice   formatOption
+	duration int64 // Only set when the playback response confirms a duration.
 	args     []string
 	payload  []byte
 	estimate sizeEstimate
@@ -374,6 +368,8 @@ func runRoutes(ctx context.Context, routes []downloadCommand, v *view, report fu
 }
 
 func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view, report func(view), c downloadCommand) error {
+	v.actualFormat = c.choice
+	v.planned = c.estimate.Bytes
 	if c.estimate.Bytes > 0 || c.video != nil {
 		for _, arg := range c.args {
 			if dir, ok := strings.CutPrefix(arg, "temp:"); ok {
@@ -415,10 +411,9 @@ func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view
 			var path string
 			if json.Unmarshal([]byte(raw), &path) != nil {
 				outputErr = errors.New(outputMissing)
-			} else if t.stageMedia(i) {
-				outputErr = p.finishNamed(ctx, t, i, path)
 			} else {
-				outputErr = p.recordOutput(t, i, path)
+				wantAudio := t.audioID(i) != "" || strings.Contains(c.choice.selector, "+")
+				outputErr = p.finishNamed(ctx, t, i, path, wantAudio, c.duration)
 			}
 		}
 		// 取消后继续排空管道，但不再上报迟到的进度，以免覆盖暂停提示。
@@ -427,11 +422,12 @@ func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view
 		}
 		if strings.HasPrefix(s, "ERROR:") {
 			v.Message, retry = downloadFailure(s, "部分视频未能下载，请检查链接或网络后重试。")
-			if t.audioID(i) != "" && strings.Contains(strings.ToLower(s), "format is not available") {
+			unavailable := strings.Contains(strings.ToLower(s), "format is not available")
+			if t.audioID(i) != "" && unavailable {
 				v.Message, retry = "所选音轨或画质已不可用，请重新解析后再试。", nil
-			} else if t.Mode == "audio" && (strings.Contains(strings.ToLower(s), "format is not available") || strings.Contains(s, "Postprocessing:")) {
+			} else if t.Mode == "audio" && (unavailable || strings.Contains(s, "Postprocessing:")) {
 				v.Message, retry = errAudioMissing.Error(), nil
-			} else if t.expectedCodec(i) != "" && strings.Contains(strings.ToLower(s), "format is not available") {
+			} else if t.expectedCodec(i) != "" && unavailable {
 				v.Message, retry = errCodecChanged.Error(), nil
 			}
 			continue
@@ -451,7 +447,7 @@ func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view
 	waitErr := cmd.Wait()
 	if outputErr != nil {
 		v.Message, retry = outputMissing, nil
-		if errors.Is(outputErr, errAudioMissing) || errors.Is(outputErr, errCodecChanged) {
+		if errors.Is(outputErr, errAudioMissing) || errors.Is(outputErr, errCodecChanged) || errors.Is(outputErr, errMediaInvalid) {
 			v.Message = outputErr.Error()
 		}
 		if errors.Is(outputErr, errOutputConflict) {

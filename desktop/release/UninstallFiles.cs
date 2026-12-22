@@ -50,6 +50,7 @@ namespace YQDesktop
         internal void Collect(string root, bool settings, bool history)
         {
             AddTask(Path.Combine(root, "active"));
+            if (settings) AddFile(Path.Combine(root, ProfilePaths.StartupTheme));
             string batches = Path.Combine(root, "batches");
             if (Exists(batches))
             {
@@ -58,10 +59,10 @@ namespace YQDesktop
                         AddTask(batch);
                 folders.Add(batches);
             }
-            foreach (string name in new[] { "folder.json", "recent-folders.json", "history.json" })
+            foreach (string name in new[] { "folder.json", "follow-live.json", "recent-folders.json", "history.json" })
             {
                 AddFile(Path.Combine(root, name + ".tmp"));
-                if (name == "folder.json" ? settings : history) AddFile(Path.Combine(root, name));
+                if ((name == "folder.json" || name == "follow-live.json") ? settings : history) AddFile(Path.Combine(root, name));
             }
         }
 

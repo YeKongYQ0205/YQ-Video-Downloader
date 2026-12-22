@@ -16,6 +16,7 @@ import (
 
 var (
 	dyNetwork    = errors.New("抖音视频传输中断，请检查网络或在「抖音网页」播放后重试。")
+	dyMoreRanges = errors.New("more media ranges available")
 	dyStorage    = errors.New("无法写入抖音视频，请检查磁盘空间和文件夹权限。")
 	dyIncomplete = errors.New("视频分辨率、音轨或时长不完整，请重新检索或选择其他画质。")
 )
@@ -48,12 +49,19 @@ func dyFetch(ctx context.Context, rt http.RoundTripper, s dyPiece, path string, 
 		return nil
 	}}
 	for _, src := range dySources(s.urls) {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		err := dyFetchURL(ctx, client, src, s.size, path, progress)
-		if err != dyNetwork {
-			return err
+		// 有些线路会主动缩短开放区间。只有完整收齐当前区间才继续请求下一段，
+		// 保留本轮确认的总长度，并限制异常服务器连续返回极小区间的次数。
+		for ranges := 0; ranges < 4096; ranges++ {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			err := dyFetchURL(ctx, client, src, &s.size, path, progress)
+			if err == dyNetwork {
+				break
+			}
+			if err != dyMoreRanges {
+				return err
+			}
 		}
 	}
 	return dyNetwork
@@ -65,7 +73,7 @@ func dyMP4(head []byte) bool {
 }
 
 func dyOffset(path string, want int64) (int64, error) {
-	if stateFile(path) != nil {
+	if storagePath(filepath.Dir(path)) != nil || stateFile(path) != nil {
 		return 0, dyStorage
 	}
 	file, err := os.Open(path)
@@ -76,6 +84,9 @@ func dyOffset(path string, want int64) (int64, error) {
 		return 0, dyStorage
 	}
 	defer file.Close()
+	if !privateTransferHandle(file) {
+		return 0, dyStorage
+	}
 	stat, err := file.Stat()
 	if err != nil {
 		return 0, dyStorage
@@ -91,8 +102,9 @@ func dyOffset(path string, want int64) (int64, error) {
 }
 
 // 续传只接受从已存偏移开始、总长度一致的 206。若服务器忽略 Range 并返回 200，
-// 先检验新响应确为 MP4，再从头重写本任务的临时分片，避免在旧数据尾部重复追加。
-func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64, path string, progress func(int64)) error {
+// 先在同目录收齐新响应，再替换旧分片。中途断开仍可从原进度切换到备用线路。
+func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int64, path string, progress func(int64)) error {
+	want := *size
 	offset, err := dyOffset(path, want)
 	if err != nil {
 		return err
@@ -120,6 +132,17 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64
 		return dyNetwork
 	}
 	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return errors.New("抖音媒体地址已失效或访问受限，请在「抖音网页」确认后重试。")
+	case http.StatusTooManyRequests:
+		return errors.New("抖音请求过于频繁，请稍后再试。")
+	}
+	ranges := resp.Header.Values("Content-Range")
+	encodings := resp.Header.Values("Content-Encoding")
+	if resp.Uncompressed || len(encodings) > 1 || len(encodings) == 1 && !strings.EqualFold(encodings[0], "identity") || len(ranges) > 1 {
+		return dyNetwork
+	}
 	// 上一次可能已收完未知大小的文件。仅认可与现有分片完全匹配的长度，
 	// 仍需通过 dyFinish 的分辨率、时长和音轨校验才能登记成功。
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && want == 0 && offset > 0 &&
@@ -130,6 +153,8 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64
 	if typ := strings.ToLower(resp.Header.Get("Content-Type")); strings.HasPrefix(typ, "text/") || strings.Contains(typ, "json") {
 		return dyNetwork
 	}
+	var end int64 // 当前响应的结束偏移（不包含），与整条轨道的总长度分开核对。
+	var restart int64
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		var from, to, total int64
@@ -140,39 +165,59 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64
 			return dyNetwork
 		}
 		want = total
+		end = to + 1
 	case http.StatusOK:
+		restart = offset
 		offset = 0
-		if resp.ContentLength > dyMaxBytes || want > 0 && resp.ContentLength >= 0 && resp.ContentLength != want {
+		if len(ranges) != 0 || resp.ContentLength > dyMaxBytes ||
+			resp.ContentLength >= 0 && (resp.ContentLength < restart || want > 0 && resp.ContentLength != want) {
 			return dyNetwork
 		}
 		if want == 0 && resp.ContentLength > 0 {
 			want = resp.ContentLength
 		}
+		end = want
 	default:
 		return dyNetwork
 	}
-	input := bufio.NewReaderSize(resp.Body, 128<<10)
+	input := bufio.NewReaderSize(pacedMedia(ctx, resp.Body), 128<<10)
 	flags := os.O_WRONLY | os.O_APPEND
 	if offset == 0 {
 		head, err := input.Peek(12)
 		if err != nil || !dyMP4(head) {
 			return dyNetwork
 		}
-		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		flags = os.O_WRONLY | os.O_CREATE
 	}
-	if stateFile(path) != nil {
+	// A discarded replacement must not change the expected length of the
+	// original prefix when the next mirror resumes it.
+	if restart == 0 {
+		*size = want
+	}
+	if storagePath(filepath.Dir(path)) != nil || stateFile(path) != nil {
 		return dyStorage
 	}
-	file, err := os.OpenFile(path, flags, 0600)
+	var file *os.File
+	if restart > 0 {
+		file, err = os.CreateTemp(filepath.Dir(path), "dy-restart-*.part")
+	} else {
+		file, err = os.OpenFile(path, flags, 0600)
+	}
 	if err != nil {
 		return dyStorage
 	}
+	if restart > 0 {
+		defer os.Remove(file.Name())
+	}
 	defer file.Close()
+	if !privateTransferHandle(file) || offset == 0 && file.Truncate(0) != nil {
+		return dyStorage
+	}
 	if stat, err := file.Stat(); err != nil || stat.Size() != offset {
 		return dyStorage
 	}
 	buf := make([]byte, 128<<10)
-	progress(offset)
+	progress(max(offset, restart))
 	for {
 		n, readErr := input.Read(buf)
 		if ctx.Err() != nil {
@@ -181,20 +226,48 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64
 		if n > 0 {
 			timer.Reset(timeout)
 			offset += int64(n)
-			if offset > dyMaxBytes || want > 0 && offset > want {
+			if offset > dyMaxBytes || end > 0 && offset > end {
 				return dyNetwork
+			}
+			// 分块传输可能没有 Content-Length。确认区间末尾后才写入最后一块，
+			// 以免下一轮仅凭分片长度把超长响应误认作完整文件。
+			if end > 0 && offset == end && readErr == nil {
+				if _, err := input.Peek(1); err != io.EOF {
+					return dyNetwork
+				}
+				readErr = io.EOF
 			}
 			if _, err := file.Write(buf[:n]); err != nil {
 				return dyStorage
 			}
-			progress(offset)
+			progress(max(offset, restart))
 		}
 		if readErr != nil {
-			if readErr != io.EOF || offset == 0 || want > 0 && want != offset {
+			if readErr != io.EOF || offset == 0 || end > 0 && offset != end {
 				return dyNetwork
 			}
-			if file.Sync() != nil {
+			if offset < restart {
+				return dyNetwork
+			}
+			if file.Sync() != nil || file.Close() != nil {
 				return dyStorage
+			}
+			if restart > 0 {
+				// The original may have changed while the full response was in flight.
+				if old, err := dyOffset(path, 0); err != nil || old != restart || checkTransferFile(file.Name()) != nil {
+					return dyStorage
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if os.Rename(file.Name(), path) != nil {
+					return dyStorage
+				}
+				*size = want
+				progress(offset)
+			}
+			if offset < want {
+				return dyMoreRanges
 			}
 			return nil
 		}
@@ -204,6 +277,9 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, want int64
 // douyinAttempt 纳入原有队列的暂停、重试、合并和归档流程。每次进入都按作品号重新取址，
 // 整个传输过程中不把媒体参数交给命令行、任务记录或桌面界面。
 func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, report func(view), rt http.RoundTripper) error {
+	if t.album(i) {
+		return downloadAlbum(ctx, p, t, i, v, report)
+	}
 	fail := func(err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -220,9 +296,16 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 	}
 	plan, msg := douyinPrepare(ctx, t, i)
 	if msg != "" {
+		if plan.temporary {
+			v.Message = msg
+			return errTemporaryDownload
+		}
 		return fail(errors.New(msg))
 	}
 	track := plan.track
+	if n := plan.item.Preferred; n > 0 && n <= len(plan.item.Options) && t.Mode == "" {
+		v.actualFormat = plan.item.Options[n-1]
+	}
 	v.Title, v.Duration, v.Thumbnail, v.Format = plan.item.Title, plan.item.Duration, plan.item.Thumbnail, plan.item.Format
 	v.Status, v.Message = "downloading", ""
 	v.Bytes, v.Size, v.Speed, v.ETA = 0, plan.item.Size, 0, 0
@@ -240,6 +323,9 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 	parts := []dyPiece{{track.Size, track.FileID, track.URLs}}
 	if track.Split {
 		parts = append(parts, dyPiece{track.Audio.Size, track.Audio.FileID, track.Audio.URLs})
+	}
+	if t.rateBytes > 0 {
+		ctx = context.WithValue(ctx, mediaRateKey{}, t.rateBytes)
 	}
 	var paths []string
 	for j, part := range parts {
@@ -266,7 +352,17 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 			report(*v)
 		}
 		if err := dyFetch(ctx, rt, part, path, progress); err != nil {
+			if err == dyIncomplete && isolateInvalidMedia(ctx, path) != nil {
+				return fail(dyStorage)
+			}
 			return fail(err)
+		}
+		// 在合并或提取音频前单独检查源轨道，坏轨不能拖累已收齐的配对轨道。
+		if !completeMovie(ctx, path) {
+			if isolateInvalidMedia(ctx, path) != nil {
+				return fail(dyStorage)
+			}
+			return fail(dyIncomplete)
 		}
 	}
 	if ctx.Err() != nil {
@@ -275,6 +371,15 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 	v.Status, v.Size, v.Speed, v.ETA = "merging", v.Bytes, 0, 0
 	report(*v)
 	if err := dyFinish(ctx, p, t, i, plan, paths); err != nil {
+		// 已收齐的文件仍可能与本轮作品信息不符。让下次重试重新取得数据，
+		// 避免仅靠相同长度重复使用未通过校验的分片。
+		if err == dyIncomplete || err == errAudioMissing {
+			for _, path := range paths {
+				if isolateInvalidMedia(ctx, path) != nil {
+					return fail(dyStorage)
+				}
+			}
+		}
 		return fail(err)
 	}
 	return nil

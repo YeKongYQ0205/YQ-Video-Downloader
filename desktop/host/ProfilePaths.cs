@@ -10,6 +10,7 @@ namespace YQDesktop
         internal const string Main = "WebView2";
         internal const string Bili = "BiliWebView2";
         internal const string Douyin = "DouyinWebView2";
+        internal const string StartupTheme = "startup-theme.txt";
         internal static string DefaultRoot
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
