@@ -442,6 +442,9 @@ dialog::backdrop{background:#05060a88}
 dialog p{color:var(--body);margin:12px 0 24px;overflow-wrap:anywhere;white-space:pre-line}
 dialog .actions{justify-content:flex-end;gap:8px}
 dialog .actions button{height:38px;padding:0 14px}
+#searchExitDialog{width:min(474px,94vw)}
+#searchExitDialog .actions{flex-wrap:wrap}
+#searchExitDialog :is(#searchExitStop,#searchExitDiscard){color:var(--bad)}
 #rateDialog{width:min(450px,94vw)}
 #rateDialog .row{margin:12px 0}
 #rateSlots,.rateField{width:145px}

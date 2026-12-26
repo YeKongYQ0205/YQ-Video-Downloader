@@ -262,6 +262,24 @@ test('failed requests do not fall back to public mode or reveal diagnostics, ove
   assert.deepEqual(await large.request(download),{access:'error'});
 });
 
+test('解析区分临时异常、平台限流和权限限制，不把原始错误或重试请求传给界面',async()=>{
+  for (const [status,issue] of [[503,'server'],[429,'limited'],[403,'denied'],[401,'login'],[404,'missing']]) {
+    const app=start(()=>({ok:false,status}));
+    assert.deepEqual(await app.request(part),{access:'error',issue});
+    assert.equal(app.calls.length,1);
+  }
+  const slow=start(()=>{throw Object.assign(Error('private'),{name:'TimeoutError'});});
+  assert.deepEqual(await slow.request(part),{access:'error',issue:'timeout'});
+  const offline=start(()=>{throw new TypeError('private');});
+  assert.deepEqual(await offline.request(part),{access:'error',issue:'network'});
+  const invalid=session({code:0,data:{durl:[null]}});
+  assert.deepEqual(await invalid.request(part),{access:'error'});
+  const wait=start(()=>({ok:false,status:503,headers:{get:()=> '120'}}));
+  assert.deepEqual(await wait.request(part),{access:'error',issue:'later'});
+  const limited=session({code:-412});
+  assert.deepEqual(await limited.request(part),{access:'error',issue:'limited'});
+});
+
 test('parallel lookups keep their correlation IDs even when the first reply arrives last',async()=>{
   let finish;
   const delayed=new Promise(resolve=>{finish=resolve;});

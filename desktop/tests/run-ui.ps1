@@ -1,8 +1,8 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$Tools,[string]$Online)
+param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$Tools,[string]$Online,[switch]$SearchOnly)
 $ErrorActionPreference = 'Stop'
 $dir = [IO.Path]::GetDirectoryName($Exe)
-$profile = Join-Path $dir 'test-profile'
+$profile = Join-Path $dir $(if ($SearchOnly -or $env:YQ_UI_CASE -eq 'search') { 'search-profile' } else { 'test-profile' })
 New-Item -ItemType Directory -Path $profile | Out-Null
 $env:YQ_TEST_PROFILE = $profile
 $env:YQ_TEST_KEY = [guid]::NewGuid().ToString('N')
@@ -20,6 +20,8 @@ foreach ($rendition in @('low','high')) {
 }
 $focused = !$Online -and $env:YQ_UI_CASE -in 'layout','media','tracks','plan','drops','folders','batch-folders','login','login-live','space','space-live','douyin','douyin-works','douyin-embedded','douyin-timer','douyin-live','douyin-resume','multi','destination'
 $steps = if ($Online) { "online-$Online" }
+    elseif ($SearchOnly -or $env:YQ_UI_CASE -eq 'search') { 'search-queue','search-restart','search-final' }
+    elseif ($env:YQ_UI_CASE -eq 'resolution') { 'resolution' }
     elseif ($env:YQ_UI_CASE -eq 'douyin-resume') { 'douyin-pause','douyin-resume' }
     elseif ($env:YQ_UI_CASE -eq 'douyin-record') { 'douyin-record' }
     elseif ($env:YQ_UI_CASE -eq 'douyin-gallery') { 'douyin-gallery' }
@@ -32,11 +34,12 @@ $steps = if ($Online) { "online-$Online" }
     elseif ($env:YQ_UI_CASE -eq 'queue-v14') { 'queue-v14' }
     elseif ($focused) { $env:YQ_UI_CASE }
     else { 'first','restart','douyin','douyin-pause','douyin-resume','multi','multi-restart','plan','media','tracks','destination','destination-restart','space','space-migrate','space-restart','episodes','local-history','history-restart','queue-v14','douyin-works','douyin-record','follow-live','follow-restart','douyin-embedded' }
+if ($steps -contains 'first') { $steps += 'resolution' }
 if ($steps -contains 'douyin-record' -or $steps -contains 'douyin-timer' -or $steps -contains 'douyin-embedded') {
     & "$Tools\ffmpeg.exe" -nostdin -v error -f lavfi -i 'testsrc2=s=480x270:r=18:duration=8' -f lavfi -i 'anullsrc=sample_rate=44100:channel_layout=stereo:duration=8' -c:v libopenh264 -b:v 580k -threads 2 -c:a aac -shortest "$profile\live-fixture.mp4"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot generate live fixture' }
 }
-if ($steps -contains 'tracks') {
+if ($steps -contains 'tracks' -or $steps -contains 'resolution') {
     # Distinct sample rates identify each source even after a lossless remux.
     New-Item -ItemType Directory -Path "$profile\dash" | Out-Null
     Push-Location -LiteralPath "$profile\dash"
@@ -71,6 +74,14 @@ foreach ($step in $steps) {
     if ($process.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Tail 1) -ne 'PASS') {
         throw "$step failed ($($process.ExitCode))"
     }
+}
+if ($steps -contains 'search-queue') {
+    $saved = @(Get-ChildItem -LiteralPath "$profile\保存位置" -File -Filter '*.mp4' -Recurse)
+    if ($saved.Count -ne 1 -or (Get-FileHash -LiteralPath $saved[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sample).Hash) {
+        throw 'Restoring a saved search must download just the selected media and preserve the original bytes.'
+    }
+    Write-Host 'Verified background searches, partial results on stop and exit, restart, retention and selective download.'
+    return
 }
 function Assert-NoCheckpoints {
     $state = Join-Path $profile 'DSH-Go\VideoBatchDesktop'
@@ -182,7 +193,7 @@ if ($steps -contains 'douyin-timer') {
         Write-Host "Decoded $frames frames, duration $($probe.format.duration) s."
     }
 }
-if ($Online -or $focused -or $env:YQ_UI_CASE -in 'episodes','history','queue-v14','douyin-record','douyin-gallery','follow-live') { return }
+if ($Online -or $focused -or $env:YQ_UI_CASE -in 'resolution','episodes','history','queue-v14','douyin-record','douyin-gallery','follow-live') { return }
 $files = @(Get-ChildItem -LiteralPath "$profile\保存位置" -File -Filter '*.mp4' -Recurse)
 if ($files.Count -ne 3) { throw "Expected exactly 3 saved videos, got $($files.Count)" }
 $verified = 0
@@ -208,3 +219,4 @@ foreach ($step in 'item','batch','restart') {
 }
 Assert-NoCheckpoints
 Write-Host 'Verified 2 identical MP4 files, one 320x180 HLS selection, audio/video, HTTP Range resume and cleanup.'
+& $PSCommandPath -Exe $Exe -Tools $Tools -SearchOnly

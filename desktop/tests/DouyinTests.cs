@@ -301,16 +301,29 @@ namespace YQDesktop
                         (!i || r.left>=buttons[i-1].getBoundingClientRect().right);
                 }) && $('dyWebHome').innerText.includes('回到首页') && $('dyWebAdd').innerText.includes('加入暂存篮');
             })()",3);
-            int top=int.Parse(await Script("Math.ceil($('dyFrame').getBoundingClientRect().top*devicePixelRatio)"));
-            var bounds=page.View.Bounds;
-            if (Math.Abs(bounds.Top-top)>1 || bounds.Left!=0 || bounds.Width!=ClientSize.Width || bounds.Bottom!=ClientSize.Height)
-                throw new Exception("WebView bounds do not match toolbar "+bounds+" expected top "+top);
+            // DOM resize and native child layout are delivered separately
+            // when restoring a tray window. Check two settled samples.
+            var timer=Stopwatch.StartNew();
+            Rectangle bounds;
+            int stable=0;
+            do
+            {
+                int top=int.Parse(await Script("Math.ceil($('dyFrame').getBoundingClientRect().top*devicePixelRatio)"));
+                bounds=page.View.Bounds;
+                bool fits=Math.Abs(bounds.Top-top)<=1 && bounds.Left==0 &&
+                    bounds.Width==ClientSize.Width && bounds.Bottom==ClientSize.Height;
+                stable=fits?stable+1:0;
+                if (stable==2) break;
+                if (timer.Elapsed.TotalSeconds>=3)
+                    throw new Exception("WebView bounds do not match toolbar "+bounds+" expected top "+top+
+                        " client "+ClientSize+" main "+web.Bounds+" DPI "+DeviceDpi+" state "+WindowState);
+                await Task.Delay(100);
+            } while (true);
             using (var ui=new MemoryStream())
             using (var content=new MemoryStream())
             {
-                await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,ui);
-                await page.View.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,content);
-                ui.Position=content.Position=0;
+                await CaptureTestFrame(web,ui,name);
+                await CaptureTestFrame(page.View,content,name+" content");
                 using (var bitmap=new Bitmap(ui))
                 using (var frame=new Bitmap(content))
                 {
@@ -710,6 +723,7 @@ namespace YQDesktop
             await ClickUI("#start");
             await ClickUI("#other");
             await Wait("mixed search without site access", "model.catalog?.phase==='results' && model.catalog.items.length===1 && !prefs.douyinAccess");
+            await Script("window.mixedSearch=model.catalog");
             await ClickUI("#edit");
             await Wait("return to draft after opting out","editing()");
             await ClickUI("#clear");
@@ -733,7 +747,8 @@ namespace YQDesktop
             await Wait("basket contains the exact work", "$('dyLibrary').open && $('dyRows').innerText.includes('7719846097094479154') && !$('dySources').getClientRects().length");
             await ClickUI("#dyClose");
             await ClickUI("#dyWebHome");
-            await Wait("home leaves an empty draft alone", "!dyTabs.active && editing() && !$('links').value && !model.pending && !model.catalog && $('dyBasketShortcut').textContent==='1'");
+            await Wait("home keeps the empty draft and previous results separate",
+                "!dyTabs.active && editing() && !$('links').value && !model.pending && model.catalog===mixedSearch && $('dyBasketShortcut').textContent==='1'");
             if (visible.View.Visible) throw new Exception("Site window not hidden after return");
             await Script("$('links').value=dyURL;preview()");
             await ClickUI("#start");
@@ -762,10 +777,11 @@ namespace YQDesktop
             await Wait("tab switch preserves selected results","!dyTabs.active && !model.confirm && model.catalog.selected.size===1 && $('links').value===dyURL");
             await Script("dyTabs.open()");await VisibleDouyinWindow();
             await ClickUI("#dyWebHome");
-            await Wait("toolbar returns home without adding a new link", "!dyTabs.active && !model.confirm && editing() && !model.catalog && $('links').value===dyURL && $('dyBasketShortcut').textContent==='2'");
+            await Wait("toolbar returns home without replacing the selection", "!dyTabs.active && !model.confirm && editing() && model.catalog?.selected.size===1 && $('links').value===dyURL && $('dyBasketShortcut').textContent==='2'");
             await ClickUI("#clear");
             await Script("$('links').value='https://www.douyin.com/video/987';preview()");
             await ClickUI("#start");
+            await SwitchEditedSearch();
             await Wait("login assistance is actionable","!$('openDouyinError').hidden && $('emptyText').textContent.includes('验证')");
             await ClickUI("#openDouyinError");
             await VisibleDouyinWindow();
@@ -795,8 +811,9 @@ namespace YQDesktop
             await ClickUI("#dyPageTab");await VisibleDouyinWindow();
             await ClickUI("#dyWebHome");
             await Wait("verified draft is unchanged on return","!dyTabs.active && editing() && $('links').value==='https://www.douyin.com/video/987'");
+            await Script("window.verifiedSearch=model.catalog.id");
             await ClickUI("#start");
-            await Wait("retry reads the verified horizontal work", @"model.catalog?.phase==='results' && model.catalog.items[0]?.title==='验证后的作品' &&
+            await Wait("retry reads the verified horizontal work", @"model.catalog?.phase==='results' && model.catalog.id!==verifiedSearch && model.catalog.items[0]?.title==='验证后的作品' &&
                 document.querySelector('.quality').textContent.includes('720p')",7);
             await Script("dyTabs.open()");await VisibleDouyinWindow();
             await ClickUI("#dyCloseTab");await ClickUI("#accept");await Wait("released verified page","!dyTabs.exists");
@@ -814,7 +831,7 @@ namespace YQDesktop
             await Wait("mixed draft restored","editing() && $('links').value.includes('ep990002')");
             await Script("$('links').value='https://www.douyin.com/video/986';preview()");
             await ClickUI("#start");
-            await Wait("reader started","model.catalog?.phase==='searching'");
+            await Wait("reader started","model.view==='search' && !$('stopSearch').disabled");
             await Task.Delay(800);
             await ClickUI("#stopSearch");
             await Wait("cancel closes background reader and keeps draft","editing() && !model.pending && $('links').value.endsWith('/986')",3);

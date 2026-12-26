@@ -379,6 +379,7 @@ namespace YQDesktop
                     [...document.querySelectorAll('#spaceTools button,#spaceTools label,.spaceTop button')]
                       .filter(el=>el.getClientRects().length).every(el=>{const b=el.getBoundingClientRect();return b.right<=innerWidth+1&&b.left>=-1&&b.bottom<=innerHeight+1});
                 window.hasWorks=(count)=>document.querySelectorAll('#space .spaceWork').length===count&&fitsSpace();
+                window.spaceResultsReady=()=>!space.visible && model.view==='results' && !model.pending && model.fromSpace && model.catalog?.phase==='results';
                 window.escSpace=()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
             await Wait("logged in home renders the image without a label or outline", @"$('accountFace').classList.contains('pictured') &&
                 model.biliAccess==='login' && $('accountLabel').hidden && $('account').innerText==='' && !privateLeak &&
@@ -408,7 +409,7 @@ namespace YQDesktop
             await Wait("new episodes use series data", "hasWorks(6) && !document.querySelector('.spaceAuthor') && $('spaceScroll').innerText.includes('海岸来信')");
             await Snapshot("space-updates");
             await SpaceClick("[data-key=title0]");
-            await Wait("episode update selects only the new episode", "model.catalog?.phase==='results' && model.catalog.selected.size===1 && model.catalog.selected.has(2)");
+            await Wait("episode update selects only the new episode", "spaceResultsReady() && model.catalog.selected.size===1 && model.catalog.selected.has(2)");
             await ClickUI("#edit");
             await Wait("return to updates", "space.visible && hasWorks(6)");
             await ClickUI("#spaceBack");
@@ -426,8 +427,9 @@ namespace YQDesktop
             await Script(@"$('spaceSearch').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
                 $('spaceSearch').value='相机';$('spaceSearch').dispatchEvent(new Event('input'))");
             await Wait("input typed during submission survives the result redraw", @"hasWorks(1) &&
-                document.querySelectorAll('.spaceWorkTitle mark').length===2 && $('spaceSearch').value==='相机' &&
-                document.querySelectorAll('.spaceSuggestion').length===3");
+                document.querySelectorAll('.spaceWorkTitle mark').length===2 && $('spaceSearch').value==='相机'");
+            await Wait("new suggestions are visible with input focus after the result redraw",
+                "document.activeElement===$('spaceSearch') && !$('spaceSuggestions').hidden && document.querySelectorAll('.spaceSuggestion').length===3");
             await ClickUI("#spaceBack");
             await Wait("return focus to the submission count", "document.activeElement.matches('.spaceStat[data-key=uploadCount]')");
             await ClickUI(".spaceStat[data-key=uploadCount]");
@@ -437,7 +439,8 @@ namespace YQDesktop
             await Wait("favorite folders with selectable covers and invalid items", @"hasWorks(20) &&
                 document.querySelectorAll('.spaceGroup').length===4 && document.querySelectorAll('.spaceCover:disabled').length===1");
             await SpaceClick("[data-key=cover0]");
-            await Wait("cover selects a work", "$('spaceCount').innerText==='已选 1' && !model.catalog");
+            await Wait("cover selects a work without replacing the previous list",
+                "$('spaceCount').innerText==='已选 1' && space.visible && model.catalog?.selected.size===1 && model.catalog.selected.has(2)");
             await SpaceClick("[data-key=cover1]",true);
             await Wait("Ctrl adds a second cover", "$('spaceCount').innerText==='已选 2' && document.querySelectorAll('.spaceCover[aria-pressed=true]').length===2");
             await Snapshot("space-favorites");
@@ -451,7 +454,7 @@ namespace YQDesktop
             await Wait("Ctrl selection spans pages", "$('spaceCount').innerText==='已选 2'");
             await ClickUI("#spaceSelected");
             await Wait("download selection includes both parts and the next page's work in list order", @"!space.visible &&
-                model.catalog?.phase==='results' && model.catalog.items.length===3 && model.catalog.selected.size===3 &&
+                spaceResultsReady() && model.catalog.items.length===3 && model.catalog.selected.size===3 &&
                 model.catalog.items[2].title==='投稿 66' && !model.catalog.warning");
             await AskDownloadLocation();
             await ClickUI("#cancelDestination");
@@ -460,7 +463,7 @@ namespace YQDesktop
             await ClickUI("#spacePrev");
             await Wait("first page selection survives", "hasWorks(20) && document.querySelector('[data-key=cover0]').getAttribute('aria-pressed')==='true'");
             await SpaceClick("[data-key=title0]");
-            await Wait("title opens only one multi-part download page", @"!space.visible && model.fromSpace && model.catalog?.phase==='results' &&
+            await Wait("title opens only one multi-part download page", @"spaceResultsReady() &&
                 model.catalog.items.length===2 && model.catalog.selected.size===2 && model.catalog.collection?.kind==='parts' && !privateLeak");
             await Snapshot("space-parts");
             await ClickUI("#account");
@@ -477,7 +480,7 @@ namespace YQDesktop
             await Wait("Ctrl+A adds all valid works on this page", "$('spaceCount').innerText==='已选 20' && $('spaceAll').checked");
             await ClickUI("#spaceAll");
             await ClickUI("#spaceEntire");
-            await Wait("all pages expand parts, skip stale entries and reach download confirmation", @"model.catalog?.phase==='results' &&
+            await Wait("all pages expand parts, skip stale entries and reach download confirmation", @"spaceResultsReady() &&
                 model.catalog.items.length===23 && model.catalog.selected.size===23 && !model.catalog.warning &&
                 model.catalog.items[22].title==='投稿 68' && !model.catalog.items.some(item=>item.title==='投稿 3')");
             await ClickUI("#edit");
@@ -498,11 +501,11 @@ namespace YQDesktop
             await ClickUI("#spaceTabs button:first-child");
             await Wait("switch to anime", "hasWorks(9) && !$('spaceScroll').innerText.includes('剧集')");
             await SpaceClick("[data-key=title0]");
-            await Wait("season opens the actual episode list", @"model.catalog?.phase==='results' && model.catalog.collection?.kind==='season' &&
+            await Wait("season opens the actual episode list", @"spaceResultsReady() && model.catalog.collection?.kind==='season' &&
                 model.catalog.items.length===3 && model.catalog.selected.size===3");
             await Snapshot("space-season");
             await ClickUI("#edit");
-            await Wait("back to subscription tab", "space.visible && hasWorks(9) && !model.catalog");
+            await Wait("back to subscription tab keeps the season", "space.visible && hasWorks(9) && model.catalog?.collection?.kind==='season'");
             await ClickUI("#spaceBack");
             await ClickUI("[data-key=history]");
             await Wait("video and episode history with progress", "hasWorks(6) && $('spaceScroll').innerText.includes('已看完')");
@@ -510,7 +513,7 @@ namespace YQDesktop
             await Snapshot("space-history");
             await ClickUI("[data-key=cover0]");
             await ClickUI("#spaceSelected");
-            await Wait("selected history episode does not preselect the entire season", "model.catalog?.phase==='results' && model.catalog.selected.size===1 && model.catalog.selected.has(2)");
+            await Wait("selected history episode does not preselect the entire season", "spaceResultsReady() && model.catalog.selected.size===1 && model.catalog.selected.has(2)");
             await ClickUI("#edit");
             await Wait("returns to selected history", "space.visible && hasWorks(6) && $('spaceCount').innerText==='已选 1'");
             await ClickUI("#spaceNext");
@@ -586,7 +589,7 @@ namespace YQDesktop
             await SpaceClick("[data-key=cover1]",true);
             await Wait("UP multi-select spans pages", "$('spaceCount').innerText.includes('2')");
             await ClickUI("#spaceSelected");
-            await Wait("UP picks reach download review in display order", @"!space.visible && model.catalog?.phase==='results' &&
+            await Wait("UP picks reach download review in display order", @"spaceResultsReady() &&
                 model.catalog.items.length===3 && model.catalog.selected.size===3 && model.catalog.items[2].title==='投稿 121' && !model.catalog.warning");
             await ClickUI("#edit");
             await Wait("return to page 2 with both UP picks", @"space.visible && hasWorks(3) && $('spacePage').value==='2' &&
@@ -628,7 +631,7 @@ namespace YQDesktop
             await Script("keyUP('ArrowDown');keyUP('ArrowDown')");
             await Wait("arrow selection follows the ranked results", "$('spaceSearch').getAttribute('aria-activedescendant')==='spaceSuggestion1'");
             await Script("keyUP('Enter')");
-            await Wait("highlighted suggestion opens one download", @"!space.visible && model.catalog?.phase==='results' &&
+            await Wait("highlighted suggestion opens one download", @"spaceResultsReady() &&
                 model.catalog.items.length===1 && model.catalog.items[0].title==='投稿 108'");
             await ClickUI("#edit");
             await Wait("download return preserves the draft, selection and cached titles", @"space.visible && hasWorks(20) &&
@@ -640,14 +643,14 @@ namespace YQDesktop
                 [0,1,2].map(nthTitle).join('/')==='无限制/无限制出图，本地电脑能跑/视频导出无限制，画质如何？' &&
                 document.querySelectorAll('.spaceWorkTitle mark').length===3 && document.querySelector('.spaceCategory small').textContent==='23'");
             await ClickUI("#spaceEntire");
-            await Wait("download all uses only literal matches in relevance order", @"!space.visible && model.catalog?.phase==='results' &&
+            await Wait("download all uses only literal matches in relevance order", @"spaceResultsReady() &&
                 model.catalog.items.map(item=>item.title).join('/')==='投稿 121/投稿 108/投稿 104'");
             await ClickUI("#edit");
             await Wait("back to the cached result grid", "space.visible && hasWorks(3) && $('spaceSearch').value==='无限制'");
             await Script("typeUP('相机')");
             await Wait("typing again reuses both pages and breaks ties by views", "suggestions().length===3 && suggestions()[0].endsWith('· 23') && uploadReads.length===1");
             await SpaceClick("#spaceSuggestion0");
-            await Wait("clicking a live match opens its download", @"!space.visible && model.catalog?.phase==='results' &&
+            await Wait("clicking a live match opens its download", @"spaceResultsReady() &&
                 model.catalog.items.length===1 && model.catalog.items[0].title==='投稿 122'");
             await ClickUI("#edit");
             await Wait("mouse selection returns to the original grid", "space.visible && hasWorks(3) && $('spaceSearch').value==='相机'");
@@ -658,9 +661,10 @@ namespace YQDesktop
             await ClickUI("[data-key=category2]");
             await Wait("category combines with sort and keyword", "hasWorks(1) && nthTitle().endsWith('· 23') && $('spaceSearch').value==='相机'");
             await Snapshot("space-filter");
+            await Script("window.previousSpaceCatalog=model.catalog.id");
             await SpaceClick("[data-key=title0]");
-            await Wait("filtered submission title opens just this work", @"!space.visible && model.catalog?.phase==='results' &&
-                model.catalog.items.length===1 && model.catalog.items[0].title==='投稿 122'");
+            await Wait("filtered submission title opens just this work", @"spaceResultsReady() &&
+                model.catalog.id!==previousSpaceCatalog && model.catalog.items.length===1 && model.catalog.items[0].title==='投稿 122'");
             await ClickUI("#edit");
             await Wait("return to the exact filtered set", "space.visible && hasWorks(1) && $('spaceSearch').value==='相机' && $('spaceOrder').value==='popular'");
             await Script("searchUP('没有这样的投稿')");
@@ -681,7 +685,7 @@ namespace YQDesktop
             await Script("searchUP('')");
             await Wait("all works in this category restored", "hasWorks(3) && $('spaceSelected').disabled");
             await ClickUI("#spaceEntire");
-            await Wait("download all stays inside the selected category and sort", @"!space.visible && model.catalog?.phase==='results' &&
+            await Wait("download all stays inside the selected category and sort", @"spaceResultsReady() &&
                 model.catalog.items.map(item=>item.title).join('/')==='投稿 122/投稿 121/投稿 120' && model.catalog.selected.size===3");
             await ClickUI("#edit");
             await Wait("back to the category after download review", "space.visible && hasWorks(3) && $('spaceOrder').value==='popular'");

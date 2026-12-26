@@ -63,19 +63,60 @@ namespace YQDesktop
             await ClickUI("#confirmDestination");
         }
 
+        private async Task CaptureTestFrame(Microsoft.Web.WebView2.WinForms.WebView2 view, MemoryStream png, string name)
+        {
+            // After returning from the tray a static WebView can leave the
+            // capture waiting for a frame. Keep one request in flight.
+            var capture=view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,png);
+            if (await Task.WhenAny(capture,Task.Delay(2500))!=capture)
+            {
+                Log("Waiting for "+name+" client "+ClientSize+" bounds "+view.Bounds+
+                    " visible "+view.Visible+" state "+WindowState+" DPI "+DeviceDpi);
+                view.Invalidate(true);
+                view.Update();
+                if (await Task.WhenAny(capture,Task.Delay(1000))!=capture && Visible && WindowState==FormWindowState.Normal)
+                {
+                    var before=Size;
+                    try { Size=new Size(before.Width+2,before.Height); }
+                    finally { Size=before; }
+                }
+                if (await Task.WhenAny(capture,Task.Delay(10000))!=capture)
+                    throw new TimeoutException("WebView capture timed out: "+name);
+            }
+            await capture;
+            png.Position=0;
+        }
+
         private async Task Snapshot(string name)
         {
             await Task.Delay(330);
-            using (var file = File.Create(Path.Combine(Program.Profile, name + ".png")))
-                await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+            using (var png = new MemoryStream())
+            {
+                await CaptureTestFrame(web,png,name);
+                using (var image=new Bitmap(png))
+                    if (image.Width<1 || image.Height<1) throw new Exception("Empty screenshot: "+name);
+                File.WriteAllBytes(Path.Combine(Program.Profile,name+".png"),png.ToArray());
+            }
+        }
+
+        private async Task SwitchEditedSearch()
+        {
+            await Wait("previous edits survive the next search",
+                "model.view==='search' && model.catalog?.edited && $('stopSearch').textContent==='查看结果' && !$('stopSearch').disabled",35);
+            await ClickUI("#stopSearch");
+            await Wait("switching away from previous choices needs confirmation",
+                "$('confirm').open && model.confirm.type==='searchReplace' && model.catalog.edited && $('accept').textContent==='打开结果'");
+            await ClickUI("#accept");
         }
 
         private async Task Search(string paths, int count)
         {
             string input = testServer + paths.Replace("\n", "\n" + testServer);
-            await Script("$('links').value=" + json.Serialize(input) + ";$('links').dispatchEvent(new Event('input'))");
+            bool changingEditedList = await Script("!!model.catalog?.edited") == "true";
+            await Script("window.previousSearchID=model.catalog?.id;$('links').value=" + json.Serialize(input) + ";$('links').dispatchEvent(new Event('input'))");
             await ClickUI("#start");
-            await Wait("search " + count, "model.catalog?.phase==='results' && $('videos').childElementCount===" + count);
+            if (changingEditedList) await SwitchEditedSearch();
+            await Wait("search " + count, "model.view==='results' && model.catalog?.phase==='results' && model.catalog.id!==previousSearchID && $('videos').childElementCount===" + count);
         }
 
         private async void RunTests()
@@ -97,6 +138,20 @@ namespace YQDesktop
                 await Wait("engine connected", "model.screen!=='setup'");
                 await Script("window.testErrors=[]; window.addEventListener('error', e=>testErrors.push(e.message));");
                 testServer = "http://127.0.0.1:" + File.ReadAllText(Path.Combine(Program.Profile, "port.txt"));
+                if (phase=="resolution")
+                {
+                    await TestWebsiteRecovery();
+                    await Wait("no resolution renderer errors", "testErrors.length===0");
+                    Log("PASS");
+                    exitConfirmed=true;
+                    Close();
+                    return;
+                }
+                if (phase=="search-queue" || phase=="search-restart" || phase=="search-final")
+                {
+                    await TestSearchQueue();
+                    return;
+                }
                 if (phase == "episodes" || phase == "local-history" || phase == "history-restart" || phase == "queue-v14")
                 {
                     if (phase == "episodes") await TestEpisodes();
@@ -200,6 +255,50 @@ namespace YQDesktop
             Environment.ExitCode = 1;
             exitConfirmed = true;
             Close();
+        }
+
+        private async Task TestWebsiteRecovery()
+        {
+            await Wait("ready to test batch resolution", "editing() && !model.pending");
+            await Script("saveOptions({autoResolve:false,mode:'',quality:'best',audioQuality:'best',concurrency:4})");
+            await Search("/quality.m3u8\n/dash/tracks.mpd\n/暂时不可用.m3u8\n/需确认权限.m3u8",4);
+            await ClickUI("#all");
+            await ClickUI("#resolve");
+            await Wait("retry waits without marking the temporary failure as final",
+                @"model.catalog.retryRound===1 && model.catalog.completed===3 && model.catalog.total===4 &&
+                $('resultCount').textContent.includes('自动重试') && $('videos').children[2].innerText.includes('重试中')",45);
+            await Snapshot("resolution-retry");
+            await Wait("temporary failure recovered, access denial reported",
+                @"model.catalog.phase==='resolved' && model.catalog.completed===4 && model.catalog.items[2].status==='resolved' &&
+                model.catalog.items[2].attempt===2 && model.catalog.items[3].status==='error' && $('resolve').innerText.includes('重试失败 1 项')",35);
+            await Script(@"for (const query of ['.result:first-child .quality select','.result:nth-child(2) .audioTrack select']) {
+                const control=document.querySelector('#videos '+query);
+                control.value='2';control.dispatchEvent(new Event('change',{bubbles:true}));
+            }");
+            await ClickUI("#videos .result:nth-child(4) .rowToggle");
+            await Wait("failure details explain access and selections remain editable",
+                @"$('videos').children[3].querySelector('.rowDetails').innerText.includes('权限') &&
+                model.catalog.choices.get(1)===2 && model.catalog.audioChoices.get(2)===2");
+            await Snapshot("resolution-manual");
+            File.WriteAllText(Path.Combine(Program.Profile,"allow-retry"),"ok");
+            await ClickUI("#resolve");
+            await Wait("manual retry verified exactly one row and kept quality and audio",
+                @"model.catalog.phase==='resolved' && model.catalog.total===1 && model.catalog.items.every(i=>i.status==='resolved') &&
+                model.catalog.selected.size===4 && model.catalog.choices.get(1)===2 && model.catalog.audioChoices.get(2)===2 &&
+                model.catalog.submission(prefs).request.formats[1]===2 && model.catalog.submission(prefs).request.audioTracks[2]===2",35);
+            await Snapshot("resolution-recovered");
+            await ClickUI("#edit");
+            await Wait("return to link input", "editing()");
+            await Search("/one.mp4\n/等待重试.m3u8",2);
+            await ClickUI("#all");
+            await ClickUI("#resolve");
+            await Wait("second backoff reached","model.catalog.retryRound===2 && model.catalog.completed===1",40);
+            await ClickUI("#resolve");
+            await Wait("stopped retry keeps successful item", @"model.catalog.phase==='results' &&
+                model.catalog.items[0].status==='resolved' && model.catalog.items[1].status==='pending' &&
+                $('resolve').innerText.includes('解析剩余 1 项')");
+            await Task.Delay(3400);
+            await Wait("no late update after stop","model.catalog.phase==='results' && !model.pending && !model.catalog.retryRound");
         }
 
         private async Task TestAudioTracks()
@@ -314,7 +413,7 @@ namespace YQDesktop
             await Task.Delay(750);
             await Wait("automatic stop sticks across selection changes", "model.catalog.phase==='results' && model.catalog.selected.size===2 && !destination && batches.size===6",3);
             await ClickUI("#edit");
-            await Wait("editing again after stop", "editing() && !model.catalog");
+            await Wait("editing again after stop keeps current selection", "editing() && model.catalog?.selected.size===2");
             await Search("/dash/scope3/tracks.mpd\n/dash/scope4/tracks.mpd",2);
             await Wait("next list auto resolves everything without starting a batch", @"model.catalog.phase==='resolved' &&
                 model.catalog.items.every(i=>i.status==='resolved') && !model.catalog.selected.size && !destination && batches.size===6",40);
@@ -799,8 +898,9 @@ namespace YQDesktop
             await TestLayouts();
             await TestBiliSession();
             await TestFolderPicker();
-            await Script("$('links').value='no URL';$('start').click()");
-            await Wait("invalid URL stays in editor", "$('links').getAttribute('aria-invalid')==='true' && !model.catalog");
+            await Script("window.previousCatalog=model.catalog;$('links').value='no URL';$('start').click()");
+            await Wait("invalid URL stays in editor and preserves the chosen episode",
+                "editing() && $('links').getAttribute('aria-invalid')==='true' && model.catalog===previousCatalog && model.catalog.selected.has(2)");
             await ClickUI("#clear");
             await Script("addText('https://example.test/path?page=3\\nhttps://example.test/path?page=3')");
             await Wait("pasted links deduplicated", "$('links').value==='https://example.test/path?page=3'");

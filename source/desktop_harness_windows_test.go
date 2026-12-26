@@ -191,8 +191,59 @@ func TestDesktopHarness(t *testing.T) {
 	if phase == "folders" || phase == "batch-folders" {
 		p.root = filepath.Join(root, "YQFolder-"+filepath.Base(filepath.Dir(root)))
 	}
+	var flakyRequests atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if phase == "tracks" && strings.HasPrefix(r.URL.Path, "/dash/") {
+		if strings.HasPrefix(phase, "search-") {
+			// Hold one input after earlier links have produced real results.
+			// Cancel must release the extractor without starting a queued job on exit.
+			if r.URL.Path == "/wait-for-stop" {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(45 * time.Second):
+					http.Error(w, "test did not stop the search", http.StatusRequestTimeout)
+				}
+				return
+			}
+			if r.URL.Path == "/must-not-start" {
+				_ = os.WriteFile(filepath.Join(root, "unexpected-request"), []byte("started"), 0600)
+				http.NotFound(w, r)
+				return
+			}
+			if r.URL.Path == "/seaside" || r.URL.Path == "/sunrise" || r.URL.Path == "/sunset" {
+				// Let the UI test decide exactly when this scan completes.
+				// It must not navigate away from a restored list or dialog.
+				for {
+					if _, err := os.Stat(filepath.Join(root, "release-"+r.URL.Path[1:])); err == nil {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+						fmt.Fprint(w, "<html><head><title>海岸风光</title></head><body><video src='/recent.mp4'></video></body></html>")
+						return
+					}
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+			}
+		}
+		if phase == "resolution" {
+			switch r.URL.Path {
+			case "/暂时不可用.m3u8":
+				if flakyRequests.Add(1) == 1 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			case "/需确认权限.m3u8":
+				if _, err := os.Stat(filepath.Join(root, "allow-retry")); err != nil {
+					http.Error(w, "denied", http.StatusForbidden)
+					return
+				}
+			case "/等待重试.m3u8":
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		if (phase == "tracks" || phase == "resolution") && strings.HasPrefix(r.URL.Path, "/dash/") {
 			name := filepath.Base(r.URL.Path)
 			if name == "tracks.mpd" {
 				w.Header().Set("Content-Type", "application/dash+xml")
@@ -224,7 +275,7 @@ func TestDesktopHarness(t *testing.T) {
 		case "/list":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			fmt.Fprint(w, "<html><head><title>本地视频列表</title></head><body><video controls src='/one.mp4'></video><video controls src='/two.mp4'></video></body></html>")
-		case "/quality.m3u8":
+		case "/quality.m3u8", "/暂时不可用.m3u8", "/需确认权限.m3u8":
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			fmt.Fprint(w, "#EXTM3U\n#EXT-X-VERSION:3\n"+
 				"#EXT-X-STREAM-INF:BANDWIDTH=350000,RESOLUTION=320x180,CODECS=\"avc1.42e01e,mp4a.40.2\"\nlow.m3u8\n"+
@@ -236,7 +287,8 @@ func TestDesktopHarness(t *testing.T) {
 		case "/high.ts", "/low.ts":
 			w.Header().Set("Content-Type", "video/mp2t")
 			http.ServeFile(w, r, filepath.Join(root, filepath.Base(r.URL.Path)))
-		case "/destination.mp4", "/recent.mp4", "/plan-a.mp4", "/plan-b.mp4", "/long.mp4", "/other.mp4", "/one.mp4", "/two.mp4", "/batch-a.mp4", "/batch-b.mp4", "/batch-c.mp4":
+		case "/destination.mp4", "/recent.mp4", "/plan-a.mp4", "/plan-b.mp4", "/long.mp4", "/other.mp4", "/one.mp4", "/two.mp4", "/batch-a.mp4", "/batch-b.mp4", "/batch-c.mp4",
+			"/摄影基础-第一讲.mp4", "/摄影基础-第二讲.mp4", "/海岸晨光.mp4", "/山间日落.mp4":
 			if phase == "multi-restart" && r.URL.Path == "/batch-b.mp4" {
 				if _, err := os.Stat(filepath.Join(root, "retry-b")); os.IsNotExist(err) {
 					http.Error(w, "temporarily unavailable", http.StatusForbidden)

@@ -49,7 +49,10 @@ func (p locations) batchFolderChoice(c *videoCatalog, id string, choice folderRe
 	return v
 }
 
-const maxRecentFolders = 10
+const (
+	maxRecentFolders = 10
+	maxFolderBytes   = maxFrame / 2
+)
 
 func (p locations) recentPath() string {
 	return filepath.Join(p.stateRoot(), "recent-folders.json")
@@ -58,10 +61,10 @@ func (p locations) recentPath() string {
 // Keep base directories only. Checking every drive for availability at startup
 // would block on disconnected shares. The selected directory is checked in review.
 func (p locations) folderList(paths []string) []string {
-	remaining := maxFrame / 2
+	remaining := maxFolderBytes
 	var list []string
 	for _, path := range paths {
-		if !p.safeRoot(path) || slices.ContainsFunc(list, func(other string) bool { return strings.EqualFold(path, other) }) {
+		if slices.ContainsFunc(list, func(other string) bool { return strings.EqualFold(path, other) }) || !p.safeRoot(path) {
 			continue
 		}
 		encoded, err := json.Marshal(path)
@@ -79,28 +82,23 @@ func (p locations) folderList(paths []string) []string {
 
 func (p locations) loadRecentFolders() []string {
 	name := p.recentPath()
-	if p.checkStateRoot() != nil || stateFile(name) != nil {
+	if p.checkStateRoot() != nil {
 		return nil
 	}
-	info, err := os.Stat(name)
+	raw, err := readStateBytes(name, maxFolderBytes, nil)
 	var paths []string
 	if os.IsNotExist(err) {
 		// First run after an upgrade. Receipts are already newest first.
-		entries, err := p.history().read()
+		s, err := p.history().snapshot()
 		if err != nil {
 			return nil
 		}
-		for _, e := range entries {
-			paths = append(paths, e.Root)
+		paths = make([]string, len(s.rows))
+		for i := range s.rows {
+			paths[i] = s.rows[i].Root
 		}
-	} else {
-		if err != nil || info.Size() > maxFrame/2 {
-			return nil
-		}
-		raw, err := os.ReadFile(name)
-		if err != nil || json.Unmarshal(raw, &paths) != nil {
-			return nil
-		}
+	} else if err != nil || json.Unmarshal(raw, &paths) != nil {
+		return nil
 	}
 	return p.folderList(paths)
 }
@@ -113,7 +111,7 @@ func (p locations) rememberFolder(previous []string, root string) ([]string, err
 	if err := os.MkdirAll(p.stateRoot(), 0700); err != nil {
 		return list, err
 	}
-	return list, saveJSON(p.recentPath(), list)
+	return list, saveBoundedJSON(p.recentPath(), list, maxFolderBytes)
 }
 
 // The UI only receives a ticket. A draft path must originate in the native
@@ -161,10 +159,7 @@ func (p locations) loadRoot() (string, error) {
 	if err := p.checkStateRoot(); err != nil {
 		return p.root, err
 	}
-	if err := stateFile(p.preference()); err != nil {
-		return p.root, err
-	}
-	data, err := os.ReadFile(p.preference())
+	data, err := readStateBytes(p.preference(), maxFolderBytes, nil)
 	if os.IsNotExist(err) {
 		return p.root, nil
 	}
@@ -193,7 +188,7 @@ func (p locations) saveRoot(root string) error {
 	if err := os.MkdirAll(p.stateRoot(), 0700); err != nil {
 		return err
 	}
-	return saveJSON(p.preference(), root)
+	return saveBoundedJSON(p.preference(), root, maxFolderBytes)
 }
 
 // Never place user media inside the temporary state cleared on completion.
@@ -201,7 +196,7 @@ func (p locations) safeRoot(root string) bool {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root || strings.ContainsRune(root, 0) {
 		return false
 	}
-	for _, name := range []string{"active", "batches"} {
+	for _, name := range []string{"active", "batches", "search-results"} {
 		rel, err := filepath.Rel(filepath.Join(p.stateRoot(), name), root)
 		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
 			return false

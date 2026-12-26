@@ -176,6 +176,6 @@ func (p locations) sealMedia(ctx context.Context, t task, i int, choice formatOp
 	}
 	f.Hash, err = mediaDigest(ctx, p.out(t), *f)
 	if err == nil && f.validSpec() {
-		_ = saveJSON(p.receipt(i), files)
+		_ = saveBoundedJSON(p.receipt(i), files, maxOutputBytes)
 	}
 }

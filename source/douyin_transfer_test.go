@@ -191,6 +191,49 @@ func TestDouyinCappedRanges(t *testing.T) {
 	}
 }
 
+func TestDouyinResumeChecksErrorWithFinalBytes(t *testing.T) {
+	prefix := []byte("\x00\x00\x00\x18ftypisom")
+	for _, tc := range []struct {
+		name string
+		end  error
+		want int
+	}{
+		{"interrupted", io.ErrUnexpectedEOF, 2},
+		{"complete", io.EOF, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sample.part")
+			if err := os.WriteFile(path, prefix, 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			rt := dyTestHTTP(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.Header.Get("Range") != "bytes=12-" {
+					t.Error("last confirmed offset was lost")
+				}
+				res := dyHTTPBody(206, []byte("good"))
+				res.Header.Set("Content-Range", "bytes 12-15/16")
+				if calls == 1 {
+					res.Body = io.NopCloser(dyPictureRead(func(b []byte) (int, error) {
+						if tc.end == io.EOF {
+							return copy(b, "good"), tc.end
+						}
+						return copy(b, "lost"), tc.end
+					}))
+				}
+				return res, nil
+			})
+			part := dyPiece{size: 16, fileID: "track", urls: []string{dyFile, dyFile + "-backup"}}
+			err := dyFetch(t.Context(), rt, part, path, func(int64) {})
+			got, readErr := os.ReadFile(path)
+			if err != nil || readErr != nil || calls != tc.want || string(got) != string(prefix)+"good" {
+				t.Fatalf("unconfirmed tail used on resume: requests=%d transfer=%v read=%v", calls, err, readErr)
+			}
+		})
+	}
+}
+
 func TestDouyinRejectsInvalidRangeBodies(t *testing.T) {
 	src := append([]byte("\x00\x00\x00\x18ftypisom"), bytes.Repeat([]byte("A"), 52)...)
 	for _, mode := range []string{"overrun", "encoded", "conflicting ranges"} {

@@ -288,7 +288,7 @@ function initBiliSpace({openWorks,openManager}) {
     if (!user || visible || model.pending || model.loggingOut) return;
     // A second visit from a work's download page must not discard the
     // previous folder, scroll offset or picks underneath that page.
-    const previous=model.fromSpace && stack.length ? stack.slice() : null;
+    const previous=(model.fromSpace || searches.backTarget()==='space') && stack.length ? stack.slice() : null;
     reset();
     returnList=previous;
     anchor=from;

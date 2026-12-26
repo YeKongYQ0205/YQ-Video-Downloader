@@ -20,10 +20,12 @@ type itemView struct {
 	Missing        []int  `json:"missing,omitempty"`
 	MissingMask    string `json:"missingMask,omitempty"`
 	HasCaption     bool   `json:"hasCaption,omitempty"`
+	ReadOnly       bool   `json:"readOnly,omitempty"`
 	albumDigest    string
-	LiveID         string        `json:"liveID,omitempty"`
-	LiveState      string        `json:"liveState,omitempty"`
-	LiveQualities  []liveQuality `json:"liveQualities,omitempty"`
+	sourceID       searchIdentity // Used only when rechecking a saved generic page.
+	LiveID         string         `json:"liveID,omitempty"`
+	LiveState      string         `json:"liveState,omitempty"`
+	LiveQualities  []liveQuality  `json:"liveQualities,omitempty"`
 	liveSession    string
 	liveAvatar     string
 	Priority       uint64         `json:"priority,omitempty"`

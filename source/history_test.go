@@ -2,17 +2,113 @@ package main
 
 import (
 	"bytes"
-
 	"os"
 	"path/filepath"
 	"slices"
-
 	"testing"
 )
+
+// Fixtures can edit the returned receipts without changing the shared snapshot.
+func (h downloadHistory) read() ([]historyEntry, error) {
+	s, err := h.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	rows := slices.Clone(s.rows)
+	for i := range rows {
+		rows[i] = rows[i].clone()
+	}
+	return rows, nil
+}
 
 func (h downloadHistory) duplicates(t task, selected []int) ([]int, error) {
 	report, err := h.checkDuplicates(t, selected)
 	return report.Duplicates, err
+}
+
+func TestHistoryKeepsPublicTitles(t *testing.T) {
+	for _, title := range []string{"Design: 配色练习", "设计教程 https://example.test/lesson", "Session 2"} {
+		d := mediaDetails{Page: "https://media.example/lesson", Title: title, Author: "作者"}
+		if d.forHistory(d.Page) != d {
+			t.Error("changed a public title", title)
+		}
+	}
+	for _, title := range []string{"https://media.example/token/PRIVATE", "https://media.example/lesson?expires=PRIVATE", "access_token=PRIVATE", "Bearer PRIVATE"} {
+		d := mediaDetails{Title: title, Author: title}
+		got := d.forHistory("")
+		if got.Author != "" || got.Title == title {
+			t.Error("history retained a credential-bearing label")
+		}
+	}
+}
+
+func TestHistoryProtectsTemporarySourceAndKeepsDedupe(t *testing.T) {
+	for _, tc := range []struct {
+		name, link string
+		public     bool
+	}{
+		{"path", "https://media.example/token/PRIVATE.mp4", false},
+		{"escaped", "https://media.example/%74oken/PRIVATE.mp4?expires=1", false},
+		{"parameter", "https://media.example/path;signature=PRIVATE/one.mp4", false},
+		{"metadata", "https://media.example/clip", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := parallelFixture(t)
+			b := newTask([]string{tc.link})
+			b.Expanded, b.Selection, b.Finished[0] = true, []int{0}, true
+			v := b.target(0)
+			row := candidate{target: v, item: fallbackItem(v)}
+			if tc.public {
+				row.item.Title, row.item.Author = "token=PRIVATE", "Bearer PRIVATE"
+			}
+			b.Details = []mediaDetails{row.details(formatOption{})}
+			if p.prepareParts() != nil || os.MkdirAll(p.out(b), 0700) != nil || fakeSave(p, b, 0) != nil {
+				t.Fatal("fixture")
+			}
+			h := p.history()
+			if err := h.remember(b); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := os.ReadFile(h.path); err != nil || bytes.Contains(raw, []byte("PRIVATE")) {
+				t.Error("sensitive source persisted in history", err)
+			}
+			rows, err := h.read()
+			if err != nil || len(rows) != 1 {
+				t.Fatal("missing history", err)
+			}
+			e := rows[0]
+			copyPage := func() string {
+				return h.perform(t.Context(), request{Action: "historyCopy", Record: e.recordID()}).NativeValue
+			}
+			if tc.public {
+				if copyPage() != tc.link {
+					t.Fatal("public source was lost")
+				}
+			} else if tc.name == "path" {
+				// Legacy receipts must still work. A read should not change the file.
+				e.Details.Page, e.Details.Title = tc.link, "PRIVATE.mp4"
+				if err := saveJSON(h.path, []historyEntry{e}); err != nil {
+					t.Fatal(err)
+				}
+				before, _ := os.ReadFile(h.path)
+				if copyPage() != "" {
+					t.Error("offered to copy an old temporary address")
+				}
+				if after, err := os.ReadFile(h.path); err != nil || !bytes.Equal(before, after) {
+					t.Error("read changed the old receipt", err)
+				}
+				if err := h.remember(b); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := os.ReadFile(h.path); err != nil || bytes.Contains(data, []byte("PRIVATE")) {
+					t.Error("rewrote the sensitive source", err)
+				}
+			}
+			if got, err := h.duplicates(b, []int{1}); err != nil || !slices.Equal(got, []int{1}) {
+				t.Error("duplicate detection lost the original identity", err)
+			}
+		})
+	}
 }
 
 func TestHistoryVerifiedOnly(t *testing.T) {

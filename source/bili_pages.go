@@ -66,24 +66,44 @@ func biliPublic(ctx context.Context, path string, out any) error {
 	req.Header.Set("User-Agent", "YQVideoDownloader (Windows)")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-	// A single retry shares the original timeout. Never retry a platform
-	// decision, a rate limit, or a response with its own retry schedule.
+	// Catalog resolution retries the whole lookup in a later pass. Outside
+	// resolution, keep the single short retry inside the original timeout.
+	scheduled := ctx.Value(resolutionPassKey{}) != nil
 	for attempt := 0; ; attempt++ {
 		resp, err := http.DefaultTransport.RoundTrip(req.Clone(ctx))
 		retry := err != nil
-		if err == nil {
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = issueTimeout
+			} else if ctx.Err() == nil {
+				err = issueNetwork
+			}
+		} else {
 			status := resp.StatusCode
 			if status == http.StatusOK {
 				err = decodeBiliPublic(resp.Body, out)
 				retry = errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+				if retry {
+					err = issueNetwork
+				}
 			} else {
 				err = fmt.Errorf("bilibili request failed (HTTP %d)", status)
+				if issue := httpIssue(status); issue != "" {
+					err = issue
+				} else if status == 412 || status == 509 {
+					err = issueLimited
+				}
 				retry = status == 502 || status == 503 || status == 504
 			}
 			resp.Body.Close()
-			retry = retry && resp.Header.Get("Retry-After") == ""
+			if resp.Header.Get("Retry-After") != "" {
+				retry = false
+				if issue, ok := err.(resolveIssue); ok && issue.temporary() {
+					err = issueLater
+				}
+			}
 		}
-		if !retry || attempt > 0 {
+		if scheduled || !retry || attempt > 0 {
 			return err
 		}
 		select {
@@ -252,10 +272,10 @@ var biliBV = regexp.MustCompile(`^BV[0-9A-Za-z]{10}$`)
 type biliDetailsKey struct{}
 type biliDetails map[string]func() (biliVideo, error)
 
-func withBiliDetails(ctx context.Context, targets []videoTarget) context.Context {
+func withBiliDetails(ctx context.Context, targets []inspectionTarget) context.Context {
 	details := make(biliDetails)
-	for _, target := range targets {
-		id := biliTarget(target.url)
+	for _, job := range targets {
+		id := biliTarget(job.target.url)
 		if !biliBV.MatchString(id) || details[id] != nil {
 			continue
 		}
@@ -271,6 +291,9 @@ func biliVideoPage(ctx context.Context, id string) (biliVideo, error) {
 	}
 	var video biliVideo
 	err := biliPublic(ctx, "/x/web-interface/view?"+key, &video)
+	if issue := biliIssue(err, video.Code); issue != "" {
+		return video, issue
+	}
 	if err != nil || video.Code != 0 || !biliBV.MatchString(video.Data.BVID) {
 		return video, errors.New(biliFailure)
 	}
@@ -344,6 +367,9 @@ func biliList(ctx context.Context, raw, id string) inspection {
 		var s biliSeason
 		if err := biliPublic(ctx, "/pgc/view/web/season?"+key+id[2:], &s); err != nil || s.Code != 0 {
 			if ep == 0 {
+				if issue := biliIssue(err, s.Code); issue != "" {
+					return inspection{warning: issue.Error(), issue: issue}
+				}
 				return inspection{warning: biliFailure}
 			}
 			return biliSeason{}.list(ep)

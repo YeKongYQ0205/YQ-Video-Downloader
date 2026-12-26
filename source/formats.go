@@ -6,7 +6,6 @@ import (
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -184,38 +183,39 @@ func (a audioOption) standalone() formatOption {
 		AudioSize: a.AudioSize, Language: a.Language, Size: a.AudioSize, Bitrate: a.AudioRate, Estimated: a.Estimated}
 }
 
+// 用于稳定排序。两项同为首选或同为普通项时，继续比较下一字段。
+func preferredFirst(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return -1
+	}
+	return 1
+}
+
+const maxFormatChoices = 48
+
 // 有无损轨时优先无损，其次按音频码率降序。同档优先来源本来的选择，
 // 最后按稳定编号排序，避免重试时因响应顺序变化切换音轨。
 func rankedAudio(tracks []audioOption, preferred string) []audioOption {
 	lossless := func(codec string) bool { return codec == "FLAC" || codec == "ALAC" }
 	slices.SortStableFunc(tracks, func(a, b audioOption) int {
-		if lossless(a.AudioCodec) != lossless(b.AudioCodec) {
-			if lossless(a.AudioCodec) {
-				return -1
-			}
-			return 1
+		var bySize int
+		if a.AudioRate == 0 && b.AudioRate == 0 {
+			bySize = cmp.Compare(b.AudioSize, a.AudioSize)
 		}
-		if a.AudioRate != b.AudioRate {
-			return cmp.Compare(b.AudioRate, a.AudioRate)
-		}
-		if a.AudioRate == 0 && a.AudioSize != b.AudioSize {
-			return cmp.Compare(b.AudioSize, a.AudioSize)
-		}
-		if (a.selector == preferred) != (b.selector == preferred) {
-			if a.selector == preferred {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.selector, b.selector)
+		return cmp.Or(preferredFirst(lossless(a.AudioCodec), lossless(b.AudioCodec)),
+			cmp.Compare(b.AudioRate, a.AudioRate), bySize,
+			preferredFirst(a.selector == preferred, b.selector == preferred), cmp.Compare(a.selector, b.selector))
 	})
-	seen := make(map[string]bool)
+	seen := make(map[string]bool, min(len(tracks), maxFormatChoices))
 	unique := tracks[:0]
 	for _, a := range tracks {
 		if !seen[a.selector] {
 			seen[a.selector] = true
 			unique = append(unique, a)
-			if len(unique) == 48 {
+			if len(unique) == maxFormatChoices {
 				break
 			}
 		}
@@ -255,7 +255,7 @@ func formatChoices(raw string, selected string, seconds float64) ([]formatOption
 	videoID, preferredAudio, _ := strings.Cut(selected, "+")
 	var tracks []audioOption
 	for _, f := range formats {
-		if !f.usable() || f.Video != "none" || f.Audio == "none" || f.Audio == "" {
+		if f.Video != "none" || f.Audio == "none" || f.Audio == "" || !f.usable() {
 			continue
 		}
 		tracks = append(tracks, f.audioOption(seconds))
@@ -274,7 +274,7 @@ func formatChoices(raw string, selected string, seconds float64) ([]formatOption
 	}
 	index := make(map[key]int)
 	for _, f := range formats {
-		if !f.usable() || f.Video == "none" || (f.Height == 0 && f.Width == 0 && f.ID != videoID) {
+		if f.Video == "none" || (f.Height == 0 && f.Width == 0 && f.ID != videoID) || !f.usable() {
 			continue
 		}
 		opt := f.measure(seconds)
@@ -293,22 +293,15 @@ func formatChoices(raw string, selected string, seconds float64) ([]formatOption
 		}
 	}
 	// 先按高度和宽度降序排列。相同分辨率优先展示 MP4，再按其他扩展名和码率排序。
-	sort.SliceStable(choices, func(i, j int) bool {
-		a, b := choices[i], choices[j]
-		if order := cmp.Or(a.Height-b.Height, a.Width-b.Width); order != 0 {
-			return order > 0
-		}
-		if a.Ext != b.Ext {
-			return a.Ext == "MP4" || (b.Ext != "MP4" && a.Ext < b.Ext)
-		}
-		return a.Bitrate > b.Bitrate
+	slices.SortStableFunc(choices, func(a, b formatOption) int {
+		return cmp.Or(b.Height-a.Height, b.Width-a.Width,
+			preferredFirst(a.Ext == "MP4", b.Ext == "MP4"), cmp.Compare(a.Ext, b.Ext), cmp.Compare(b.Bitrate, a.Bitrate))
 	})
 	// 限制单条消息携带的选项数。若默认格式落在截取范围外，保留它并修正从 1 开始的序号。
-	const limit = 48
 	preferred := slices.IndexFunc(choices, func(f formatOption) bool { return f.selector == selected })
-	if preferred >= limit {
-		choices[limit-1] = choices[preferred]
-		preferred = limit - 1
+	if preferred >= maxFormatChoices {
+		choices[maxFormatChoices-1] = choices[preferred]
+		preferred = maxFormatChoices - 1
 	}
-	return choices[:min(len(choices), limit)], preferred + 1, tracks
+	return choices[:min(len(choices), maxFormatChoices)], preferred + 1, tracks
 }

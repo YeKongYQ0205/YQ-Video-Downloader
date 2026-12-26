@@ -22,6 +22,23 @@ const biliMismatch = "播放请求未识别到 bilibili 登录状态，请在桌
 const biliPartChanged = "原分 P 已变化或已被移除，请重新检索并确认视频。"
 const maxBiliCID = 1<<53 - 1 // WebView2 可精确表示的最大整数。
 
+func biliIssue(err error, code int) resolveIssue {
+	if issue, ok := err.(resolveIssue); ok {
+		return issue
+	}
+	switch code {
+	case -352, -412, -429, -509, -799:
+		return issueLimited
+	case -101:
+		return issueLogin
+	case -403:
+		return issueDenied
+	case -404:
+		return issueMissing
+	}
+	return ""
+}
+
 // When signed-in playback is disabled, only public playback is available.
 // A failed authenticated request never enters this branch.
 func biliGuest(ctx context.Context, q biliQuery) biliResult {
@@ -49,24 +66,24 @@ func biliGuest(ctx context.Context, q biliQuery) biliResult {
 				} `json:"play_view_business_info"`
 			}
 		}
-		if biliPublic(ctx, fmt.Sprintf("/pgc/player/web/v2/playurl?fnval=12240&ep_id=%d", q.Ep), &res) != nil {
-			return biliResult{Access: "error"}
+		if err := biliPublic(ctx, fmt.Sprintf("/pgc/player/web/v2/playurl?fnval=12240&ep_id=%d", q.Ep), &res); err != nil || res.Code != 0 {
+			return biliResult{Access: "error", Issue: biliIssue(err, res.Code), Unavailable: res.Code != 0}
 		}
 		p := res.Result
 		r.Info = p.Info
 		r.Title = p.Business.Episode.Title + " " + p.Business.Episode.LongTitle
 		r.Preview = p.Check.Detail == "PLAY_PREVIEW" || p.Type == "preview" || bool(p.Preview || p.Business.Preview)
 		r.Protected = p.protected()
-		r.Unavailable = res.Code != 0 || p.Check.Detail == "PLAY_NONE" || p.Type == "none"
+		r.Unavailable = p.Check.Detail == "PLAY_NONE" || p.Type == "none"
 	} else {
 		var res struct {
 			Code int
 			Data biliInfo
 		}
-		if biliPublic(ctx, fmt.Sprintf("/x/player/wbi/playurl?bvid=%s&cid=%d&fnval=4048&fourk=1", q.BVID, q.CID), &res) != nil {
-			return biliResult{Access: "error"}
+		if err := biliPublic(ctx, fmt.Sprintf("/x/player/wbi/playurl?bvid=%s&cid=%d&fnval=4048&fourk=1", q.BVID, q.CID), &res); err != nil || res.Code != 0 {
+			return biliResult{Access: "error", Issue: biliIssue(err, res.Code), Unavailable: res.Code != 0}
 		}
-		r.Info, r.Unavailable = res.Data, res.Code != 0
+		r.Info = res.Data
 	}
 	return r
 }
@@ -90,6 +107,14 @@ func biliResolve(ctx context.Context, target videoTarget, quality string, downlo
 func biliResolveMode(ctx context.Context, target videoTarget, quality string, download, audioOnly bool, audioID string) biliPlan {
 	id := biliTarget(target.url)
 	fail := func(msg string) biliPlan { return biliPlan{item: itemView{Status: "error", Message: msg}} }
+	failedRequest := func(issue resolveIssue) biliPlan {
+		if issue == "" {
+			return fail(biliFailure)
+		}
+		plan := fail(issue.Error())
+		plan.issue = issue
+		return plan
+	}
 	if id == "" {
 		return fail(biliFailure)
 	}
@@ -98,6 +123,9 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 			return fail("请重新检索番剧并选择具体集数。")
 		}
 		list := biliList(ctx, target.url, id)
+		if list.issue != "" {
+			return failedRequest(list.issue)
+		}
 		if target.index > len(list.rows) {
 			return fail(biliMissing)
 		}
@@ -116,7 +144,7 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 		}
 		v, err := lookup()
 		if err != nil {
-			return fail(biliFailure)
+			return failedRequest(biliIssue(err, 0))
 		}
 		if target.cid > 0 && (v.Data.BVID != id || v.Data.Redirect != "") {
 			return fail(biliPartChanged)
@@ -150,6 +178,12 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 		row = l.rows[0].item
 	}
 	r := biliRequest(ctx, q)
+	if r.Access == "error" {
+		if r.Unavailable && r.Issue == "" {
+			return fail(biliMissing)
+		}
+		return failedRequest(r.Issue)
+	}
 	if r.Access == "mismatch" && !r.Preview {
 		return fail(biliMismatch)
 	}
@@ -196,6 +230,7 @@ func biliResolveMode(ctx context.Context, target videoTarget, quality string, do
 }
 
 type biliPlan struct {
+	issue    resolveIssue
 	id       string
 	duration int64 // Exact playback milliseconds, independent of the display label.
 	item     itemView

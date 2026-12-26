@@ -110,7 +110,7 @@ func probePlaylist(ctx context.Context, p locations, raw string) []string {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	const fields = "%(.{_type,url,webpage_url,playlist_index,playlist_count,n_entries,playlist_webpage_url})j"
-	cmd := downloader(p, probeArgs(fields, true))
+	cmd := downloader(p, probeArgs(ctx, fields, true))
 	cmd.Stdin = strings.NewReader(raw + "\n")
 	out, stop, err := p.startDownloader(ctx, cmd, false)
 	if err != nil {

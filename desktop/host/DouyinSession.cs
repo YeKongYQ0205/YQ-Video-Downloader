@@ -55,6 +55,7 @@ namespace YQDesktop
                     // A cancelled engine request no longer has a waiting reader.
                     if (session == douyin) return;
                 }
+                catch (TimeoutException) { result = new { state = "timeout" }; }
                 catch (Exception) { result = new { state = "error" }; }
                 if (session != douyin) result = new { state = "permission" };
             }
@@ -268,7 +269,7 @@ namespace YQDesktop
                     if ((string)result["state"] == "verify" && ++verify < 4) continue;
                     return result;
                 }
-                return new { state = "error" };
+                return new { state = "timeout" };
             }
         }
 
@@ -315,7 +316,8 @@ namespace YQDesktop
         internal async void Open(string id, bool retry,string kind,int inset,bool resume)
         {
             if (disposed || (id.Length>0 && !WorkId.IsMatch(id))) return;
-            if (retry && lastWork.Length>0) {id=lastWork;kind=lastKind;}
+            // A different background batch may have requested verification more recently.
+            if (retry && id.Length==0 && lastWork.Length>0) {id=lastWork;kind=lastKind;}
             if (window!=null)
             {
                 window.Layout(inset);

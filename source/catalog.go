@@ -59,20 +59,25 @@ func sharedCollection(groups []inspection) *collectionView {
 // The catalog is scoped to this native port. Only session's command loop
 // mutates it. Replacing the updates channel also isolates cancelled scans.
 type videoCatalog struct {
-	id        string
-	phase     string
-	quality   string
-	warning   string
-	completed int
-	total     int
-	rows      []candidate
-	groups    []inspection
-	updates   <-chan inspectionUpdate
-	cancel    context.CancelFunc
-	fromSpace bool
-	buffered  int
-	reopen    *historyEntry
-	reuseSpec bool
+	retryDouyin  *douyinQuery
+	searchID     string
+	searchSource string
+	restored     bool
+	id           string
+	phase        string
+	quality      string
+	warning      string
+	attempt      int
+	completed    int
+	total        int
+	rows         []candidate
+	groups       []inspection
+	updates      <-chan inspectionUpdate
+	cancel       context.CancelFunc
+	fromSpace    bool
+	buffered     int
+	reopen       *historyEntry
+	reuseSpec    bool
 
 	pickedFolder  string
 	recentFolders []string
@@ -82,7 +87,7 @@ func (c *videoCatalog) stop() {
 	if c.cancel != nil {
 		c.cancel()
 	}
-	c.cancel, c.updates = nil, nil
+	c.cancel, c.updates, c.attempt = nil, nil, 0
 }
 
 func (c *videoCatalog) close() {
@@ -91,8 +96,43 @@ func (c *videoCatalog) close() {
 }
 
 func (c *videoCatalog) snapshot(items ...itemView) view {
-	return view{Status: "catalog", ID: c.id, Phase: c.phase, Completed: c.completed, Total: c.total,
-		Quality: c.quality, Warning: c.warning, Items: items}
+	return view{Status: "catalog", ID: c.id, Phase: c.phase, Attempt: c.attempt, Completed: c.completed, Total: c.total,
+		SearchID: c.searchID, SearchSource: c.searchSource, Restored: c.restored,
+		Quality: c.quality, Warning: c.warning, RetryDouyin: c.retryDouyin, Items: items}
+}
+
+type probeBudgetKey struct{}
+
+// The foreground catalog and a queued search can be active together. Reserve
+// a slot only for a running probe, never for a job waiting in the FIFO.
+func inspectTargets(ctx context.Context, p locations, id string, targets []inspectionTarget, concurrency int, flat bool, quality string, accept func(inspectionUpdate)) {
+	pool, _ := ctx.Value(probeBudgetKey{}).(*transferSlots)
+	probe := func(ctx context.Context, target videoTarget) inspection {
+		if pool != nil {
+			slot := pool.reserve(id)
+			defer slot.release()
+			select {
+			case <-ctx.Done():
+				return inspection{}
+			case <-slot.ready:
+			}
+		}
+		if ctx.Err() != nil {
+			return inspection{}
+		}
+		return inspect(ctx, p, target, flat, quality)
+	}
+	if !flat {
+		resolveTargets(ctx, targets, concurrency, probe, accept)
+		return
+	}
+	runProbes(ctx, len(targets), concurrency, func(i int) {
+		job := targets[i]
+		result := probe(ctx, job.target)
+		if ctx.Err() == nil || result.partial {
+			accept(inspectionUpdate{job.number, result})
+		}
+	})
 }
 
 func (c *videoCatalog) run(ctx context.Context, p locations, targets []inspectionTarget, concurrency int) {
@@ -101,74 +141,91 @@ func (c *videoCatalog) run(ctx context.Context, p locations, targets []inspectio
 	c.completed, c.total = 0, len(targets)
 	updates := make(chan inspectionUpdate, maxConcurrency)
 	c.updates = updates
-	flat, quality := c.phase == "searching", c.quality
-	if !flat {
-		targetsOnly := make([]videoTarget, len(targets))
-		for i, job := range targets {
-			targetsOnly[i] = job.target
-		}
-		ctx = withBiliDetails(ctx, targetsOnly)
-	}
-	go runProbes(ctx, len(targets), concurrency, func(i int) {
-		job := targets[i]
-		result := inspect(ctx, p, job.target, flat, quality)
+	go inspectTargets(ctx, p, c.id, targets, concurrency, c.phase == "searching", c.quality, func(u inspectionUpdate) {
 		select {
 		case <-ctx.Done():
-		case updates <- inspectionUpdate{job.number, result}:
+		case updates <- u:
 		}
 	})
+}
+
+type searchInput struct {
+	source      string
+	urls        []string
+	concurrency int
+	reopen      *historyEntry
+	reuseSpec   bool
+}
+
+// Freeze the validated targets at submission, including the concrete history
+// record. No later navigation or draft edit can change a waiting job.
+func prepareSearch(p locations, req request) (searchInput, string) {
+	s := searchInput{source: "home", urls: req.URLs, concurrency: req.Concurrency}
+	if !validOptions(req.Concurrency, req.Quality) {
+		return s, "请检查并发数和画质设置。"
+	}
+	switch {
+	case req.Record != "":
+		if req.FromBasket || req.FromSpace {
+			return s, "请选择一条有效的历史记录。"
+		}
+		e, err := p.history().find(req.Record)
+		if err != nil {
+			return s, err.Error()
+		}
+		if e.Details.Page == "" {
+			return s, errNoPage.Error()
+		}
+		target := e.Details.Page
+		// The old page number may identify different content. Match by CID.
+		if id := biliTarget(target); biliBV.MatchString(id) {
+			target = biliHome + "video/" + id
+		}
+		s.source, s.urls, s.reopen, s.reuseSpec = "history", []string{target}, &e, req.ReuseSpec
+	case req.FromBasket:
+		if req.FromSpace || !validQueue(req.URLs) || slices.ContainsFunc(req.URLs, func(raw string) bool {
+			kind, id := douyinTarget(raw)
+			return kind != "video" && kind != "note" || dyPageURL(kind, id) != raw
+		}) {
+			return s, "请在暂存篮中重新选择作品，每批最多 1000 部。"
+		}
+		s.source, s.concurrency = "basket", min(req.Concurrency, 2)
+	case req.FromSpace:
+		if !validSpaceLinks(req.URLs) {
+			return s, "请返回个人空间重新选择作品，每批最多 1000 个。"
+		}
+		s.source, s.concurrency = "space", min(req.Concurrency, 2)
+	case !validLinks(req.URLs):
+		return s, "请使用 1–50 个有效链接，并检查并发数。"
+	}
+	return s, ""
+}
+
+func (c *videoCatalog) beginSearch(id string, s searchInput) []inspectionTarget {
+	*c = videoCatalog{id: id, phase: "searching", total: len(s.urls), groups: make([]inspection, len(s.urls)),
+		fromSpace: s.source == "space" || s.source == "basket", reopen: s.reopen, reuseSpec: s.reuseSpec}
+	targets := make([]inspectionTarget, len(s.urls))
+	for i, raw := range s.urls {
+		targets[i] = inspectionTarget{i, videoTarget{url: raw}}
+	}
+	return targets
 }
 
 func (c *videoCatalog) handle(ctx context.Context, p locations, req request, send func(view), notify func(string)) bool {
 	var targets []inspectionTarget
 	switch req.Action {
 	case "search":
-		if req.Record != "" && c.id == "" {
-			e, err := p.history().find(req.Record)
-			if err != nil {
-				notify(err.Error())
-				return true
-			}
-			if e.Details.Page == "" {
-				notify(errNoPage.Error())
-				return true
-			}
-			target := e.Details.Page
-			// Fetch every current part before selecting by CID. The old
-			// page number may now identify entirely different content.
-			if id := biliTarget(target); biliBV.MatchString(id) {
-				target = biliHome + "video/" + id
-			}
-			req.URLs = []string{target}
-			req.FromSpace = false
-			c.reopen = &e
-			c.reuseSpec = req.ReuseSpec
-		}
-		if req.FromSpace && (!validSpaceLinks(req.URLs) || c.id != "") {
-			notify("请返回个人空间重新选择作品，每批最多 1000 个。")
+		if c.id != "" {
+			notify("请先关闭当前检索结果。")
 			return true
 		}
-		if req.FromBasket && (req.FromSpace || req.Record != "" || !validQueue(req.URLs) || slices.ContainsFunc(req.URLs, func(raw string) bool {
-			kind, id := douyinTarget(raw)
-			return kind != "video" && kind != "note" || dyPageURL(kind, id) != raw
-		})) {
-			notify("请在暂存篮中重新选择作品，每批最多 1000 部。")
+		s, msg := prepareSearch(p, req)
+		if msg != "" {
+			notify(msg)
 			return true
 		}
-		if c.id != "" || !req.FromSpace && !req.FromBasket && !validLinks(req.URLs) || !validOptions(req.Concurrency, req.Quality) {
-			notify("请使用 1–50 个有效链接，并检查并发数。")
-			return true
-		}
-		c.id, c.phase = newTask(nil).ID, "searching"
-		c.fromSpace = req.FromSpace || req.FromBasket
-		if c.fromSpace {
-			req.Concurrency = min(req.Concurrency, 2)
-		}
-		c.groups = make([]inspection, len(req.URLs))
-		targets = make([]inspectionTarget, len(req.URLs))
-		for i, raw := range req.URLs {
-			targets[i] = inspectionTarget{i, videoTarget{url: raw}}
-		}
+		targets = c.beginSearch(newTask(nil).ID, s)
+		req.Concurrency = s.concurrency
 	case "resolve", "edit", "stopResolve":
 		if c.id == "" || c.id != req.ID {
 			notify("检索结果已过期，请重新检索。")
@@ -197,7 +254,7 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 			notify("请在当前检索结果中勾选要解析的视频。")
 			return true
 		}
-		c.phase, c.quality = "resolving", req.Quality
+		c.phase, c.quality, c.attempt = "resolving", req.Quality, 1
 		targets = make([]inspectionTarget, 0, len(picked))
 		for i := range c.rows {
 			if _, ok := picked[i+1]; !ok {
@@ -206,6 +263,7 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 			targets = append(targets, inspectionTarget{i, c.rows[i].target})
 			item := &c.rows[i].item
 			item.Status, item.Message, item.BiliAccess = "pending", "", ""
+			item.Attempt = 0
 			item.Size, item.Height, item.Estimated = 0, 0, false
 			item.Options, item.Preferred, item.AudioTracks = nil, 0, nil
 			item.direct, item.Codec = false, ""
@@ -218,45 +276,64 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 	return true
 }
 
+func (c *videoCatalog) collect(update inspectionUpdate) {
+	c.groups[update.number] = update.result
+	if c.fromSpace {
+		c.buffered += len(update.result.rows)
+		if c.buffered > 2*maxExpandedLinks {
+			c.trimSpaceRows()
+		}
+	}
+}
+
+func (c *videoCatalog) finishSearch() (*collectionView, bool) {
+	collection := sharedCollection(c.groups)
+	needDouyin := slices.ContainsFunc(c.groups, func(g inspection) bool { return g.warning == dyPermission })
+	c.combine()
+	return collection, needDouyin
+}
+
+func (c *videoCatalog) publishResults(collection *collectionView, needDouyin bool, send func(view)) {
+	// Stream bounded chunks even if every result has a long thumbnail URL.
+	for chunk := range slices.Chunk(c.rows, 24) {
+		items := make([]itemView, len(chunk))
+		for i, row := range chunk {
+			items[i] = row.item
+		}
+		send(c.snapshot(items...))
+	}
+	c.phase = "results"
+	c.completed, c.total = 0, len(c.rows)
+	v := c.snapshot()
+	v.Collection, v.NeedDouyin = collection, needDouyin
+	send(v)
+}
+
 func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
+	if update.number == startRetryRound {
+		c.attempt++
+		send(c.snapshot())
+		return
+	}
 	c.completed++
 	if c.phase == "searching" {
-		c.groups[update.number] = update.result
-		if c.fromSpace {
-			c.buffered += len(update.result.rows)
-			if c.buffered > 2*maxExpandedLinks {
-				c.trimSpaceRows()
-			}
-		}
+		c.collect(update)
 		if c.completed < c.total {
 			send(c.snapshot())
 			return
 		}
 		c.stop()
-		collection := sharedCollection(c.groups)
-		needDouyin := slices.ContainsFunc(c.groups, func(g inspection) bool { return g.warning == dyPermission })
-		c.combine()
-		// Native Messaging has a per-message size limit. Stream bounded
-		// chunks even if every result has a long thumbnail URL.
-		for chunk := range slices.Chunk(c.rows, 24) {
-			items := make([]itemView, len(chunk))
-			for i, row := range chunk {
-				items[i] = row.item
-			}
-			send(c.snapshot(items...))
-		}
-		c.phase = "results"
-		c.completed, c.total = 0, len(c.rows)
-		v := c.snapshot()
-		v.Collection = collection
-		v.NeedDouyin = needDouyin
-		send(v)
+		collection, needDouyin := c.finishSearch()
+		c.publishResults(collection, needDouyin, send)
 		return
 	}
 	// A resolution always updates the row that was inspected. Reordering
 	// by completion time would move selections to unrelated videos.
 	row := &c.rows[update.number]
 	result := update.result
+	if c.restored {
+		result = verifySearchResolution(*row, result)
+	}
 	if len(result.rows) != 1 || result.warning != "" {
 		row.item.Status, row.item.Message = "error", cmp.Or(result.warning, resolveWarning)
 	} else {
@@ -278,9 +355,12 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 			next.Title = row.item.Title
 		}
 		row.item = next
-		if c.reuseSpec && c.reopen != nil && c.reopen.Key == historyKey(row.target.url, row.target.index, row.target.cid) {
+		if c.reuseSpec && c.reopen != nil && c.reopen.Key == row.target.historyKey() {
 			c.reopen.restoreVariant(&row.item)
 		}
+	}
+	if c.attempt > 1 {
+		row.item.Attempt = c.attempt
 	}
 	if c.completed == c.total {
 		c.stop()
@@ -338,7 +418,7 @@ func (c *videoCatalog) combine() {
 		for _, group := range c.groups {
 			for _, row := range group.rows {
 				v := row.target
-				if c.reopen.Key == historyKey(v.url, v.index, v.cid) {
+				if c.reopen.Key == v.historyKey() {
 					requested[v.identity()] = true
 				}
 			}
@@ -354,6 +434,7 @@ func (c *videoCatalog) combine() {
 			failed++
 			if c.warning == "" {
 				c.warning = group.warning
+				c.retryDouyin = group.retryDouyin
 				if len(c.groups) > 1 {
 					c.warning = fmt.Sprintf("第 %d 个链接：%s", i+1, c.warning)
 				}
@@ -391,43 +472,47 @@ func (c *videoCatalog) combine() {
 	if failed > 1 && c.warning != limitWarning {
 		c.warning = fmt.Sprintf("%d 个链接检索不完整。%s", failed, c.warning)
 	}
+	if c.warning == limitWarning {
+		c.retryDouyin = nil
+	}
 	c.groups = nil
 }
 
-// Validate the entire selection before changing any row. Resolution and
-// download use the same one-based links, with optional formats for downloads.
-func (c *videoCatalog) selectedFormats(req request) map[int]formatOption {
+func (item *itemView) selectable(mode string) bool {
+	return item.Status != "preview" && item.Status != "protected" && item.Status != "live" &&
+		!(mode == "audio" && item.ImageCount > 0)
+}
+
+// nil means unselected. Automatic choices share a single empty option.
+// Catalog formats are read-only. A custom audio mix gets its own value.
+func (c *videoCatalog) selectedFormats(req request) map[int]*formatOption {
 	if len(req.Selected) == 0 || len(req.Selected) > len(c.rows) {
 		return nil
 	}
-	picked := make(map[int]formatOption, len(req.Selected))
+	picked := make(map[int]*formatOption, len(req.Selected))
+	automatic := &formatOption{}
 	for _, n := range req.Selected {
-		if _, duplicate := picked[n]; duplicate || n < 1 || n > len(c.rows) {
+		if n < 1 || n > len(c.rows) || picked[n] != nil || !c.rows[n-1].item.selectable(req.Mode) {
 			return nil
 		}
-		if req.Mode == "audio" && c.rows[n-1].item.ImageCount > 0 {
-			return nil
-		}
-		switch c.rows[n-1].item.Status {
-		case "preview", "protected", "live":
-			return nil
-		}
-		picked[n] = formatOption{}
+		picked[n] = automatic
 	}
 	for n, opt := range req.Formats {
-		if _, ok := picked[n]; !ok || opt < 1 || opt > len(c.rows[n-1].item.Options) {
+		if picked[n] == nil || opt < 1 || opt > len(c.rows[n-1].item.Options) {
 			return nil
 		}
-		picked[n] = c.rows[n-1].item.Options[opt-1]
-		if !validFormat(picked[n].selector) {
+		f := &c.rows[n-1].item.Options[opt-1]
+		if !validFormat(f.selector) {
 			return nil
 		}
+		picked[n] = f
 	}
 	for n, index := range req.AudioTracks {
-		if _, ok := picked[n]; !ok || req.Mode == "extras" {
+		f := picked[n]
+		if f == nil || req.Mode == "extras" {
 			return nil
 		}
-		item := c.rows[n-1].item
+		item := &c.rows[n-1].item
 		if item.Status != "resolved" || index < 1 || index > len(item.AudioTracks) {
 			return nil
 		}
@@ -436,12 +521,14 @@ func (c *videoCatalog) selectedFormats(req request) map[int]formatOption {
 			return nil
 		}
 		if req.Mode == "audio" {
-			picked[n] = track.standalone()
-		} else if picked[n].Video == nil {
+			audio := track.standalone()
+			picked[n] = &audio
+		} else if f.Video == nil {
 			return nil
 		} else if index != 1 {
 			// 默认组合已经包含最高音质，也可能有来源提供的精确总大小。
-			picked[n] = combineAudio(picked[n], track)
+			mix := combineAudio(*f, track)
+			picked[n] = &mix
 		}
 	}
 	return picked
@@ -456,12 +543,11 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 	}
 	// 旧请求不带开关，沿用原命名。跳过重复项后以真正下载的数量判断是否为批量。
 	batch := len(req.Selected) > 1
-	if req.Naming == "" && batch && req.AutoNumber != nil && !*req.AutoNumber {
+	unnumbered := batch && req.AutoNumber != nil && !*req.AutoNumber
+	if req.Naming == "" && (unnumbered || req.Mode == "extras") {
 		// 走本机命名和重名保护，避免下载器为多项强加前缀或接管同名文件。
 		req.Naming = "{标题}"
-	} else if req.Mode == "extras" && req.Naming == "" {
-		req.Naming = "{标题}"
-		if batch {
+		if batch && !unnumbered {
 			req.Naming = "{序号} - {标题}"
 		}
 	}
@@ -484,22 +570,25 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 	}
 	j := 0
 	for i := range c.rows {
-		selected, ok := picked[i+1]
-		if !ok {
+		selected := picked[i+1]
+		if selected == nil {
 			continue
 		}
 		row := &c.rows[i]
-		t.URLs[j], t.Selection[j], t.Details[j] = row.target.url, row.target.index, row.details(selected)
+		if c.restored && row.item.Status != "resolved" {
+			return task{}, false
+		}
+		t.URLs[j], t.Selection[j], t.Details[j] = row.target.url, row.target.index, row.details(*selected)
 		choice := req.Formats[i+1]
-		if choice > 0 {
-			if code := codecLabel(selected.Codec); code != "" {
-				if t.ChosenCodecs == nil {
-					t.ChosenCodecs = make([]string, n)
-				}
-				t.ChosenCodecs[j] = code
+		if choice == 0 {
+			if req.Codec != "" {
+				choice = codecPreference(row.item.Options, req.Quality, req.Codec)
 			}
-		} else if req.Codec != "" {
-			choice = codecPreference(row.item.Options, req.Quality, req.Codec)
+		} else if code := codecLabel(selected.Codec); code != "" {
+			if t.ChosenCodecs == nil {
+				t.ChosenCodecs = make([]string, n)
+			}
+			t.ChosenCodecs[j] = code
 		}
 		if req.AudioTracks[i+1] > 0 {
 			t.Estimates[j] = sizeEstimate{Bytes: selected.Size, Estimated: selected.Estimated || req.Mode == "audio", Merge: true}
@@ -507,7 +596,7 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 			t.Estimates[j] = outputEstimate(row.item, choice, req.Mode)
 		}
 		if t.Names != nil {
-			t.Names[j] = row.nameFields(i+1, choice, selected)
+			t.Names[j] = row.nameFields(i+1, choice, *selected)
 		}
 		if row.target.cid != 0 {
 			if t.CIDs == nil {
@@ -525,49 +614,42 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 	return t, validQueue(t.URLs) && t.validSelection()
 }
 
-// validSelection 检查已展开任务的切片长度、格式标识和条目范围，同时接受旧版整批任务。
+// 可选字段允许整列省略。存在时必须与它所描述的那一列逐项对应。
+func alignedColumns(count int, lengths ...int) bool {
+	for _, n := range lengths {
+		if n != 0 && n != count {
+			return false
+		}
+	}
+	return true
+}
+
 func (t task) validSelection() bool {
-	if len(t.Details) > 0 && len(t.Details) != len(t.URLs) || len(t.Recorded) > 0 && len(t.Recorded) != len(t.URLs) {
+	// 旧版整批任务没有逐项选择，也就不能有逐项画质、大小估计或 CID。
+	if !alignedColumns(len(t.URLs), len(t.Details), len(t.Recorded), len(t.Selection)) ||
+		!alignedColumns(len(t.Selection), len(t.FormatIDs), len(t.Estimates), len(t.CIDs)) ||
+		!alignedColumns(len(t.FormatIDs), len(t.Specs)) || len(t.Selection) != 0 && !t.Expanded ||
+		!t.validNames() || !t.validOutputOptions() {
 		return false
 	}
 	for i, item := range t.Details {
-		if !item.valid(t.historyKey(i)) {
+		// 同一目标无需计算两遍摘要。分 P 调序、别名或分享参数不同时仍按原身份核对。
+		v := item.target()
+		if _, ok := item.checkedPage(); !ok || v.url != "" && v != t.target(i) && v.historyKey() != t.historyKey(i) {
 			return false
 		}
 	}
-	if !t.validNames() || !t.validOutputOptions() {
-		return false
-	}
-	if len(t.Specs) > 0 {
-		if len(t.Specs) != len(t.URLs) || len(t.Specs) != len(t.FormatIDs) {
+	for i, spec := range t.Specs {
+		if !spec.valid(t.FormatIDs[i]) {
 			return false
 		}
-		for i, spec := range t.Specs {
-			if !spec.valid(t.FormatIDs[i]) {
-				return false
-			}
-		}
 	}
-	if len(t.Estimates) > 0 && (len(t.Estimates) != len(t.URLs) || len(t.Selection) != len(t.URLs) ||
-		slices.ContainsFunc(t.Estimates, func(e sizeEstimate) bool { return e.Bytes < 0 || e.Bytes > 18e15 })) {
-		return false
-	}
-	if len(t.CIDs) != 0 {
-		if len(t.CIDs) != len(t.URLs) || len(t.Selection) != len(t.URLs) {
+	for i, cid := range t.CIDs {
+		if cid != 0 && (cid < 1 || cid > maxBiliCID || t.Selection[i] != 0 || !biliBV.MatchString(biliTarget(t.URLs[i]))) {
 			return false
 		}
-		for i, cid := range t.CIDs {
-			if cid != 0 && (cid < 1 || cid > maxBiliCID || t.Selection[i] != 0 || !biliBV.MatchString(biliTarget(t.URLs[i]))) {
-				return false
-			}
-		}
 	}
-	if len(t.Selection) == 0 {
-		return len(t.FormatIDs) == 0 // 旧版整批任务不含逐项画质选择。
-	}
-	if !t.Expanded || len(t.Selection) != len(t.URLs) || (len(t.FormatIDs) > 0 && len(t.FormatIDs) != len(t.URLs)) {
-		return false
-	}
-	return !slices.ContainsFunc(t.FormatIDs, func(id string) bool { return id != "" && !validFormat(id) }) &&
+	return !slices.ContainsFunc(t.Estimates, func(e sizeEstimate) bool { return e.Bytes < 0 || e.Bytes > 18e15 }) &&
+		!slices.ContainsFunc(t.FormatIDs, func(id string) bool { return id != "" && !validFormat(id) }) &&
 		!slices.ContainsFunc(t.Selection, func(i int) bool { return i < 0 || i > maxExpandedLinks })
 }

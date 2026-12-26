@@ -21,6 +21,7 @@ namespace YQDesktop
             "liveStart","liveChoose","liveStop","liveStopAll","liveOpen",
             "followView","followStart","followEdit","followChoose",
             "historyList", "historyForget", "historyPlay", "historyLocate", "historyAttach", "historyCopy",
+            "searchAdd", "searchQueue", "searchStop", "searchOpen", "searchList", "searchForget", "searchLimit", "searchRetry",
             "plan", "retryFailed", "page", "search", "spaceSaved", "episodeStatus", "resolve", "stopResolve", "edit", "startSelected", "pause", "resume", "pauseItem",
             "resumeItem", "prioritize", "removeItem", "cancel", "choose", "chooseBatch", "defaultFolder", "applyFolder", "discardFolder", "open", "reset", "clean", "limit"
         };
@@ -175,11 +176,14 @@ namespace YQDesktop
                 case "index.html": mime = "text/html; charset=utf-8"; break;
                 case "app.css":
                 case "history.css":
+                case "search.css":
                 case "douyin.css":
                 case "live.css":
                 case "follow.css":
                 case "space.css": mime = "text/css; charset=utf-8"; break;
                 case "history.js":
+                case "search.js":
+                case "search-exit.js":
                 case "douyin.js":
                 case "douyin-tabs.js":
                 case "live.js":
@@ -230,7 +234,8 @@ namespace YQDesktop
                 loading.PageReady(FinishStartup);
                 return;
             }
-            if (!ready) return;
+            if (!ready || exitConfirmed) return;
+            if (action=="searchExitChoice") { SearchExitChoice(data); return; }
             if (HandleMaintenance(action, data)) return;
             switch (action)
             {
@@ -309,27 +314,52 @@ namespace YQDesktop
                     if (data.TryGetValue("value", out token) && (object.Equals(token,"exit") || object.Equals(token,"tray")))
                         closeToTray = object.Equals(token,"tray");
                     return;
-                case "tray": HideInTray(); return;
+                case "tray": if (!SearchClosing) HideInTray(); return;
                 case "exit":
+                    if (ProtectSearchExit()) return;
                     if (!picking && !liveBusy) { exitConfirmed = true; Dispatch(Close); }
                     return;
             }
-            if (!Actions.Contains(action) || picking) return;
+            if (!Actions.Contains(action)) return;
+            // A background batch can finish while the folder dialog is open.
+            // Its list refresh is read-only and must not lose its reply.
+            bool readSearch = action=="searchList" || action=="searchQueue";
+            if (picking && !readSearch)
+            {
+                if (action.StartsWith("search",StringComparison.Ordinal)) RejectCommand(data,action,"请先关闭选择文件夹窗口。");
+                return;
+            }
+            if (SearchClosing && !readSearch && (action.StartsWith("search",StringComparison.Ordinal) ||
+                action=="liveStart" || action=="followStart" || StartsTransfer(action)))
+            {
+                RejectCommand(data,action,"请先完成退出确认。");
+                return;
+            }
             if (engine == null || blocked) { Send(new { status = "offline" }); return; }
             foreach (string key in data.Keys)
                 if (key != "action" && string.Equals(key, "action", StringComparison.OrdinalIgnoreCase)) return;
             if (action.StartsWith("follow", StringComparison.Ordinal) &&
                 (FollowOwner() == "" || BiliSpace.Field(data, "id") != FollowOwner())) return;
-            if ((action == "removeItem" || action == "cancel" || action == "historyForget") &&
+            if ((action == "removeItem" || action == "cancel" || action == "historyForget" || action=="searchForget") &&
                 (!data.TryGetValue("confirmed", out token) || !object.Equals(token, true))) return;
             // Forward the user's activation to the specific child handling the
             // shell request before writing to its asynchronous command pipe.
             bool opensPicker = action == "choose" || action == "chooseBatch" || action=="liveChoose" || action=="followChoose";
             if (opensPicker || action == "open" || action=="liveOpen") AllowSetForegroundWindow(engine.ProcessId);
-            if (!engine.Send(raw)) { Note("操作繁忙或输入超出限制，请稍后分批重试。"); return; }
+            if (!engine.Send(raw)) { RejectCommand(data,action,"操作繁忙或输入超出限制，请稍后分批重试。"); return; }
             if (opensPicker) picking = true;
+            if (ChangesSearch(action)) ++pendingSearch;
             if (action=="liveStart" || action=="followStart") { ++pendingLiveStarts; liveBusy=true; }
             if (StartsTransfer(action)) { ++pendingStarts; busy = true; }
+        }
+
+        private void RejectCommand(Dictionary<string,object> data, string action, string message)
+        {
+            string id=BiliSpace.Field(data,"id");
+            if (action.StartsWith("search",StringComparison.Ordinal) && action!="search")
+                Send(new { status="searchQueue", phase="error", local=true, reply=action, id,
+                    ticket=SearchNumber(data,"ticket"), message });
+            else Send(new { status="note", reply=action, id, message });
         }
 
         private int DouyinInset(Dictionary<string,object> data)
@@ -357,6 +387,7 @@ namespace YQDesktop
             if (engine != null) engine.Dispose();
             engine = null;
             blocked = picking = busy = liveBusy = false;
+            ResetSearchExit();
             pendingStarts = 0;
             pendingLiveStarts = 0;
             notified.Clear();
@@ -371,6 +402,7 @@ namespace YQDesktop
                         if (engine != null) engine.Dispose();
                         engine = null;
                         liveBusy=busy = picking = false;
+                        ResetSearchExit();
                         if (!blocked) Send(new { status = "offline", message = "下载引擎已断开。请重新连接以恢复未完成的下载。" });
                     }));
                 SyncFollowOwner();
@@ -386,6 +418,7 @@ namespace YQDesktop
         {
             var data = json.Deserialize<Dictionary<string, object>>(raw);
             string next = (string)data["status"];
+            if (next == "searchQueue") { ReceiveSearch(data,raw); return; }
             if (next=="followRead") { ReadFollowPage(data); return; }
             if (next=="followFolder" || next=="followNotice" || next=="followState")
             {
@@ -402,7 +435,10 @@ namespace YQDesktop
                 {
                     if ((next=="liveBatch" || next=="followBatch") && pendingLiveStarts>0) --pendingLiveStarts;
                     object liveCount;
+                    bool wasRecording=liveBusy;
                     liveBusy=pendingLiveStarts>0 || (data.TryGetValue("running",out liveCount) && liveCount is int && (int)liveCount>0);
+                    if (wasRecording!=liveBusy && searchExitStage==SearchExitStage.Asking) ShowSearchExit("ask");
+                    if (!liveBusy && searchExitStage==SearchExitStage.Finishing) FinishSearchExit();
                 }
                 Post(raw);
                 return;
@@ -440,7 +476,9 @@ namespace YQDesktop
             if (next != "catalog" && next != "preferences" && next != "folderChoice" && next != "folderDraft")
             {
                 int running = data.TryGetValue("running", out value) && value is int ? (int)value : 0;
+                bool wasBusy=busy;
                 busy = pendingStarts > 0 || running > 0;
+                if (wasBusy!=busy && searchExitStage==SearchExitStage.Asking) ShowSearchExit("ask");
                 if (next != "note" && next != "plan")
                 {
                     blocked = next == "blocked";
@@ -512,7 +550,7 @@ namespace YQDesktop
         // A cancelled prompt must not change the next window close.
         private void ExitFromTray()
         {
-            if (picking || busy || liveBusy) Restore();
+            if (picking || busy || liveBusy || SearchBusy) Restore();
             if (!CanExit()) return;
             exitConfirmed = true;
             Close();
@@ -521,6 +559,7 @@ namespace YQDesktop
         private bool CanExit()
         {
             if (picking) return false;
+            if (ProtectSearchExit()) return false;
             if (liveBusy) { Restore(); Send(new {status="liveClosing"}); return false; }
             if (!ready || !busy) return true;
             Send(new { status = "closing", busy });
@@ -557,7 +596,7 @@ namespace YQDesktop
         {
             if (!closing && e.CloseReason == CloseReason.UserClosing && !exitConfirmed)
             {
-                if (closeToTray)
+                if (closeToTray && !SearchClosing)
                 {
                     e.Cancel = true;
                     HideInTray();

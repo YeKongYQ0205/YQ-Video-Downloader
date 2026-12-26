@@ -168,6 +168,7 @@ type douyinTrack struct {
 	Audio         *douyinAudio
 }
 type douyinPlan struct {
+	issue     resolveIssue
 	temporary bool
 	images    []douyinImage
 	caption   string
@@ -330,6 +331,7 @@ func dyTracksMode(raw []douyinTrack, download, audio bool) []douyinTrack {
 
 var dyWorkMessages = map[string]string{
 	"network":     "抖音网页加载失败，请检查网络后重试。",
+	"timeout":     "抖音网页加载超时，请稍后再试。",
 	"permission":  dyPermission,
 	"verify":      "请打开「抖音网页」完成登录或验证，然后重试。",
 	"protected":   "这部抖音作品受到保护，无法保存。",
@@ -355,6 +357,9 @@ func dyResolveWork(ctx context.Context, kind, id, quality, choice string, downlo
 	r := play(ctx, douyinQuery{ID: id, Kind: kind, Download: download})
 	if r.State != "ok" {
 		p.temporary = r.State == "network"
+		if r.State == "network" || r.State == "timeout" {
+			p.issue = resolveIssue(r.State)
+		}
 		return p, cmp.Or(dyWorkMessages[r.State], dyMissing)
 	}
 	if r.ID != id || kind == "note" && r.Kind != "note" {
@@ -463,7 +468,9 @@ func douyinInspect(ctx context.Context, kind, id, quality string) inspection {
 	}
 	p, msg := dyResolveWork(ctx, kind, id, quality, "", false, "", "")
 	if msg != "" {
-		return inspection{warning: msg}
+		// Keep the resolved public work ID with this failure. A later query
+		// from another batch can replace the browser's last-work fallback.
+		return inspection{warning: msg, issue: p.issue, retryDouyin: &douyinQuery{Kind: kind, ID: id}}
 	}
 	if p.item.ImageCount > 0 {
 		kind = "note"

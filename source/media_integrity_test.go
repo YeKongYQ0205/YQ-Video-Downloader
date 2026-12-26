@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -15,6 +16,66 @@ import (
 
 func validAudio(ctx context.Context, p locations, path string, duration int64) bool {
 	return sampleMedia(ctx, p, path, "mov").audioOnly(duration)
+}
+
+func TestMovieAndAVIFBoxBoundaries(t *testing.T) {
+	const movie = "\x00\x00\x00\x09moovX"
+	const still = "\x00\x00\x00\x0dmeta\x00\x00\x00\x00X"
+	const toEnd = "\x00\x00\x00\x00mdatX"
+	const extended = "\x00\x00\x00\x01mdat\x00\x00\x00\x00\x00\x00\x00\x11X"
+	name := filepath.Join(t.TempDir(), "media")
+	for _, tc := range []struct {
+		data        string
+		movie, avif bool
+	}{
+		{movie + toEnd, true, true},
+		{still + toEnd, false, true},
+		{movie + extended, true, true},
+		{still + extended[:16], false, false},
+		{movie + extended[:12], false, false},
+		{movie + "\x00\x00\x00\x08mdat", false, false},
+		{"\x00\x00\x00\x0cmeta\x00\x00\x00\x00" + toEnd, false, false},
+	} {
+		if err := os.WriteFile(name, []byte(tc.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		avif := dyPictureComplete(t.Context(), f, "avif", int64(len(tc.data)))
+		f.Close()
+		if video := completeMovie(t.Context(), name); video != tc.movie || avif != tc.avif {
+			t.Errorf("boxes %x: video=%t, AVIF=%t", tc.data, video, avif)
+		}
+	}
+}
+
+func TestProbeReportLimits(t *testing.T) {
+	const report = `{"streams":[{"codec_type":"audio","codec_name":"aac","channels":2,"nb_read_frames":"4"}]}`
+	const limit = 4 << 20
+	if mode := os.Getenv("YQ_TEST_PROBE_REPORT"); mode != "" {
+		// Both reports have a valid JSON prefix. Discarding bytes above the
+		// limit and decoding the prefix is not sufficient.
+		_, _ = os.Stdout.WriteString(report + strings.Repeat(" ", limit-len(report)))
+		if mode == "oversize" {
+			_, _ = os.Stdout.WriteString(" ")
+		}
+		os.Stdout = os.Stderr
+		return
+	}
+	for _, mode := range []string{"boundary", "oversize"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProbeReportLimits$")
+			cmd.Env = append(os.Environ(), "YQ_TEST_PROBE_REPORT="+mode)
+			got := readMediaSample(cmd)
+			if ctx.Err() != nil || (len(got.Streams) == 1 && got.Streams[0].decoded()) != (mode == "boundary") {
+				t.Fatalf("report classified incorrectly: tracks=%d, context=%v", len(got.Streams), ctx.Err())
+			}
+		})
+	}
 }
 
 func dyProbe(ctx context.Context, p locations, plan douyinPlan, path string) (string, bool) {

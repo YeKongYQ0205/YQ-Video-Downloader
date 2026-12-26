@@ -9,6 +9,37 @@ import (
 	"time"
 )
 
+func TestItemControlsWaitForStablePlaylistPositions(t *testing.T) {
+	p, _ := parallelFixture(t)
+	var reply view
+	m := newBatchManager(p, t.Context(), func(v view) { reply = v })
+	job := newTask([]string{"https://media.example/playlist", "https://media.example/b.mp4"})
+	job.Concurrency = 2
+	job.controls = make(chan itemControl, 4)
+	b := &batchJob{savedBatch: savedBatch{p, job}, state: p.batchView(job, "preparing"), cancel: func() {}}
+	m.jobs[job.ID] = b
+	req := request{Link: 2, ID: job.ID, Confirmed: true}
+	for _, action := range []string{"pauseItem", "resumeItem", "removeItem"} {
+		req.Action = action
+		m.command(req)
+		if len(job.controls) != 0 || reply.Status != "note" || reply.Reply != action {
+			t.Fatal("queued a control against a playlist that can change order", action)
+		}
+	}
+	// The second input has become the third row. Once the first queue
+	// snapshot is visible, actions may use its resolved positions.
+	b.state.Links = 3
+	b.state.queue = &queueSnapshot{}
+	req.Action, req.Link = "removeItem", 3
+	m.command(req)
+	if len(job.controls) != 1 {
+		t.Fatal("the resolved queue no longer accepts item controls")
+	}
+	if got := <-job.controls; !got.Remove || got.Link != 3 {
+		t.Error("wrong resolved input", got)
+	}
+}
+
 func TestBatchControlsAreIndependent(t *testing.T) {
 	p, _ := parallelFixture(t)
 	m := newBatchManager(p, t.Context(), func(view) {})
@@ -303,6 +334,43 @@ func TestExitStopsAllWorkersAndRestoresPaused(t *testing.T) {
 			t.Fatal("lost batch identity")
 		}
 		numbers[job.task.Batch] = true
+	}
+}
+
+func TestRestoredHighNumberCannotBreakLaterCheckpoints(t *testing.T) {
+	p, sample := parallelFixture(t)
+	for _, number := range []int{1, 3, 1_000_000_000} {
+		b := newTask(sample.URLs[:1])
+		b.Batch = number
+		if _, err := p.createBatch(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := newBatchManager(p, t.Context(), func(view) {})
+	m.run = func(ctx context.Context, p locations, job task, events chan<- event) {
+		<-ctx.Done()
+		events <- event{end: &job}
+	}
+	defer m.shutdown()
+	if warning := m.restore(); warning != "" || len(m.jobs) != 3 {
+		t.Fatal("valid upper boundary did not restore", warning)
+	}
+	for range 2 {
+		if err := m.start(newTask(sample.URLs[:1]), "start"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, warning := p.restoreBatches()
+	if warning != "" || len(got) != 5 {
+		t.Fatalf("only %d of 5 jobs could be reopened: %s", len(got), warning)
+	}
+	seen := map[int]bool{}
+	for _, entry := range got {
+		n := entry.task.Batch
+		if n < 1 || seen[n] || n != m.jobs[entry.task.ID].task.Batch {
+			t.Fatal("missing, duplicate or changed batch number", n)
+		}
+		seen[n] = true
 	}
 }
 

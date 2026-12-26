@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -37,12 +36,8 @@ func probeAudioSummary(ctx context.Context, p locations, path string) string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	data, err := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demux, "-select_streams", "a:0", "-show_entries", "stream=codec_type,codec_name,bit_rate:stream_tags=language", "-of", "json", path).Output()
-	var result mediaSample
-	if err != nil || json.Unmarshal(data, &result) != nil {
-		return ""
-	}
-	return result.audioSummary()
+	cmd := dyTool(ctx, p, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demux, "-select_streams", "a:0", "-show_entries", "stream=codec_type,codec_name,bit_rate:stream_tags=language", "-of", "json", path)
+	return readMediaSample(cmd).audioSummary()
 }
 
 // M4A 必须有实际音轨且没有视频轨。只读取本地 MOV/MP4，避免打开外部播放列表。

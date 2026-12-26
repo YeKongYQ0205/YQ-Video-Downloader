@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,32 @@ func stateFile(path string) error {
 		return errors.New("invalid state file")
 	}
 	return nil
+}
+
+// Check the opened file before allocating. Read one extra byte so a record
+// that shrinks or grows during the read cannot be accepted as a snapshot.
+// Directory scans may reuse scratch, other readers pass nil.
+func readStateBytes(name string, limit int64, scratch []byte) ([]byte, error) {
+	if err := stateFile(name); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 1 || info.Size() > limit || !privateTransferHandle(f) {
+		return nil, errors.New("invalid state file")
+	}
+	n := int(info.Size())
+	if cap(scratch) < n+1 {
+		scratch = make([]byte, n+1)
+	}
+	if got, err := io.ReadFull(f, scratch[:n+1]); got != n || err != io.ErrUnexpectedEOF {
+		return nil, errors.New("incomplete or changing state file")
+	}
+	return scratch[:n], nil
 }
 
 // A hard link looks like a regular file. Only a private file may be

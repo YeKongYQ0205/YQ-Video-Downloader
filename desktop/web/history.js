@@ -143,7 +143,7 @@ function initLocalHistory() {
   }
   function enter(first=false) {
     if (model.pending) return;
-    liveUI.leave();
+    liveUI.leave();searches.leave();
     closeMenu();
     rememberScroll();
     show('batchPane',false);

@@ -171,6 +171,23 @@ test('同尺寸规格保留编码、帧率与音频差异，选中指定编码�
   assert.equal(c.choice(item,'720','H.265'),3);
   assert.deepEqual(c.submission(p).request.formats,{1:3});
 });
+test('单项选档与菜单同步，补齐大小时保持原宽度和独立音轨',()=>{
+  const c=new Catalog('variants');
+  const base={ext:'MP4',height:1080,width:1920,codec:'H.264',fps:30,video:{}};
+  const options=[{height:1080},base,{...base,width:1440,size:300},{...base,video:null,size:400},
+    {...base,size:500},{height:720,codec:'AV1',size:100}];
+  const item={link:1,status:'resolved',preferred:1,preselected:true,options};
+  c.update({id:c.id,phase:'results',quality:'best',items:[item]});
+  assert.deepEqual(qualityNumbers(options),[5,5,3,4,5,6]);
+  assert.equal(c.choice(item,'best'),5);
+  assert.equal(c.choice(item,'720'),6);
+  assert.equal(c.choice(item,'best','H.265'),0);
+  c.choices.set(1,2);
+  assert.deepEqual(c.statusRequest(preferences(),1).formats,{1:5});
+  assert.deepEqual(c.submission(preferences()).request.formats,{1:5});
+  c.update({id:c.id,phase:'resolved',items:[{...item,options:[base,{...base,size:600}]}]});
+  assert.deepEqual(c.submission(preferences()).request.formats,{1:2});
+});
 test('画质菜单保留原编码，编码菜单只列本档实际规格，提交仍用原选项号',()=>{
   const {formatMenus}=require('../web/model.js');
   const base={ext:'MP4',height:1080,codec:'H.264',fps:30,size:4000};
@@ -187,6 +204,17 @@ test('画质菜单保留原编码，编码菜单只列本档实际规格，提�
   c.choices.set(1,menus.qualities[1].number);
   assert.deepEqual(c.submission(preferences()).request.formats,{1:5});
   assert.deepEqual(formatMenus(options,5).variants.map(q=>q.number),[4,5]);
+});
+test('音轨和画质列表有空位时，菜单和单项选择仍保留原始编号',()=>{
+  const {audioMenu,formatMenus}=require('../web/model.js');
+  const tracks=[{audioCodec:'AAC'},,{audioCodec:'AAC'},,{}];
+  assert.deepEqual(audioMenu(tracks).map(x=>x.label),['AAC · 音轨 1',,'AAC · 音轨 3',,'音轨 5']);
+  const options=[,{height:1080,size:4096},,{height:1080,size:8192,codec:'AV1'}];
+  assert.deepEqual(qualityNumbers(options),[,4,,4]);
+  assert.deepEqual(formatMenus(options,2).qualities.map(q=>q.number),[4]);
+  const c=new Catalog('sparse');
+  c.choices.set(1,2);
+  assert.equal(c.choice({link:1,options},'best'),4);
 });
 test('重复格式、竖屏和缺失的首选编码不会产生虚构的选项',()=>{
   const {formatMenus}=require('../web/model.js');
@@ -433,6 +461,8 @@ test('可视化命名保留分隔文字，示例随画质、编码和模式变�
   assert.equal(namingPreview('',{mode:'extras',cover:true}),'夏日.cover.jpg');
   assert.equal(namingPreview('',{mode:'extras',subtitles:['en']}),'夏日.en.srt');
   assert.deepEqual(nameParts('第{集号}集 - {标题}{作者}'),['第','{集号}','集 - ','{标题}','{作者}']);
+  assert.deepEqual(nameParts(''),[]);
+  assert.deepEqual(nameParts('{标题}{未知字段}{标题}'),['{标题}','{未知字段}','{标题}']);
   assert.equal(nameParts(naming).join(''),naming);
   assert.equal(namingPreview('{标题} [{画质} {编码}]',preferences({quality:'720',codec:'H.265'})),'夏日 [720P H.265].mp4');
   assert.equal(namingPreview('{画质} {编码} {音质}',preferences({mode:'extras',cover:true})),'附件 附件 附件');
@@ -806,6 +836,58 @@ test('离线使用说明保留可切换的简短章节，按钮和实际行为�
   assert.match(sections.get('常见问题'),/验证/);
   assert.match(sections.get('安装、更新与退出'),/启动.*托盘图标.*退出/);
   assert.doesNotMatch(guide,/带回首页|移除记录|移除所选|首页右上角的「保存位置」|首选画质不可用时/);
+});
+
+test('补偿轮和手动重试保留已成功的规格和音轨，不重复提交或改动未选项',()=>{
+  const c=new Catalog('repair'), p=preferences({quality:'720',autoResolve:true});
+  c.update({id:c.id,phase:'results',items:[1,2,3].map(link=>({link,status:'pending',preselected:link!==3}))});
+  assert.deepEqual(c.autoResolution(p).selected,[1,2]);
+  c.update({id:c.id,phase:'resolving',total:2,completed:0,attempt:1});
+  const good={link:1,status:'resolved',options:[{height:720},{height:480}],audioTracks:[{audioRate:128},{audioRate:64}]};
+  c.update({id:c.id,phase:'resolving',total:2,completed:1,items:[good]});
+  c.choices.set(1,2);
+  c.audioChoices.set(1,2);
+  c.update({id:c.id,phase:'resolving',total:2,completed:1,attempt:2});
+  assert.equal(c.retryRound,1);
+  assert.equal(c.items[0],good);
+  const retry={link:2,status:'error',biliAccess:'guest',preferred:1,options:[{height:720}],audioTracks:[{audioRate:128}]};
+  c.update({id:c.id,phase:'resolved',total:2,completed:2,quality:'720',items:[retry]});
+  assert.equal(c.retryRound,0);
+  assert.equal(c.autoResolution(p),null);
+  assert.deepEqual(c.manualResolution(p).selected,[2]);
+  c.update({id:c.id,phase:'resolving',total:1,completed:0,attempt:1});
+  for (const key of ['biliAccess','options','audioTracks','preferred','resolvedQuality']) assert.equal(Object.hasOwn(retry,key),false);
+  assert.equal(c.items[0].options[1].height,480);
+  assert.equal(c.items[0].audioTracks[1].audioRate,64);
+  c.update({id:c.id,phase:'resolved',total:1,completed:1,items:[{link:2,status:'resolved'}]});
+  assert.equal(c.choices.get(1),2);
+  assert.equal(c.audioChoices.get(1),2);
+  assert.equal(c.items[0],good);
+  assert.equal(c.items[2].status,'pending');
+  assert.deepEqual(c.manualResolution(p).selected,[1,2]);
+});
+
+test('停止补偿后只继续未完成的项目，不会重新清空已成功的选项',()=>{
+  const c=new Catalog('stopped'),p=preferences();
+  c.update({id:c.id,phase:'results',items:[1,2].map(link=>({link,status:'pending',preselected:true}))});
+  c.manualResolution(p);
+  c.update({id:c.id,phase:'resolving',attempt:1});
+  c.update({id:c.id,phase:'resolving',items:[{link:1,status:'resolved'}]});
+  c.update({id:c.id,phase:'resolving',attempt:2});
+  c.update({id:c.id,phase:'results'});
+  assert.equal(c.retryRound,0);
+  assert.deepEqual(c.manualResolution(p).selected,[2]);
+  c.selected.delete(2);
+  assert.deepEqual(c.manualResolution(p).selected,[1]);
+});
+
+test('手动重试也处理新勾选的待解析项，切换账号后可重新核验全部所选项',()=>{
+  const c=new Catalog('mix'),p=preferences();
+  c.update({id:c.id,phase:'results',items:['resolved','pending','error','error'].map((status,i)=>
+    ({link:i+1,status,preselected:i<3}))});
+  assert.deepEqual(c.manualResolution(p).selected,[2,3]);
+  c.accountChanged();
+  assert.deepEqual(c.manualResolution(p).selected,[1,2,3]);
 });
 
 test('自动解析只处理范围内的待解析项，保持勾选，失败和已解析项目不会反复请求',()=>{

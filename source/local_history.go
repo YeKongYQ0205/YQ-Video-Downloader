@@ -54,16 +54,16 @@ var errRecordGone = errors.New("记录已变化，请刷新历史记录后重试
 var errNoPage = errors.New("这条记录未保存可复用的原作品链接。请从首页输入作品编号或链接。")
 var errHistoryRead = errors.New("无法读取本地下载历史。原记录仍然保留，请检查数据目录。")
 
-func (e historyEntry) row() historyRow {
-	d := e.Details
+func (e *historyEntry) row() historyRow {
+	d, dir := &e.Details, e.dir()
 	state, reason := e.fileState()
 	r := historyRow{Record: e.recordID(), Title: d.Title, Author: d.Author, Platform: d.Platform, Number: d.identifiers(), Date: e.CompletedAt,
-		Path: filepath.Join(e.dir(), e.File.Name), Size: e.File.Size, Type: cmp.Or(e.Mode, "video"),
+		Path: filepath.Join(dir, e.File.Name), Size: e.File.Size, Type: cmp.Or(e.Mode, "video"),
 		Height: e.File.Height, Codec: e.File.Codec, Audio: d.Audio, CanSearch: d.Page != "",
 		CanRelink: e.File.Hash != "" && e.Mode != "extras" && e.Mode != "note", episodeState: episodeState{state, reason}}
 	if e.Mode == "note" {
 		r.ImageCount = len(e.Pictures)
-		r.Path, r.Size, r.CanRelink = e.dir(), 0, false
+		r.Path, r.Size, r.CanRelink = dir, 0, false
 		for _, image := range e.Pictures {
 			r.Size += image.Size
 		}
@@ -77,7 +77,7 @@ func (e historyEntry) row() historyRow {
 			continue
 		}
 		if state == "saved" {
-			if got, err := sidecarInfo(e.dir(), kind, f.Name); err == nil && f.matches(got) {
+			if got, err := sidecarInfo(dir, kind, f.Name); err == nil && f.matches(got) {
 				r.Extras = append(r.Extras, kind)
 			}
 		}
@@ -93,50 +93,46 @@ func (e historyEntry) row() historyRow {
 	return r
 }
 
-func (f historyFilter) predicate() (func(historyEntry) bool, error) {
+func (f historyFilter) predicate() (func(*historySnapshot, int) bool, error) {
 	bad := errors.New("请检查筛选条件和完成日期的起止顺序。")
 	query := strings.ToLower(strings.TrimSpace(f.Query))
 	if len(query) > 1024 || len(f.Platform) > 512 || !slices.Contains([]string{"", "video", "audio", "extras", "live", "note"}, f.Type) {
 		return nil, bad
 	}
-	var start, end int64
-	for _, s := range []struct {
-		date string
-		to   bool
-	}{{f.From, false}, {f.To, true}} {
-		if s.date == "" {
-			continue
+	// 日期按本地日历计算。结束边界是所选日期次日的零点。
+	bound := func(date string, days int) (int64, error) {
+		if date == "" {
+			return 0, nil
 		}
-		day, err := time.ParseInLocation(time.DateOnly, s.date, time.Local)
-		if err != nil {
-			return nil, bad
-		}
-		if s.to {
-			end = day.AddDate(0, 0, 1).UnixMilli()
-		} else {
-			start = day.UnixMilli()
-		}
+		day, err := time.ParseInLocation(time.DateOnly, date, time.Local)
+		return day.AddDate(0, 0, days).UnixMilli(), err
 	}
-	if f.From != "" && f.To != "" && start >= end {
+	start, fromErr := bound(f.From, 0)
+	end, toErr := bound(f.To, 1)
+	if fromErr != nil || toErr != nil || f.From != "" && f.To != "" && start >= end {
 		return nil, bad
 	}
-	return func(e historyEntry) bool {
-		d := e.Details
-		if f.Type != "" && cmp.Or(e.Mode, "video") != f.Type || f.Platform != "" && f.Platform != cmp.Or(d.Platform, "未知") {
-			return false
-		}
-		if f.From != "" || f.To != "" {
-			if e.CompletedAt == 0 || f.From != "" && e.CompletedAt < start || f.To != "" && e.CompletedAt >= end {
-				return false
-			}
-		}
-		if query == "" {
-			return true
-		}
-		// A legacy filename is useful for finding a receipt, but is never
-		// shown as a guessed title, author or work ID.
-		return strings.Contains(strings.ToLower(strings.Join([]string{d.Title, d.Author, d.identifiers(), e.File.Name}, "\n")), query)
+	return func(s *historySnapshot, i int) bool {
+		e := &s.rows[i]
+		return (f.Type == "" || f.Type == cmp.Or(e.Mode, "video")) &&
+			(f.Platform == "" || f.Platform == cmp.Or(e.Details.Platform, "未知")) &&
+			(f.From == "" || e.CompletedAt != 0 && e.CompletedAt >= start) &&
+			(f.To == "" || e.CompletedAt != 0 && e.CompletedAt < end) &&
+			(query == "" || strings.Contains(s.searchText(i), query))
 	}, nil
+}
+
+// Only index the sanitized display fields. File availability is checked afresh.
+func (s *historySnapshot) searchText(i int) string {
+	s.searchOnce.Do(func() {
+		s.text = make([]string, len(s.rows))
+		for j := range s.rows {
+			e := &s.rows[j]
+			d := &e.Details
+			s.text[j] = strings.ToLower(strings.Join([]string{d.Title, d.Author, d.identifiers(), e.File.Name}, "\n"))
+		}
+	})
+	return s.text[i]
 }
 
 func (h downloadHistory) list(filter historyFilter, number int) (*historyPage, error) {
@@ -144,32 +140,36 @@ func (h downloadHistory) list(filter historyFilter, number int) (*historyPage, e
 	if err != nil {
 		return nil, err
 	}
-	entries, err := h.read()
+	s, err := h.snapshot()
 	if err != nil {
 		return nil, errHistoryRead
 	}
-	page := &historyPage{Total: len(entries), Rows: []historyRow{}, Platforms: []string{}}
+	page := &historyPage{Total: len(s.rows), Platforms: []string{}}
 	platforms := map[string]bool{}
-	filtered := entries[:0]
-	for _, e := range entries {
+	filtered := make([]*historyEntry, 0, len(s.rows))
+	for i := range s.rows {
+		e := &s.rows[i]
 		platform := cmp.Or(e.Details.Platform, "未知")
 		if !platforms[platform] {
 			platforms[platform] = true
 			page.Platforms = append(page.Platforms, platform)
 		}
-		if matches(e) {
+		if matches(s, i) {
 			filtered = append(filtered, e)
 		}
 	}
 	slices.Sort(page.Platforms)
-	slices.SortStableFunc(filtered, func(a, b historyEntry) int { return cmp.Compare(b.CompletedAt, a.CompletedAt) })
+	slices.SortStableFunc(filtered, func(a, b *historyEntry) int { return cmp.Compare(b.CompletedAt, a.CompletedAt) })
 	page.Count = len(filtered)
 	page.Pages = max(1, (page.Count+historyPageSize-1)/historyPageSize)
 	page.Page = min(max(1, number), page.Pages)
 	start := (page.Page - 1) * historyPageSize
-	for _, entry := range filtered[start:min(start+historyPageSize, page.Count)] {
-		page.Rows = append(page.Rows, entry.row())
-	}
+	visible := filtered[start:min(start+historyPageSize, page.Count)]
+	page.Rows = make([]historyRow, len(visible))
+	// 只核对当前页。磁盘检查可以并行，每条记录仍写回原来的位置。
+	runProbes(context.Background(), len(visible), 2, func(i int) {
+		page.Rows[i] = visible[i].row()
+	})
 	return page, nil
 }
 
@@ -177,13 +177,13 @@ func (h downloadHistory) find(record string) (historyEntry, error) {
 	if !validTrackDigest(record) {
 		return historyEntry{}, errRecordGone
 	}
-	entries, err := h.read()
+	s, err := h.snapshot()
 	if err != nil {
 		return historyEntry{}, errHistoryRead
 	}
-	for _, e := range entries {
-		if e.recordID() == record {
-			return e, nil
+	for i := range s.rows {
+		if s.rows[i].recordID() == record {
+			return s.rows[i].clone(), nil
 		}
 	}
 	return historyEntry{}, errRecordGone
@@ -195,7 +195,7 @@ func (h downloadHistory) forget(req request) error {
 	if !req.Confirmed || len(req.Records) == 0 || len(req.Records) > maxHistory {
 		return errors.New("请先确认要移除的历史记录。")
 	}
-	ids := map[string]bool{}
+	ids := make(map[string]bool, len(req.Records))
 	for _, id := range req.Records {
 		if !validTrackDigest(id) || ids[id] {
 			return errRecordGone
@@ -203,14 +203,14 @@ func (h downloadHistory) forget(req request) error {
 		ids[id] = true
 	}
 	return h.update(func(rows []historyEntry) ([]historyEntry, error) {
-		keep := rows[:0]
-		for _, e := range rows {
-			id := e.recordID()
+		keep := make([]historyEntry, 0, len(rows))
+		for i := range rows {
+			id := rows[i].recordID()
 			if _, ok := ids[id]; ok {
 				ids[id] = false
 				continue
 			}
-			keep = append(keep, e)
+			keep = append(keep, rows[i])
 		}
 		for _, missing := range ids {
 			if missing {
@@ -232,9 +232,12 @@ func (h downloadHistory) revise(before historyEntry, change func(*historyEntry))
 			if e.dir() != before.dir() || e.File != before.File || e.Key != before.Key {
 				return nil, errRecordGone
 			}
-			e.Receipt = id
-			change(e)
-			return entries, nil
+			updated := e.clone()
+			updated.Receipt = id
+			change(&updated)
+			next := slices.Clone(entries)
+			next[i] = updated.clone()
+			return next, h.validate(next[i : i+1])
 		}
 		return nil, errRecordGone
 	})

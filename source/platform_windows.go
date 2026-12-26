@@ -25,7 +25,9 @@ func defaultDownloadRoot(preferred, fallback string) string {
 }
 
 func dirs() (locations, error) {
-	downloads, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, 0)
+	// Only resolve the configured path here. A missing or offline legacy
+	// Downloads folder must not prevent starting with another destination.
+	downloads, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DONT_VERIFY)
 	if err != nil {
 		return locations{}, err
 	}

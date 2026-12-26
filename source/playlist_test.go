@@ -36,6 +36,46 @@ func TestFlatPlaylist(t *testing.T) {
 	}
 }
 
+func TestPrepareBatchKeepsExistingSlotState(t *testing.T) {
+	p, _ := parallelFixture(t)
+	const first = "https://media.example/a.mp4"
+	const last = "https://media.example/b.mp4"
+	job := newTask([]string{first, first, last})
+	job.Concurrency = 2
+	job.Removed = []bool{false, true, false}
+	job.Paused = []bool{true, false, true}
+	job.Failures = []string{"", "", "未传完"}
+	dir, err := p.createBatch(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removing a duplicate before expansion must not make its successor
+	// inherit the removal, or change the slot owning the last failure.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	events := make(chan event, 16)
+	go prepareBatch(ctx, dir, job, events)
+	for {
+		select {
+		case e := <-events:
+			if e.end == nil {
+				t.Error("started a paused or removed item")
+				cancel()
+				continue
+			}
+			got, err := dir.load()
+			if err != nil || !got.Expanded || !slices.Equal(got.URLs, job.URLs) ||
+				!slices.Equal(got.Paused, job.Paused) || !slices.Equal(got.Removed, job.Removed) ||
+				!slices.Equal(got.Failures, job.Failures) || !slices.Equal(e.end.URLs, job.URLs) {
+				t.Error("input order or recoverable slot state lost", err)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
 func TestExpandMixedLinks(t *testing.T) {
 	const page = "https://a.test/profile?page=4&order=new"
 	const link = "https://a.test/clip.MP4?page=3"

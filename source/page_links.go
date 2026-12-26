@@ -129,9 +129,16 @@ func readPageLinks(r io.Reader, page *url.URL) inspection {
 
 // Do not append unrelated recommendations to lists found by the extractor.
 // When a flat listing lacks titles, only enrich exact URL matches.
-func pageLinks(ctx context.Context, raw string, original inspection) inspection {
+func pageLinks(ctx context.Context, raw string, original inspection) (result inspection) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	// Stopping an optional title lookup must not discard rows the extractor
+	// already validated. The normal timeout and shutdown paths are unchanged.
+	defer func() {
+		if context.Cause(ctx) == errSearchStopped && len(result.rows) > 0 {
+			result.partial = true
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return original

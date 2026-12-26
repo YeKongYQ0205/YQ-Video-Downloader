@@ -7,7 +7,7 @@ function initDouyin() {
   const valid=id=>typeof id==='string' && /^[1-9]\d{0,19}$/.test(id);
   const library=$('dyLibrary'), basket=new Map();
   const tabs={author:'dyAuthorTab',mix:'dyMixTab',favorite:'dyFavoritesTab',like:'dyLikesTab'};
-  let groups=[], tab='basket', group=0, page=0, selected=new Set(), pendingBasket=null;
+  let groups=[], tab='basket', group=0, page=0, selected=new Set();
   const pageSize=12;
   let reading=0, resultTab='', reason='', overflow=null;
   const reasons={
@@ -181,12 +181,6 @@ function initDouyin() {
     overflow=ids.size?{scope:current.scope,index:current.index,ids}:null;
     renderList(false);
   };
-  function searchBasket() {
-    if (!pendingBasket) return false;
-    const urls=pendingBasket;pendingBasket=null;
-    run('search',{urls,fromBasket:true,concurrency:prefs.concurrency});
-    return true;
-  }
   $('dySearch').onclick=()=>{
     const urls=[...basket.values()].filter(r=>selected.has(r.id)).map(r=>'https://www.douyin.com/'+r.kind+'/'+r.id);
     if (!urls.length || model.pending) return;
@@ -194,17 +188,10 @@ function initDouyin() {
     dyTabs.park();
     library.close();
     if (model.side) side(false);
-    const id=model.catalog?.id;
-    const start=()=>{
-      if (model.pending || !prefs.douyinAccess || id!==model.catalog?.id) return;
-      pendingBasket=urls;
-      if (id) run('edit',{id});else searchBasket();
-    };
-    if (id) ask('basketReplace','打开暂存篮作品？','现有检索结果会关闭，首页输入、暂存篮和下载任务都会保留。','检索作品',start);
-    else start();
+    if (prefs.douyinAccess) searches.add({urls,fromBasket:true});
   };
   function reset() {
-    basket.clear();cancelRead();pendingBasket=null;selected.clear();syncBasket();
+    basket.clear();cancelRead();selected.clear();syncBasket();
     library.close();$('dyRows').replaceChildren();$('dyGroup').replaceChildren();text('dyHint','');
   }
   function receive(s) {
@@ -242,5 +229,5 @@ function initDouyin() {
     }
     return true;
   }
-  return {roomID,receive,reset,searchBasket,cancelRead};
+  return {roomID,receive,reset,cancelRead};
 }

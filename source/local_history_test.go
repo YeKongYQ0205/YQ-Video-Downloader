@@ -38,11 +38,20 @@ func TestConcurrentHistoryReadsDuringCompletions(t *testing.T) {
 			}
 		})
 	}
-	for range 4 {
+	for worker := range 4 {
 		wg.Go(func() {
 			<-start
-			for range 100 {
-				if _, err := h.read(); err != nil {
+			for i := range 100 {
+				var err error
+				switch worker {
+				case 0:
+					_, err = h.read()
+				case 1:
+					_, err = h.byKey([]string{"", "audio"}[i%2])
+				default:
+					_, err = h.list(historyFilter{Query: "不存在的作者"}, 1)
+				}
+				if err != nil {
 					t.Error("reading a snapshot", err)
 					return
 				}
@@ -148,6 +157,18 @@ func TestHistoryReadsIsolateEditsAndNoticeSameSizeReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkAuthor := func(want string) {
+		t.Helper()
+		page, err := h.list(historyFilter{Query: want}, 1)
+		if err != nil || page.Count != 1 || page.Rows[0].Author != want {
+			t.Fatal("stale search results", err)
+		}
+		index, err := h.byKey("")
+		if err != nil || len(index[entry.Key]) != 1 || index[entry.Key][0].Details.Author != want {
+			t.Fatal("stale media index", err)
+		}
+	}
+	checkAuthor("小林")
 	entry.Details.Author = "小陈"
 	if err := saveJSON(h.path, []historyEntry{entry}); err != nil {
 		t.Fatal(err)
@@ -155,15 +176,74 @@ func TestHistoryReadsIsolateEditsAndNoticeSameSizeReplacement(t *testing.T) {
 	if err := os.Chtimes(h.path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
+	checkAuthor("小陈")
 	if got := read(); got.Details.Author != "小陈" || got.Extras["cover"].Size != 123 {
 		t.Fatal("stale history after replacement")
 	}
 	entry.Key = strings.Repeat("0", 64)
+	if h.add([]historyEntry{entry}) == nil || read().Key == entry.Key {
+		t.Fatal("invalid addition changed existing history")
+	}
 	if err := saveJSON(h.path, []historyEntry{entry}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.read(); err == nil {
 		t.Fatal("unvalidated replacement was accepted")
+	}
+}
+
+func TestHistoryLookupSurvivesEditsAndInvalidatesIndexes(t *testing.T) {
+	p, job, _, _ := exampleEdition(t)
+	h := p.history()
+	entries, err := h.read()
+	if err != nil || len(entries) != 1 {
+		t.Fatal("fixture", err)
+	}
+	e := entries[0]
+	e.Extras = sidecarFiles{"cover": {Name: "cover.png", Size: 123}}
+	if err := h.add([]historyEntry{e}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(query string, count int) {
+		t.Helper()
+		page, err := h.list(historyFilter{Query: query}, 1)
+		if err != nil || page.Count != count {
+			t.Fatalf("query %q: expected %d matches, got %v, %v", query, count, page, err)
+		}
+	}
+	check("小林", 1)
+	previous, err := h.byKey("")
+	if err != nil || len(previous[e.Key]) != 1 {
+		t.Fatal("missing video", err)
+	}
+	if audio, err := h.byKey("audio"); err != nil || len(audio) != 0 {
+		t.Fatal("matched a video in audio mode", err)
+	}
+	if video, err := h.byKey(""); err != nil || len(video[e.Key]) != 1 || len(previous[e.Key]) != 1 {
+		t.Fatal("mode change invalidated a video lookup", err)
+	}
+	found, err := h.find(e.recordID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(found.Extras, "cover")
+	if err := h.revise(e, func(row *historyEntry) {
+		row.Details.Author = "小陈"
+		row.Extras["cover"] = savedOutput{Name: "cover.png", Size: 456}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if before := previous[e.Key][0]; before.Details.Author != "小林" || before.Extras["cover"].Size != 123 {
+		t.Fatal("a pending lookup saw a later change")
+	}
+	check("小林", 0)
+	check("小陈", 1)
+	if err := h.forget(request{Records: []string{e.recordID()}, Confirmed: true}); err != nil {
+		t.Fatal(err)
+	}
+	check("小陈", 0)
+	if got, err := h.duplicates(job, []int{1}); err != nil || len(got) != 0 {
+		t.Fatal("removed receipt still participates in duplicate detection", err)
 	}
 }
 
@@ -305,6 +385,11 @@ func TestRemovedHistoryDoesNotReturnWhenAnotherItemFinishes(t *testing.T) {
 	}
 }
 
+func originalPage(raw string) string {
+	page, _ := pageDetails(raw, webURL(raw))
+	return page
+}
+
 func TestHistorySafeSourcesAndPageLimit(t *testing.T) {
 	for _, s := range []string{"file:///c:/bad.exe", "https://u:p@example.org/test", "https://example.org/watch?token=abc", "https://example.org/view#secret", "https://example.org/live?expires=40"} {
 		if originalPage(s) != "" {
@@ -320,6 +405,9 @@ func TestHistorySafeSourcesAndPageLimit(t *testing.T) {
 	for i := range historyPageSize + 2 {
 		e := rows[0]
 		e.Receipt = fmt.Sprintf("%064x", i+1)
+		if i%2 == 0 {
+			e.File.Name = "missing.mp4"
+		}
 		rows = append(rows, e)
 	}
 	if saveJSON(h.path, rows) != nil {
@@ -328,5 +416,20 @@ func TestHistorySafeSourcesAndPageLimit(t *testing.T) {
 	page, err := h.list(historyFilter{}, 9999)
 	if err != nil || page.Page != 2 || len(page.Rows) != 3 {
 		t.Fatal("page", page.Page, len(page.Rows), err)
+	}
+	first, err := h.list(historyFilter{}, 1)
+	if err != nil || len(first.Rows) != historyPageSize {
+		t.Fatal("first page", err)
+	}
+	// Equal completion times retain the original order across both pages,
+	// even when saved and missing files finish their checks out of order.
+	for i, row := range append(first.Rows, page.Rows...) {
+		want := "saved"
+		if i%2 == 1 {
+			want = "missing"
+		}
+		if row.Record != rows[i].recordID() || row.State != want {
+			t.Fatal("history row moved or took another file's state", i, row.State)
+		}
 	}
 }

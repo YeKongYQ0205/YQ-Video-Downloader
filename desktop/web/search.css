@@ -1,0 +1,88 @@
+/* 沿用首页原有的四个快捷入口，检索和下载各自显示摘要。 */
+#searchNotice{width:fit-content;max-width:100%;margin:clamp(14px,3.2vh,30px) auto 0;
+  justify-content:center;gap:9px;flex-wrap:wrap;color:var(--body);font-variant-numeric:tabular-nums}
+#searchNotice>svg{color:var(--muted)}
+#searchNotice:not([hidden])~:is(#dyResume,#batchNotice){margin-top:10px}
+#searchSummary{overflow-wrap:anywhere}
+#search{overflow:auto}
+#searchStatus,#searchHint{max-width:min(100%,540px);overflow-wrap:anywhere}
+#searching .row{gap:10px;flex-wrap:wrap;justify-content:center}
+#searchProgress{flex:none}
+#restoredHint,#searchFeedback{font-size:13px}
+#searchHeading:focus{outline:none}
+#searchCount:empty{display:none}
+#searchTotals{margin-right:auto;font-variant-numeric:tabular-nums}
+#searchList{min-height:0;overscroll-behavior:contain}
+#searchList:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+#searchList>h3{background:var(--inset);color:var(--body);font-size:13px;padding:8px 16px}
+#searchList>h3:not([hidden]){border-bottom:1px solid var(--edge)}
+#searchJobs:not(:empty)+h3{border-top:1px solid var(--edge)}
+#searchEmpty{padding:clamp(18px,5vh,50px) 16px;text-align:center}
+.searchRow{padding:12px 16px;display:flex;align-items:center;gap:12px}
+.searchRow+.searchRow{border-top:1px solid var(--edge)}
+.searchInfo{min-width:0;flex:1}
+.searchInfo strong{display:block;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.searchInfo p{font-size:13px;margin-top:3px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.searchInfo progress{margin-top:7px;width:min(100%,260px);display:block}
+.searchRow .actions,.searchRow button,#searchPages button{gap:7px}
+.searchRow button,#searchPages button,#searchRefresh{padding-inline:10px;height:32px;font-size:13px}
+.searchRow[data-phase=failed] p,#searchLimitMessage.invalid,#searchFeedback.invalid{color:var(--bad)}
+#searchPages{justify-content:center}
+#searchRetention>div:first-child{min-width:0}
+#searchRetention>.row{flex:none;gap:8px}
+#searchRetention p{display:block;overflow-wrap:anywhere}
+#searchLimit{width:80px;height:36px;padding:0 7px 0 10px;background:var(--surface);border:1px solid var(--line);
+  border-radius:8px;font-variant-numeric:tabular-nums}
+#searchLimit[aria-invalid=true]{border-color:var(--bad)}
+#generalOptions .option{padding-block:clamp(10px,calc(3.4vh - 9px),29px)}
+@media(max-width:745px){
+  #transfers .rail{overflow-x:auto;gap:4px;padding-inline:9px}
+  #transfers .rail>button{gap:5px;padding-inline:7px}
+  #transfers .rail>button svg{display:none}
+  #transfers #batchBrowser{min-width:80px}
+  #searchTotals{font-size:13px}
+}
+@media(max-width:660px){
+  #transfers .rail{gap:2px;padding-inline:6px}
+  #transfers .rail>button{padding-inline:5px;gap:3px}
+  #transfers .rail button[aria-pressed] span{margin-left:1px}
+}
+@media(max-width:590px){
+  #transfers .rail:has(#batchBrowser:not([hidden])) :is(#searchCount,#liveCount){display:none}
+  #searchPane>.row{gap:6px;flex-wrap:wrap}
+  #searchHeading{font-size:16px}
+  .searchRow{padding:10px 12px;gap:6px;flex-wrap:wrap}
+  .searchInfo{flex-basis:100%}
+  #searchRetention{flex-wrap:wrap}
+  #searchNotice{column-gap:7px;row-gap:4px;font-size:13px}
+}
+@media(max-width:520px){
+  #transfers .rail:has(#batchBrowser:not([hidden])) button[aria-pressed] span{display:none}
+}
+@media(max-height:660px){
+  #searchNotice{margin-top:9px}
+  #searchNotice:not([hidden])~:is(#dyResume,#batchNotice){margin-top:5px}
+  .home:has(#searchNotice:not([hidden])) .shortcuts{margin-top:12px}
+  #searchList>h3{padding-block:5px}
+  .searchRow{padding-block:9px}
+}
+@media(max-height:525px){
+  #compose:has(#searchNotice:not([hidden])){padding-block:6px 10px}
+  .home:has(#searchNotice:not([hidden])) .wordmark{font-size:25px;margin-bottom:10px}
+  #searchNotice{margin-top:5px}
+}
+@media(max-height:490px){
+  #compose:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])){padding-block:4px 6px}
+  .home:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])) .wordmark{font-size:23px;margin-bottom:7px}
+  .home:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])) .shortcuts{margin-top:8px}
+  #searchNotice:not([hidden])~#dyResume{padding-block:5px;margin-top:4px}
+  #searchNotice:not([hidden])~#dyResume #dyThumb{width:60px}
+}
+@media(max-width:660px){
+  #searchNotice{gap:5px;font-size:13px}
+  #searchNotice button.link{padding-inline:6px}
+  #searchNotice:has(#searchLatest:not([hidden]))>svg{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  #searching .spinner,#searchNotice button,.searchRow button{animation:none;transition:none}
+}

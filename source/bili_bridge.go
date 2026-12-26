@@ -21,6 +21,7 @@ type biliQuery struct {
 
 type biliResult struct {
 	Access      string
+	Issue       resolveIssue `json:"issue,omitempty"`
 	Preview     bool
 	Unavailable bool
 	Protected   bool
@@ -178,7 +179,7 @@ func (b *browserBridge) ask(ctx context.Context, q view, limit time.Duration) re
 func (b *browserBridge) play(ctx context.Context, q biliQuery) biliResult {
 	r := b.ask(ctx, view{Status: "bili", Bili: &q}, 30*time.Second)
 	if r.Bili == nil {
-		return biliResult{Access: "error"}
+		return biliResult{Access: "error", Issue: issueTimeout}
 	}
 	return *r.Bili
 }
@@ -186,7 +187,7 @@ func (b *browserBridge) play(ctx context.Context, q biliQuery) biliResult {
 func (b *browserBridge) douyin(ctx context.Context, q douyinQuery) douyinResult {
 	r := b.ask(ctx, view{Status: "douyin", Douyin: &q}, 90*time.Second)
 	if r.Douyin == nil {
-		return douyinResult{State: "error"}
+		return douyinResult{State: "timeout"}
 	}
 	return *r.Douyin
 }

@@ -4,10 +4,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,18 +87,16 @@ func validPicture(f savedOutput, index int) bool {
 // Keep the old budget for existing tasks. For larger albums allow space for
 // the actual slots without reading an arbitrarily large file into memory.
 func readPictureReceipt(path string, count int) ([]savedOutput, error) {
-	f, err := os.Open(path)
+	limit := max(128<<10, count*128)
+	raw, err := readStateBytes(path, int64(limit), nil)
 	if os.IsNotExist(err) {
 		return make([]savedOutput, count), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	limit := max(128<<10, count*128)
-	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	var files []savedOutput
-	if err != nil || len(raw) > limit || json.Unmarshal(raw, &files) != nil || len(files) != count {
+	files, err := decodeStateList[savedOutput](raw, count)
+	if err != nil || len(files) != count {
 		return nil, errOutputConflict
 	}
 	return files, nil
@@ -108,7 +104,7 @@ func readPictureReceipt(path string, count int) ([]savedOutput, error) {
 
 func (p locations) albumFiles(t task, i int) ([]savedOutput, []int, error) {
 	d := t.details(i)
-	if d.ImageCount < 1 || d.ImageCount > dyMaxImages || p.ownedParts(t.ID) != nil || stateFile(p.receipt(i)) != nil {
+	if d.ImageCount < 1 || d.ImageCount > dyMaxImages || p.ownedParts(t.ID) != nil {
 		return nil, nil, errOutputConflict
 	}
 	dir := p.itemDir(t, i)

@@ -51,6 +51,19 @@ namespace YQDesktop
         {
             AddTask(Path.Combine(root, "active"));
             if (settings) AddFile(Path.Combine(root, ProfilePaths.StartupTheme));
+            // The retention preference belongs to the saved lists. Clearing
+            // general preferences alone must not prune lists on the next run.
+            string searches = Path.Combine(root, "search-results");
+            if (Exists(searches))
+            {
+                foreach (string file in Directory.EnumerateFiles(searches))
+                {
+                    string name = Path.GetFileName(file);
+                    if (Regex.IsMatch(name, @"\A(?:settings|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})\.json(?:\.tmp)?\z") &&
+                        (history || name.EndsWith(".tmp", StringComparison.Ordinal))) AddFile(file);
+                }
+                folders.Add(searches);
+            }
             string batches = Path.Combine(root, "batches");
             if (Exists(batches))
             {

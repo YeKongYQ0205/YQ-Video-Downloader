@@ -227,7 +227,7 @@ func dyPictureComplete(ctx context.Context, f *os.File, ext string, size int64) 
 	case "webp":
 		return dyWebPChunks(ctx, f, 0, size)
 	case "avif":
-		return dyAVIFBoxes(ctx, f, size)
+		return completeMediaBoxes(ctx, f, size, true)
 	default:
 		return false
 	}
@@ -368,38 +368,4 @@ func dyAVIFBrand(input *bufio.Reader) bool {
 		}
 	}
 	return false
-}
-
-func dyAVIFBoxes(ctx context.Context, f *os.File, size int64) bool {
-	var h [16]byte
-	var metadata, media bool
-	for pos := int64(0); pos < size; {
-		if _, err := f.ReadAt(h[:8], pos); err != nil || ctx.Err() != nil {
-			return false
-		}
-		left := uint64(size - pos)
-		n, minSize := uint64(binary.BigEndian.Uint32(h[:4])), uint64(8)
-		switch n {
-		case 0:
-			n = left
-		case 1:
-			if _, err := f.ReadAt(h[8:], pos+8); err != nil {
-				return false
-			}
-			n, minSize = binary.BigEndian.Uint64(h[8:]), 16
-		}
-		if n < minSize || n > left {
-			return false
-		}
-		switch string(h[4:8]) {
-		case "meta":
-			metadata = metadata || n > minSize+4
-		case "moov":
-			metadata = metadata || n > minSize
-		case "mdat":
-			media = media || n > minSize
-		}
-		pos += int64(n)
-	}
-	return metadata && media
 }

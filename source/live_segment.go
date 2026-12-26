@@ -60,6 +60,7 @@ func (s *liveCapture) seal(parent context.Context, src string) string {
 	e := historyEntry{ID: s.job.ID, Root: s.job.Root, Key: s.job.historyKey(0), Mode: "live", File: info,
 		CompletedAt: time.Now().UnixMilli(), Receipt: fmt.Sprintf("%x", receipt),
 		Details: mediaDetails{Page: s.job.URLs[0], Platform: s.room.platform, Title: fmt.Sprintf("%s · 第 %d 段", s.state.Title, s.parts), Author: s.state.Author, Audio: audio}}
+	e.Details = e.Details.forHistory(e.Details.Page)
 	e.Volume, _ = diskNumber(dir)
 	if info.Hash == "" {
 		s.warning = " 分段已保存，但未能完成文件摘要校验。"

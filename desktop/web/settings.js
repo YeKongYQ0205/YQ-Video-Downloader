@@ -323,7 +323,7 @@ function initSettings() {
       prefs.resolveScope==='all'?'检索后自动解析所有可选项目，包括筛选隐藏的项目。保留当前勾选，可随时停止。':
       '自动解析已勾选的待解析项目。之后勾选的项目会接着解析，可随时停止。');
     text('repeatHint',policyHelp[prefs.repeatPolicy||'ask']);
-    text('closeHint',prefs.closeAction==='tray'?'隐藏后继续下载，右键点击托盘图标可退出。':'正在下载时，退出前会先询问。');
+    text('closeHint',prefs.closeAction==='tray'?'隐藏后继续检索、下载和录制，右键点击托盘图标可退出。':'有检索、下载或录制任务时，退出前会先询问。');
     text('audioHint',prefs.audioQuality==='best'?'优先无损或高码率音轨，解析后可逐项改选。':
       '优先选择最接近 '+prefs.audioQuality+' kbps 的独立音轨。手选优先，混流沿用原声。');
     $('outputHint').classList.toggle('invalid',requireAttachment);
@@ -343,6 +343,7 @@ function initSettings() {
     for (const box of languages) box.checked=value.subtitleLanguages.includes(box.value);
   }
   function load() {
+    searches.loadSettings();
     fillMedia(prefs);
     for (const radio of [...themes,...closeActions]) radio.checked=radio.value===prefs[radio.name];
     for (const id of ['notify','autoResolve']) $(id).checked=prefs[id];

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,14 +51,45 @@ var avNumber = regexp.MustCompile(`^av[1-9][0-9]{0,15}$`)
 var seasonNumber = regexp.MustCompile(`^ss[1-9][0-9]{0,14}$`)
 var ytPageQuery = regexp.MustCompile(`^v=[0-9A-Za-z_-]{11}$`)
 
-func originalPage(raw string) string {
-	page, _ := pageDetails(raw)
-	return page
+// Search and download history must both check the decoded path. Some
+// providers put temporary credentials in path components instead of a query.
+const mediaCredential = `(?:cookie|auth|authorization|(?:access[_-]?)?token|signature|sign|session(?:id)?|sessdata|password|(?:api|access)[_-]?key)`
+
+var mediaTextPattern = regexp.MustCompile(`(?i)https?://|\bbearer\s+|` + mediaCredential + `\s*[:=]|\?\S+=`)
+var credentialSegment = regexp.MustCompile(`(?i)/` + mediaCredential + `/`)
+
+func sensitiveMediaText(s string) bool {
+	// Every branch of mediaTextPattern requires ':', '=' or \s. Skip the
+	// full expression for plain labels in large saved search results.
+	return strings.ContainsAny(s, ":= \t\n\f\r") && mediaTextPattern.MatchString(s)
+}
+
+// History labels may legitimately contain public links and words such as
+// "Design:". Only hide credential fields, signed links and embedded user info.
+var privateHistoryLabel = regexp.MustCompile(`(?i)\bbearer\s+|(?:^|[^a-z0-9])` + mediaCredential + `\s*[:=]|\?\S+=|https?://[^/\s]+@|/` + mediaCredential + `/`)
+
+func sensitiveMediaPath(path string) bool {
+	return credentialSegment.MatchString(path) || sensitiveMediaText(path)
+}
+
+func (d mediaDetails) forHistory(raw string) mediaDetails {
+	// A fallback title can be the last path segment, even if pageDetails
+	// already discarded the URL because of a query. Keep the identity digest.
+	if u := webURL(raw); u != nil && sensitiveMediaPath(u.Path) {
+		d.Page, d.Title, d.Author = "", "临时链接", ""
+		return d
+	}
+	if privateHistoryLabel.MatchString(d.Title) {
+		d.Title = "未命名作品"
+	}
+	if privateHistoryLabel.MatchString(d.Author) {
+		d.Author = ""
+	}
+	return d
 }
 
 // Identify the platform even if the original query cannot be saved.
-func pageDetails(raw string) (string, string) {
-	u := webURL(raw)
+func pageDetails(raw string, u *url.URL) (string, string) {
 	if u == nil {
 		return "", ""
 	}
@@ -110,7 +143,7 @@ func (c candidate) details(choice formatOption) mediaDetails {
 	d := mediaDetails{Title: cleanTitle(row.Title), Author: cleanTitle(row.Author),
 		ImageCount: row.ImageCount, AlbumDigest: row.albumDigest,
 		Index: target.index, CID: target.cid, Audio: audioDescription(choice)}
-	d.Page, d.Platform = pageDetails(target.url)
+	d.Page, d.Platform = pageDetails(target.url, webURL(target.url))
 	if work := row.work; work != nil {
 		d.Alias, d.Total = work.alias, work.total
 		if seasonNumber.MatchString(work.id) {
@@ -120,28 +153,42 @@ func (c candidate) details(choice formatOption) mediaDetails {
 	return d
 }
 
+func (d mediaDetails) target() videoTarget {
+	return videoTarget{url: d.Page, index: d.Index, cid: d.CID}
+}
+
+// Receipts have an independent key. A search card only has its own metadata.
 func (d mediaDetails) valid(key string) bool {
-	if d.ImageCount != 0 || d.AlbumDigest != "" {
-		kind, _ := douyinTarget(d.Page)
-		if kind != "note" || d.ImageCount < 1 || d.ImageCount > dyMaxImages || !validTrackDigest(d.AlbumDigest) {
-			return false
-		}
-	}
+	_, ok := d.checkedPage()
+	return ok && (d.Page == "" || d.target().historyKey() == key)
+}
+
+// A valid legacy receipt may have no reusable page. Return the URL we actually
+// checked so restored cards never need to parse or trust a second target.
+func (d mediaDetails) checkedPage() (*url.URL, bool) {
 	if d.Total < 0 || d.Total > 1000000 || d.CID < 0 || d.CID > maxBiliCID || d.Index < 0 || d.Index > maxExpandedLinks ||
 		len(d.Title) > 2048 || len(d.Author) > 2048 || len(d.Platform) > 512 || len(d.Audio) > 128 ||
 		d.Alias != "" && !avNumber.MatchString(d.Alias) || d.Season != "" && !seasonNumber.MatchString(d.Season) {
-		return false
+		return nil, false
 	}
-	return d.Page == "" || originalPage(d.Page) == d.Page && historyKey(d.Page, d.Index, d.CID) == key
+	if d.Page == "" {
+		return nil, d.ImageCount == 0 && d.AlbumDigest == ""
+	}
+	u := webURL(d.Page)
+	if d.ImageCount != 0 || d.AlbumDigest != "" {
+		kind, _ := douyinURLTarget(u)
+		if kind != "note" || d.ImageCount < 1 || d.ImageCount > dyMaxImages || !validTrackDigest(d.AlbumDigest) {
+			return nil, false
+		}
+	}
+	page, _ := pageDetails(d.Page, u)
+	return u, page == d.Page
 }
 
 func (d mediaDetails) workID() string {
 	u := webURL(d.Page)
-	if id := biliURLLiveID(u); id != "" {
+	if id := cmp.Or(biliURLLiveID(u), d.Season); id != "" {
 		return id
-	}
-	if d.Season != "" {
-		return d.Season
 	}
 	if id := biliURLTarget(u); id != "" {
 		return id

@@ -133,6 +133,14 @@ func TestTitleBoundariesAndLiteralTemplateText(t *testing.T) {
 	if got := job.stem(0, 0, ""); got != "{作者}_$1-{作者}_$1-3-小林" {
 		t.Fatal("a replacement was interpreted as a template", got)
 	}
+	// Two long titles share the available width. Keep the short author,
+	// episode number and conflict suffix intact, including on resume.
+	job.Naming = "{标题}-{作者}-{标题}-{集号}"
+	job.Names[0] = nameFields{Title: strings.Repeat("📷", 110), Author: "小林", Episode: "20", Duplicate: 2}
+	part := strings.Repeat("📷", 38) + "…"
+	if got := job.stem(0, 0, ""); got != part+"-小林-"+part+"-20 (2)" {
+		t.Fatal("changed width or suffix of repeated fields", got)
+	}
 }
 
 func TestNamingSanitizeAndParts(t *testing.T) {
@@ -241,6 +249,16 @@ func TestDuplicateSuffixesByName(t *testing.T) {
 	// A resumed checkpoint must still address a file named by the previous version.
 	if json.Unmarshal([]byte(`{"title":"旧版","episode":"2","numbered":true}`), &restored.Names[0]) != nil || restored.stem(0, 0, "") != "旧版 (01)" {
 		t.Fatal("legacy numbered filename changed")
+	}
+}
+
+func TestAdjacentNumberAndTitleCanStillCollide(t *testing.T) {
+	// 10 + "0夏日" and 100 + "夏日" produce the same stem without a separator.
+	job := task{Naming: "{序号}{标题}", Names: make([]nameFields, 100)}
+	job.Names[9].Title, job.Names[99].Title = "0夏日", "夏日"
+	job.disambiguate()
+	if job.stem(9, 0, "") != "100夏日 (1)" || job.stem(99, 0, "") != "100夏日 (2)" {
+		t.Fatal("lost collision protection across a change of digit width")
 	}
 }
 

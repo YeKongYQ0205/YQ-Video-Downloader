@@ -13,6 +13,8 @@ import (
 // 主文件和每个附件独立核对。只在本批次的 parts 中记录单层文件名及其属性。
 type sidecarFiles map[string]savedOutput
 
+const sidecarBytes = 64 << 10
+
 func (t task) wantsExtras() bool { return t.Cover || t.Caption || len(t.Subtitles) > 0 }
 
 func (t task) extras(i int) []string {
@@ -58,16 +60,12 @@ func (p locations) sidecarPath(i int) string {
 }
 
 func (p locations) readSidecars(i int) (sidecarFiles, error) {
-	path := p.sidecarPath(i)
-	if err := stateFile(path); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
+	data, err := readStateBytes(p.sidecarPath(i), sidecarBytes, nil)
 	if os.IsNotExist(err) {
 		return make(sidecarFiles), nil
 	}
 	var files sidecarFiles
-	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &files) != nil || files == nil || len(files) > 6 {
+	if err != nil || json.Unmarshal(data, &files) != nil || files == nil || len(files) > 6 {
 		return nil, errOutputConflict
 	}
 	for kind, f := range files {
@@ -177,7 +175,7 @@ func (p locations) saveExtras(ctx context.Context, t task, i int, v *view, repor
 			return err
 		}
 		files[kind] = info
-		return saveJSON(p.sidecarPath(i), files)
+		return saveBoundedJSON(p.sidecarPath(i), files, sidecarBytes)
 	}
 	msg := fetchAttachments(ctx, p, t, i, stem, needed, record)
 	if ctx.Err() != nil {

@@ -69,14 +69,31 @@ $zip = Join-Path $env:TEMP ('YQ-Light-' + [guid]::NewGuid().ToString('N') + '.zi
 ```
 
 - `-TestUI` 在本机回环地址提供合成媒体，验证检索、画质选择、暂停、恢复、关闭、重启与取消。测试使用独立的用户数据目录。
+- 设置 `$env:YQ_UI_CASE='search'` 后执行 `-TestUI`，可单独运行[后台检索测试](tests/SearchTests.cs)。三次启动共用隔离的 `search-profile`，检查离页、排队、停止、托盘、退出时写入失败及重试、重启后的选择下载、并发数变化、下载确认期间后台完成、缩减保留数量及手动删除。完整桌面测试也会运行这些场景。
 - `-TestUI` 也会在 WebView2 中模拟浏览器拖放，检查链接与虚拟文件同时出现、网页快捷方式、TXT 导入和首页按钮。单测拖放时可在当前 PowerShell 会话设置 `$env:YQ_UI_CASE='drops'`。
 - [LayoutTests.cs](tests/LayoutTests.cs) 仅编入测试程序。在标准及最小窗口中检查作品信息、混合来源、分列选择、详情展开、深浅主题、设置即时生效、列表位置与焦点返回。设置 `$env:YQ_UI_CASE='layout'` 可单测这些操作、50 条链接、跨盘预览、52 项队列翻页及仅重试失败。界面截图保存在测试命令输出的 `test-profile` 目录。
 - `-TestOnline current` 通过实际更新入口核对当前版本。仅在源码版本与线上最新正式版相同时适用。
 - `-TestOnline previous` 在隔离环境中模拟可更新状态，检查真实更新提醒，下载一次完整安装包到隔离缓存，校验后在安装确认窗口返回。
 - 安装版和免安装版共用 `%LOCALAPPDATA%\DSH-Go\VideoBatchDesktop`。确认卸载并通过运行中检查后，[卸载脚本](release/uninstall.iss) 校验并调用[清理程序](release/ClearLogins.cs)。沿用 1.0.3 的文件名以便覆盖升级。清理失败时提示重试或停止卸载。
 - [文件清理](release/UninstallFiles.cs) 自动移除 active 和合法批次目录中的 task.json、写入临时文件、parts 分片和暂存文件，以及更新临时目录内对应版本的缓存文件。仅在目录为空时移除目录，不读取记录中的下载路径。WebView2 的磁盘缓存也会清理。
-- 软件内和 Windows 交互卸载均提供三项默认勾选的清理选项。个人设置包括主界面 WebView2 的本地存储、folder.json 和 startup-theme.txt。下载历史记录包括 history.json 和 recent-folders.json。两个站点的登录信息使用各自 WebView2 配置的 `AllSite` 清理。已下载的成品和用户另存的安装包保留。
+- 软件内和 Windows 交互卸载均提供三项默认勾选的清理选项。个人设置包括主界面 WebView2 的本地存储、folder.json 和 startup-theme.txt。下载历史和检索记录包括 history.json、recent-folders.json、search-results 中格式匹配的批次文件与保留数量设置。两个站点的登录信息使用各自 WebView2 配置的 `AllSite` 清理。已下载的成品和用户另存的安装包保留。
 - 静默卸载始终清理未完成任务和临时文件。三项可选数据分别通过 `/YQCLEARSETTINGS=1`、`/YQCLEARHISTORY=1`、`/YQCLEARLOGINS=1` 明确请求。更换安装位置时向导传入 `/YQMIGRATE=1` 跳过整套清理，另传 `/YQCLEARLOGINS=0` 兼容旧版。只有隔离测试构建包含[模拟登录数据](tests/LoginFixture.cs)的写入和验证逻辑。
+
+## 批量解析与重试
+
+[解析调度](../source/resolution_retry.go)只在精确解析时接管重试。首轮保持原有并发上限。连续两次临时失败后将本批并发减半，最低为 1。连续成功 8 项后逐步恢复，每次增加 1 个名额。遇到明确限流或要求稍后再试的响应时，本批保持降低后的上限。重试轮最多同时处理两项，等待期间不占用检索名额。
+
+[错误分类](../source/resolution_issue.go)使用固定类别和安全提示，网络中断、超时和可识别的临时服务故障才进入下一轮。每轮结束后仅保留需重试的原始目标和行号，按 1、3、5 秒等待。每个目标只计一次最终进度。哔哩哔哩分 P 目录在同一轮内共享，下轮重新查询。重新打开的检索记录仍按原有身份规则核验。普通网页的独立附件读取、初次检索和下载保留原有重试设置。
+
+在隔离环境下设置 `$env:YQ_UI_CASE='resolution'` 后运行 `.\desktop\build.ps1 -TestUI`，可单测网站故障恢复、手动重试、画质和音轨保留、停止等待。引擎测试见 [resolution_retry_test.go](../source/resolution_retry_test.go)。设置 `VB_BIN` 指向本项目的 `native` 目录后，会用随附的提取组件请求本机模拟站点。
+
+## 后台检索
+
+[检索队列](../source/search_queue.go)按提交顺序处理批次。窗口可单独操作一个已打开的结果列表。检索批次与每次打开的列表各有独立编号，避免进度、停止指令和下载确认互相干扰。普通返回只切换页面，停止本批会合并已收到的有效结果并继续下一批。
+
+[检索记录](../source/search_store.go)保存在本机数据目录的 `search-results` 下，每批单独写入。默认保留最近 20 批，范围为 1–200。保存成功后才清理超限批次。打开记录不会触发整批自动解析，提交前按需核对作品与当前权限。检索记录不参与成品查重。
+
+[退出保护](host/SearchExit.cs)先通知引擎暂停派发下一批，再弹出选择。取消或收起到托盘会继续队列。确认退出会撤销排队，等待本批有效条目写入和直播收尾。排队中的原始请求只在当前进程内保留。
 
 ## 单窗口多批次
 
@@ -88,6 +105,8 @@ $zip = Join-Path $env:TEMP ('YQ-Light-' + [guid]::NewGuid().ToString('N') + '.zi
 - [成品移入](../source/named_output_windows.go) 对默认命名和自定义命名都使用本项的 `parts/<编号>/ready`。校验失败的文件在任务目录中改名隔离，重试时可以取得新文件。单项续传的原始分片仍在 `parts` 根目录。批次完成或确认取消后沿用原有临时目录清理流程。
 - [slots.go](../source/slots.go) 在批次间共享 1–8 个下载名额。优先给当前占用名额较少的批次，再按上次获得名额的先后顺序分配。调低上限不会打断正在下载的项目。
 - [batch_store.go](../source/batch_store.go) 从任务目录的 active 和 batches 子目录恢复任务。可从 active/task.json 和 active/parts 恢复单批任务。多批次任务单独使用 `batches/<批次 ID>/task.json` 和对应的 parts。恢复时校验 ID 和路径，跳过异常记录并保留原数据。
+- [storage_windows.go](../source/storage_windows.go) 在分配内存前核对状态文件的大小、类型和链接数。[state_lists.go](../source/state_lists.go) 在解码期间限制任务、检索、历史和成品清单的条数。旧批次已有逐项状态时沿用原输入顺序，避免重新展开列表后把移除或失败标记套到另一项。
+- [历史记录](../source/history.go) 先核对作品标识，再按检索记录使用的规则隐藏可识别的临时凭据。读取旧记录不会主动改写文件。后续保存会使用处理过的元数据，原有文件名、历史标识和查重依据保持不变。
 - 设置 `$env:YQ_UI_CASE='multi'` 后运行 `.\desktop\build.ps1 -TestUI`，可单独检查三批争用两个名额、运行中调整并发数、托盘唤回、独立暂停与取消、重试、重启、续传偏移和文件校验。完整的 `-TestUI` 还会验证抖音和普通视频在不同批次中并行下载。
 
 ## 下载前检查与逐项核验

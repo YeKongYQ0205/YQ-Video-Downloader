@@ -70,9 +70,9 @@ namespace YQDesktop
                 CancelUninstall("确认已失效，请重新开始卸载。");
                 return;
             }
-            if (!Visible || busy || liveBusy || picking || updateOperation != null || exitConfirmed)
+            if (!Visible || busy || liveBusy || SearchBusy || picking || updateOperation != null || exitConfirmed)
             {
-                CancelUninstall("请先暂停下载，并等待当前操作完成。");
+                CancelUninstall(SearchBusy ? "请等待检索和结果保存完成后再卸载。" : "请先暂停下载，并等待当前操作完成。");
                 return;
             }
             string exe = RegisteredUninstaller();
@@ -158,9 +158,9 @@ namespace YQDesktop
                     return true;
                 case "installUpdate":
                     if (!data.TryGetValue("confirmed",out value) || !object.Equals(true,value)) return true;
-                    if (busy || liveBusy || picking || updateOperation != null || exitConfirmed)
+                    if (busy || liveBusy || SearchBusy || picking || updateOperation != null || exitConfirmed)
                     {
-                        MaintenanceWarning("请先暂停下载或等待当前操作完成。");
+                        MaintenanceWarning(SearchBusy ? "请等待检索和结果保存完成后再安装更新。" : "请先暂停下载或等待当前操作完成。");
                         return true;
                     }
                     ReleaseInfo version = available;

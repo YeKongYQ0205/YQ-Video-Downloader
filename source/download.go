@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,19 +26,45 @@ const before = "before_dl:VB:B\t%(playlist_count)s\t%(n_entries)s\t%(title)j\t%(
 
 // archiveCount 按非空行统计某一输入已归档的媒体条数，一个旧版列表输入可产生多个文件。
 func archiveCount(path string) int {
+	n, _ := readArchiveCount(path)
+	return n
+}
+
+// A missing index is normal just after moving a selected file. A partial
+// scan must never be treated as a valid index, even if its prefix matches.
+func readArchiveCount(path string) (int, error) {
+	if err := stateFile(path); err != nil {
+		return 0, err
+	}
 	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	defer f.Close()
+	// A legacy input can have more entries than the current queue limit.
+	// Bound the bytes read, including blank lines, not the old progress.
+	info, err := f.Stat()
+	if err != nil || !privateTransferHandle(f) || info.Size() > maxExpandedLinks*bufio.MaxScanTokenSize {
+		return 0, errOutputConflict
+	}
 	n := 0
-	sc := bufio.NewScanner(f)
+	input := &io.LimitedReader{R: f, N: info.Size() + 1}
+	sc := bufio.NewScanner(input)
 	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) != "" {
+		if len(bytes.TrimSpace(sc.Bytes())) != 0 {
 			n++
 		}
 	}
-	return n
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	if input.N != 1 {
+		return 0, errOutputConflict
+	}
+	return n, nil
 }
 
 // num 统一处理下载器返回的小数、未知标记和异常大值。零表示当前没有可用的测量值。

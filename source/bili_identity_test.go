@@ -164,3 +164,25 @@ func TestBiliSavedIdentityValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectionRequiresCanonicalPageAndMatchingIdentity(t *testing.T) {
+	b := newTask([]string{statusVideo + "?p=1"})
+	b.Expanded, b.Selection, b.CIDs = true, []int{0}, []int64{21}
+	for _, tc := range []struct {
+		page string
+		cid  int64
+		ok   bool
+	}{
+		{statusVideo + "?p=1", 21, true},
+		{statusVideo + "?p=3", 21, true}, // same part after a reorder
+		{statusVideo + "?p=1", 22, false},
+		{statusVideo + "?p=1&token=private", 21, false},
+		{statusVideo + "?p=1", -1, false},
+		{"", 0, true}, // legacy metadata with no page
+	} {
+		b.Details = []mediaDetails{{Page: tc.page, CID: tc.cid}}
+		if b.validSelection() != tc.ok {
+			t.Errorf("page %q with CID %d, want %t", tc.page, tc.cid, tc.ok)
+		}
+	}
+}

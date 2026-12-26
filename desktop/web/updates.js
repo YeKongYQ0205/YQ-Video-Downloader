@@ -57,8 +57,9 @@ function paintUpdates() {
 
 function maintenanceBlock() {
   if (liveUI.state.running) return '请先在「下载管理 → 直播录制」停止录制，等待最后一段保存完成。';
+  if (searches.busy) return '请先在「下载管理 → 检索记录」处理检索队列，等待结果保存完成。';
   if (model.pending || batches.running) return '请先暂停所有正在下载的批次，或等待当前操作完成。';
-  if (model.catalog) return '请先返回编辑页面，保存需要的链接后再继续。';
+  if (['searching','resolving'].includes(model.catalog?.phase)) return '请等待当前检索或解析完成。';
   if (['checking','downloading'].includes(updates.phase)) return '正在检查或下载更新，请稍后再试。';
   return '';
 }
@@ -68,7 +69,11 @@ function requestUpdateInstall() {
   if (reason) return updateWarning(reason);
   const draft=$('links').value.trim() ? '\n输入框里的链接不会保留。' : '';
   const message=updates.installed?'安装向导将更新现有程序，保留视频、设置和未完成的任务。':'安装向导会新建安装版，保留当前免安装版和个人设置。';
-  ask('maintenance','安装 v'+updates.latest+'？',message+draft,'退出并安装',()=>post('installUpdate',{confirmed:true}));
+  ask('maintenance','安装 v'+updates.latest+'？',message+draft,'退出并安装',()=>{
+    const blocked=maintenanceBlock();
+    if (blocked) return updateWarning(blocked);
+    post('installUpdate',{confirmed:true});
+  });
 }
 
 // The manual is the same packaged plain-text document as the portable copy.

@@ -67,7 +67,7 @@ function initDouyinTabs() {
     show('dyResume',exists&&!active);
     (active?page:home).setAttribute('aria-current','page');
     (active?home:page).removeAttribute('aria-current');
-    home.querySelector('span').textContent=active&&model.side?'设置':active&&model.view==='results'?'检索结果':'首页';
+    home.querySelector('span').textContent=active&&model.side?'设置':active&&model.view==='results'?'检索结果':active&&model.view==='search'?'检索进度':'首页';
     clearAdded();
     notify('');
     if (!active && editing()) fitLinks();
@@ -152,8 +152,7 @@ function initDouyinTabs() {
     if (returnHome) {
       returnHome=false;
       if (model.side) side(false);
-      if (model.catalog && !model.pending) run('edit',{id:model.catalog.id});
-      else if (model.view==='transfers') navigate('compose');
+      if (model.view!=='compose' && !model.pending) navigate('compose');
     }
     if (editing() && !document.querySelector('dialog[open]'))
       animate(from,rect($('dyThumb')),false,()=>{});

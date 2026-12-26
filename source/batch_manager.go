@@ -5,6 +5,8 @@ import (
 	"errors"
 )
 
+const maxBatchNumber = 1_000_000_000
+
 // All mutations happen on the engine's command loop. Workers own a copy of
 // their task until the terminal event hands the checkpoint back to the loop.
 type batchJob struct {
@@ -88,11 +90,26 @@ func (m *batchManager) start(t task, reply string) error {
 		return errors.New("duplicate batch")
 	}
 	t.Batch = m.serial + 1
+	if t.Batch > maxBatchNumber {
+		// A restored, valid label at the ceiling must not make subsequent
+		// checkpoints unreadable. Only reuse numbers of absent batches.
+		used := make(map[int]bool, len(m.jobs))
+		for _, other := range m.jobs {
+			used[other.task.Batch] = true
+		}
+		t.Batch = 1
+		for used[t.Batch] {
+			t.Batch++
+		}
+		if t.Batch > maxBatchNumber {
+			return errors.New("no available batch number")
+		}
+	}
 	dir, err := m.base.createBatch(t)
 	if err != nil {
 		return err
 	}
-	m.serial = t.Batch
+	m.serial = max(m.serial, t.Batch)
 	b := &batchJob{savedBatch: savedBatch{dir, t}}
 	m.jobs[t.ID] = b
 	m.launch(b, reply)
@@ -223,6 +240,9 @@ func (m *batchManager) command(req request) {
 			note("图片序号已失效，请重新核对。")
 		case remove && !req.Confirmed:
 			note("请先确认要删除的下载项。")
+		case b.cancel != nil && b.state.queue == nil && !b.task.Expanded && b.task.Concurrency > 1 && !b.task.hasItemState():
+			// The next snapshot may refer to different URLs at these positions.
+			note("正在确认列表顺序，请在下载项显示后重试。")
 		case b.cancel != nil:
 			select {
 			case b.task.controls <- itemControl{Link: req.Link, Pause: action == "pauseItem", Remove: remove, Picture: req.Picture}:

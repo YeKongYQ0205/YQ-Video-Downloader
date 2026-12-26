@@ -30,10 +30,13 @@ type candidate struct {
 
 // inspection 表示一个输入的结果。preselect 标记单集链接的原始目标，行号要等合并后才确定。
 type inspection struct {
-	rows       []candidate
-	warning    string
-	preselect  videoTarget // 输入明确指定的单集，整季或普通视频留空。
-	collection *collectionView
+	issue       resolveIssue
+	retryDouyin *douyinQuery
+	partial     bool // 仅在主动停止普通列表检索时交还已校验的条目。
+	rows        []candidate
+	warning     string
+	preselect   videoTarget // 输入明确指定的单集，整季或普通视频留空。
+	collection  *collectionView
 }
 
 // probeMetadata 对应下载器按字段输出的 JSON。只接收构建卡片和可用格式所需的字段。
@@ -68,10 +71,16 @@ func entryArgs(index int) []string {
 }
 
 // probeArgs 为检索和解析配置只读探测，网址从标准输入读取，两种模式均不保存媒体。
-func probeArgs(fields string, flat bool) []string {
+func probeArgs(ctx context.Context, fields string, flat bool) []string {
+	// The catalog owns the retry budget for precise resolution. Do not
+	// multiply its attempts with hidden retries inside each extractor run.
+	retries := "1"
+	if ctx.Value(resolutionPassKey{}) != nil {
+		retries = "0"
+	}
 	args := []string{
 		"--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--simulate",
-		"--encoding", "utf-8", "--socket-timeout", "12", "--extractor-retries", "1", "--retries", "1",
+		"--encoding", "utf-8", "--socket-timeout", "12", "--extractor-retries", retries, "--retries", retries,
 		"--add-header", "Accept-Language: zh-CN,zh;q=0.9", "--print", fields, "--batch-file", "-",
 	}
 	// 多读一条用于区分刚好达到结果上限和列表已被截断。
@@ -82,12 +91,15 @@ func probeArgs(fields string, flat bool) []string {
 }
 
 // metadataArgs 浅层检索只需要列表信息，精确解析才要求下载器列出可选音视频格式。
-func metadataArgs(target videoTarget, flat bool, quality string) []string {
+func metadataArgs(ctx context.Context, target videoTarget, flat bool, quality string) []string {
 	fields := "%(.{_type,id,url,webpage_url,playlist_index,playlist_count,n_entries,playlist_webpage_url,playlist_title,series,episode_number,title,uploader,channel,release_date,upload_date,thumbnail,duration_string,duration,ext,protocol,height,filesize,filesize_approx,vcodec,format_id})j\t%(thumbnails.-1.url)j"
-	if !flat {
+	if flat {
+		// 单页播放器仅在确认只有一个格式时核对媒体路径。浅检只取格式编号。
+		fields += "\t%(formats.:.{format_id})j"
+	} else {
 		fields += "\t%(formats.:.{format_id,ext,width,height,fps,tbr,abr,vbr,vcodec,acodec,language,filesize,filesize_approx,has_drm})j"
 	}
-	args := append(probeArgs(fields, flat), "--color", "never", "--no-warnings")
+	args := append(probeArgs(ctx, fields, flat), "--color", "never", "--no-warnings")
 	if flat {
 		return args
 	}
@@ -147,6 +159,13 @@ func metadataRow(line string, source videoTarget, flat bool) (candidate, bool) {
 	}
 	// 优先使用可解码的标题。备用 ID 不得像网址或查询串，避免把请求参数当成标题。
 	item := fallbackItem(target)
+	item.sourceID = searchSourceID(data.ID, target, data.URL)
+	if flat && target.index == 0 && item.sourceID.Player != "" {
+		var choices []mediaFormat
+		if data.Index > 0 || json.Unmarshal([]byte(formats), &choices) != nil || len(choices) != 1 || choices[0].ID == "" {
+			item.sourceID.Player = ""
+		}
+	}
 	item.Series = cleanTitle(cmp.Or(data.Series, data.PlaylistTitle))
 	item.Author = cleanTitle(cmp.Or(data.Uploader, data.Channel))
 	for _, rawDate := range []string{data.Released, data.Uploaded} {
@@ -220,40 +239,48 @@ const resolveWarning = "无法解析此视频，请检查链接或稍后重试�
 
 // mediaHeaders 在提取器未给出大小时探测普通视频文件。只请求响应头，不带登录信息，
 // 不跟随重定向。分段播放清单的长度代表清单文件本身，不能当作整段视频的大小。
-func mediaHeaders(ctx context.Context, raw, source string) (int64, bool) {
+func mediaHeaders(ctx context.Context, raw, source string) (int64, bool, resolveIssue) {
 	u := webURL(raw)
 	if u == nil || raw == source {
-		return 0, false
+		return 0, false, ""
 	}
 	// 直接输入的 MP3 / M4A 和视频一样可以按响应头预估。页面发现仍限定视频。
 	ext := strings.ToLower(path.Ext(u.Path))
 	audio := source == "" && (ext == ".mp3" || ext == ".m4a")
 	if !audio && !videoFile(ext) {
-		return 0, false
+		return 0, false, ""
 	}
 	// 由页面发现的媒体只探测同协议、同主机和端口的地址。直接输入的文件无需比较来源。
 	if source != "" {
 		page, err := url.Parse(source)
 		if err != nil || page.Scheme != u.Scheme || !strings.EqualFold(page.Host, u.Host) {
-			return 0, false
+			return 0, false, ""
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, raw, nil)
 	if err != nil {
-		return 0, false
+		return 0, false, ""
 	}
 	resp, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
-		return 0, false
+		return 0, false, ""
 	}
 	defer resp.Body.Close()
+	// HEAD may be unsupported, so normally allow the extractor to try GET.
+	// Respect explicit backpressure before launching a second request.
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return 0, false, issueLimited
+	}
+	if resp.StatusCode >= 400 && resp.Header.Get("Retry-After") != "" {
+		return 0, false, issueLater
+	}
 	kind := strings.ToLower(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK || !(strings.HasPrefix(kind, "video/") || audio && strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "application/octet-stream")) {
-		return 0, false
+		return 0, false, ""
 	}
-	return max(0, resp.ContentLength), true
+	return max(0, resp.ContentLength), true, ""
 }
 
 // inspect 是检索与解析的共同入口。两者均不创建下载目录、恢复记录或下载归档。
@@ -283,7 +310,7 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 		}
 		plan := biliResolve(ctx, target, quality, false)
 		if plan.item.Status == "error" {
-			return inspection{warning: plan.item.Message}
+			return inspection{warning: plan.item.Message, issue: plan.issue}
 		}
 		return inspection{rows: []candidate{{target: target, item: plan.item}}}
 	}
@@ -296,7 +323,9 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 		}
 	} else if target.index == 0 {
 		// 普通文件能通过响应头确认时直接返回，减少启动外部程序的次数。
-		if size, ok := mediaHeaders(ctx, target.url, ""); ok {
+		if size, ok, issue := mediaHeaders(ctx, target.url, ""); issue != "" {
+			return inspection{warning: issue.Error(), issue: issue}
+		} else if ok {
 			item := fallbackItem(target)
 			item.Size, item.Status, item.direct = size, "resolved", true
 			return inspection{rows: []candidate{{target: target, item: item}}}
@@ -304,7 +333,7 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := downloader(p, metadataArgs(target, flat, quality))
+	cmd := downloader(p, metadataArgs(ctx, target, flat, quality))
 	cmd.Stdin = strings.NewReader(target.url + "\n")
 	out, stop, err := p.startDownloader(ctx, cmd, true)
 	if err != nil {
@@ -323,7 +352,12 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 		// 输出中还夹有工具启动提示和错误行，只有符合预期结构的 JSON 才参加条目解析。
 		if strings.HasPrefix(line, "ERROR:") {
 			unsupported = unsupported || strings.Contains(strings.ToLower(line), "unsupported url")
-			result.warning = reason(line, failure)
+			if flat {
+				result.warning = reason(line, failure)
+			} else if result.warning == "" || result.issue.temporary() {
+				// An explicit rejection must survive a subsequent network error.
+				result.warning, result.issue = websiteFailure(line, failure)
+			}
 			continue
 		}
 		if !strings.HasPrefix(line, "{") {
@@ -342,7 +376,9 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 		}
 		row, ok := metadataRow(line, target, flat)
 		if !ok {
-			result.warning = failure
+			if result.warning == "" {
+				result.warning = failure
+			}
 			continue
 		}
 		if flat && row.target.url != target.url && row.needsTitle() {
@@ -353,7 +389,7 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 			var info struct{ URL string }
 			raw, _, _ := strings.Cut(line, "\t")
 			if json.Unmarshal([]byte(raw), &info) == nil {
-				row.item.Size, _ = mediaHeaders(ctx, info.URL, target.url)
+				row.item.Size, _, _ = mediaHeaders(ctx, info.URL, target.url)
 				if i := row.item.Preferred; i > 0 && row.item.Size > 0 {
 					opt := &row.item.Options[i-1]
 					opt.Size, opt.Estimated = row.item.Size, false
@@ -367,6 +403,17 @@ func inspect(ctx context.Context, p locations, target videoTarget, flat bool, qu
 	}
 	err = cmd.Wait()
 	if ctx.Err() != nil {
+		// 保留用户主动停止前已逐行校验的条目。超时、断线和精确解析仍失败。
+		if flat && context.Cause(ctx) == errSearchStopped && len(result.rows) > 0 {
+			result.partial = true
+			return result
+		}
+		if !flat {
+			if result.warning != "" && !result.issue.temporary() {
+				return inspection{warning: result.warning}
+			}
+			return inspection{warning: issueTimeout.Error(), issue: issueTimeout}
+		}
 		return inspection{warning: "检索或解析超时，请重试。"}
 	}
 	if err != nil || sc.Err() != nil || len(result.rows) == 0 {

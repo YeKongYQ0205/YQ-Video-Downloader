@@ -231,11 +231,14 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 			}
 			// 分块传输可能没有 Content-Length。确认区间末尾后才写入最后一块，
 			// 以免下一轮仅凭分片长度把超长响应误认作完整文件。
-			if end > 0 && offset == end && readErr == nil {
-				if _, err := input.Peek(1); err != io.EOF {
+			if end > 0 && offset == end {
+				// Read 也可能同时返回末尾数据和传输错误。此时保留上次确认的偏移。
+				if readErr == nil {
+					_, readErr = input.Peek(1)
+				}
+				if readErr != io.EOF {
 					return dyNetwork
 				}
-				readErr = io.EOF
 			}
 			if _, err := file.Write(buf[:n]); err != nil {
 				return dyStorage

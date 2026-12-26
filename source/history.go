@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,22 +27,22 @@ type downloadHistory struct {
 }
 
 type historyEntry struct {
-	Pictures    []savedOutput `json:"pictures,omitempty"`
-	Details     mediaDetails  `json:"details,omitzero"`
-	CompletedAt int64         `json:"completedAt,omitempty"`
-	Directory   string        `json:"directory,omitempty"`
-	Volume      uint32        `json:"volume,omitempty"`
-	Receipt     string        `json:"receipt,omitempty"`
-	Track       string        `json:"track,omitempty"`
-	Codec       string        `json:"codec,omitempty"`
-	AudioID     string        `json:"audioID,omitempty"`
-	Extras      sidecarFiles  `json:"extras,omitempty"`
-	Mode        string        `json:"mode,omitempty"`
-	Key         string        `json:"key"`
-	Work        string        `json:"work,omitempty"`
-	Root        string        `json:"root"`
-	ID          string        `json:"id"`
-	File        savedOutput   `json:"file"`
+	Pictures    historyPictures `json:"pictures,omitempty"`
+	Details     mediaDetails    `json:"details,omitzero"`
+	CompletedAt int64           `json:"completedAt,omitempty"`
+	Directory   string          `json:"directory,omitempty"`
+	Volume      uint32          `json:"volume,omitempty"`
+	Receipt     string          `json:"receipt,omitempty"`
+	Track       string          `json:"track,omitempty"`
+	Codec       string          `json:"codec,omitempty"`
+	AudioID     string          `json:"audioID,omitempty"`
+	Extras      sidecarFiles    `json:"extras,omitempty"`
+	Mode        string          `json:"mode,omitempty"`
+	Key         string          `json:"key"`
+	Work        string          `json:"work,omitempty"`
+	Root        string          `json:"root"`
+	ID          string          `json:"id"`
+	File        savedOutput     `json:"file"`
 }
 
 func (p locations) history() downloadHistory {
@@ -69,10 +70,11 @@ func historyKey(raw string, index int, cid int64) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (t task) historyKey(i int) string {
-	v := t.target(i)
+func (v videoTarget) historyKey() string {
 	return historyKey(v.url, v.index, v.cid)
 }
+
+func (t task) historyKey(i int) string { return t.target(i).historyKey() }
 
 // A submission can have multiple CIDs. Keep only a second digest for the
 // cover badge. Duplicate detection still uses the individual part key.
@@ -95,7 +97,7 @@ func indexSpaceVideos(known map[string]string, rows []candidate) {
 			if len(known) >= maxHistory {
 				clear(known)
 			}
-			known[historyKey(v.url, v.index, v.cid)] = key
+			known[v.historyKey()] = key
 		}
 	}
 }
@@ -103,7 +105,11 @@ func indexSpaceVideos(known map[string]string, rows []candidate) {
 // On Windows an open reader can prevent the temporary file from replacing
 // history.json. All workers and catalog snapshots share one profile. Hold
 // this lock only for receipt access, never while inspecting the media itself.
-var historyAccess sync.Mutex
+var historyAccess struct {
+	sync.Mutex
+	last    *historySnapshot
+	scratch []byte
+}
 
 // 只复用一份已验证的历史。每次仍读取文件并比对内容，移动盘和成品状态另行实时检查。
 // 大图集的历史可达 64 MiB，不让它们常驻内存。
@@ -113,73 +119,72 @@ type historySnapshot struct {
 	path   string
 	digest [sha256.Size]byte
 	rows   []historyEntry
+
+	// 只为用到的查询建索引。切换模式时替换整张表，已发出的查询仍可使用原表。
+	mode       string
+	index      map[string][]*historyEntry
+	searchOnce sync.Once
+	text       []string
 }
 
-var lastHistory historySnapshot // guarded by historyAccess
-
-func (h downloadHistory) read() ([]historyEntry, error) {
+// 快照发布后只读。查询可在锁外排序、搜索和检查成品，写入时另建结果切片。
+func (h downloadHistory) snapshot() (*historySnapshot, error) {
 	historyAccess.Lock()
 	defer historyAccess.Unlock()
-	rows, err := h.readLocked()
-	if err != nil || lastHistory.path != h.path {
-		return rows, err
-	}
-	return cloneHistory(rows), nil
+	return h.readLocked()
 }
 
-// 读者可在锁外排序，写入方也可能保留传入的附件表。两者都不能修改已缓存的内容。
-func cloneHistory(rows []historyEntry) []historyEntry {
-	rows = slices.Clone(rows)
-	for i := range rows {
-		rows[i].Extras = maps.Clone(rows[i].Extras)
-		rows[i].Pictures = slices.Clone(rows[i].Pictures)
-	}
-	return rows
+func (e historyEntry) clone() historyEntry {
+	e.Extras = maps.Clone(e.Extras)
+	e.Pictures = slices.Clone(e.Pictures)
+	return e
 }
 
-func (h downloadHistory) readLocked() ([]historyEntry, error) {
+func (h downloadHistory) readLocked() (*historySnapshot, error) {
 	if h.path == "" {
-		return nil, nil
+		return &historySnapshot{}, nil
 	}
 	if err := h.checkStateRoot(); err != nil {
 		return nil, err
 	}
-	if err := stateFile(h.path); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(h.path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	raw, err := readStateBytes(h.path, historyBytes, historyAccess.scratch)
 	if err != nil {
-		return nil, err
-	}
-	if info.Size() > historyBytes {
+		// A failed read may have left partial data in the reusable buffer.
+		clear(historyAccess.scratch[:cap(historyAccess.scratch)])
+		historyAccess.scratch, historyAccess.last = nil, nil
+		if os.IsNotExist(err) {
+			return &historySnapshot{}, nil
+		}
 		return nil, errors.New(historyWarning)
-	}
-	raw, err := os.ReadFile(h.path)
-	if err != nil {
-		return nil, err
 	}
 	var digest [sha256.Size]byte
 	if len(raw) <= historyCacheBytes {
+		historyAccess.scratch = raw
+		defer clear(raw)
 		digest = sha256.Sum256(raw)
-		if h.path == lastHistory.path && digest == lastHistory.digest {
-			return lastHistory.rows, nil
+		if last := historyAccess.last; last != nil && h.path == last.path && digest == last.digest {
+			return last, nil
 		}
 	}
-	lastHistory = historySnapshot{}
-	var entries []historyEntry
-	if len(raw) > historyBytes || json.Unmarshal(raw, &entries) != nil || entries == nil {
+	historyAccess.last = nil
+	entries, err := decodeStateList[historyEntry](raw, maxHistory)
+	if err != nil || entries == nil {
 		return nil, errors.New(historyWarning)
 	}
 	if err := h.validate(entries); err != nil {
 		return nil, err
 	}
-	if len(raw) <= historyCacheBytes {
-		lastHistory = historySnapshot{h.path, digest, entries}
+	// Verify the original identity before hiding any old temporary links.
+	// Opening the history never changes the user's record on disk.
+	for i := range entries {
+		d := &entries[i].Details
+		*d = d.forHistory(d.Page)
 	}
-	return entries, nil
+	s := &historySnapshot{path: h.path, digest: digest, rows: entries}
+	if len(raw) <= historyCacheBytes {
+		historyAccess.last = s
+	}
+	return s, nil
 }
 
 func (h downloadHistory) validate(entries []historyEntry) error {
@@ -268,16 +273,12 @@ func (f formatOption) trackSpec() trackSpec {
 	if f.selector == "" {
 		return trackSpec{}
 	}
-	h := f.Height
-	if f.Edge > 0 {
-		h = f.Edge
-	}
 	raw, err := json.Marshal([]any{f.selector, f.Width, f.Height, f.Edge, f.Codec, f.FPS, f.AudioCodec, f.AudioRate, f.Language})
 	if err != nil {
 		return trackSpec{}
 	}
 	digest := sha256.Sum256(raw)
-	return trackSpec{Height: h, Digest: hex.EncodeToString(digest[:])}
+	return trackSpec{Height: cmp.Or(max(0, f.Edge), f.Height), Digest: hex.EncodeToString(digest[:])}
 }
 
 func (t task) spec(i int) trackSpec {
@@ -287,7 +288,17 @@ func (t task) spec(i int) trackSpec {
 	return trackSpec{}
 }
 
-func (e historyEntry) compare(t task, i, n, height int, track string) duplicateMatch {
+// 旧记录可能只包含部分字段，只有两边都明确给出的规格才能判定不同。
+func conflictingSpec(a, b string) bool {
+	return a != "" && b != "" && a != b
+}
+
+func (e *historyEntry) differs(height int, codec, audio, track string) bool {
+	return height > 0 && e.File.Height > 0 && height != e.File.Height ||
+		conflictingSpec(codec, e.File.Codec) || conflictingSpec(audio, e.AudioID) || conflictingSpec(track, e.Track)
+}
+
+func (e *historyEntry) compare(t task, i, n, height int, track string) duplicateMatch {
 	m := duplicateMatch{Link: n, Status: "unknown", Height: height, SavedHeight: e.File.Height, Codec: t.expectedCodec(i), SavedCodec: e.File.Codec}
 	switch {
 	case t.album(i):
@@ -304,10 +315,7 @@ func (e historyEntry) compare(t task, i, n, height int, track string) duplicateM
 		} else if track != "" && e.Track != "" {
 			m.Status = "different"
 		}
-	case height > 0 && e.File.Height > 0 && height != e.File.Height,
-		m.Codec != "" && m.SavedCodec != "" && m.Codec != m.SavedCodec,
-		e.AudioID != "" && t.audioID(i) != "" && t.audioID(i) != e.AudioID,
-		e.Track != "" && track != "" && track != e.Track:
+	case e.differs(height, m.Codec, t.audioID(i), track):
 		m.Status = "different"
 	case height > 0 && height == e.File.Height && m.Codec != "" && m.Codec == m.SavedCodec && track != "" && track == e.Track:
 		m.Status = "same"
@@ -316,15 +324,24 @@ func (e historyEntry) compare(t task, i, n, height int, track string) duplicateM
 }
 
 func (h downloadHistory) byKey(mode string) (map[string][]*historyEntry, error) {
-	entries, err := h.read()
-	index := make(map[string][]*historyEntry, len(entries))
-	for i := range entries {
-		e := &entries[i]
+	historyAccess.Lock()
+	defer historyAccess.Unlock()
+	s, err := h.readLocked()
+	if err != nil {
+		return nil, err
+	}
+	if s.index != nil && s.mode == mode {
+		return s.index, nil
+	}
+	index := make(map[string][]*historyEntry, len(s.rows))
+	for i := range s.rows {
+		e := &s.rows[i]
 		if e.Mode == mode || mode == "" && e.Mode == "note" {
 			index[e.Key] = append(index[e.Key], e)
 		}
 	}
-	return index, err
+	s.mode, s.index = mode, index
+	return index, nil
 }
 
 // 成品已移走、被修改或经过重解析点时不再提示，也不自动跳过。
@@ -334,7 +351,7 @@ func (h downloadHistory) checkDuplicates(t task, selected []int) (duplicateRepor
 		return report, nil
 	}
 	byKey, err := h.byKey(t.Mode)
-	if err != nil {
+	if err != nil || len(byKey) == 0 {
 		return report, err
 	}
 	order := slices.Clone(selected)
@@ -347,20 +364,20 @@ func (h downloadHistory) checkDuplicates(t task, selected []int) (duplicateRepor
 		spec := t.spec(i)
 		for _, e := range byKey[t.historyKey(i)] {
 			// 明确选用不同的编码或独立音轨时沿用独立下载行为，旧记录缺字段时交给用户确认。
-			if t.album(i) != (e.Mode == "note") || e.Codec != "" && t.expectedCodec(i) != "" && e.Codec != t.expectedCodec(i) ||
-				e.AudioID != "" && t.audioID(i) != "" && e.AudioID != t.audioID(i) {
+			if t.album(i) != (e.Mode == "note") || conflictingSpec(e.Codec, t.expectedCodec(i)) || conflictingSpec(e.AudioID, t.audioID(i)) {
 				continue
 			}
 			match := e.compare(t, i, n, spec.Height, spec.Digest)
 			if best.Link != 0 && match.Status != "same" {
 				continue
 			}
-			dir := e.dir()
 			if state, _ := e.fileState(); state != "saved" {
 				continue
 			}
-			if missing, err := e.Extras.missing(dir, t.extras(i)); err != nil || len(missing) > 0 {
-				continue
+			if t.wantsExtras() {
+				if missing, err := e.Extras.missing(e.dir(), t.extras(i)); err != nil || len(missing) > 0 {
+					continue
+				}
 			}
 			best, saved = match, e
 			if match.Status == "same" {
@@ -382,6 +399,8 @@ func (h downloadHistory) checkDuplicates(t task, selected []int) (duplicateRepor
 	return report, nil
 }
 
+// readLocked has validated the entire snapshot. Each edit returns a new slice
+// and validates only the receipts it adds or revises. Never mutate the input.
 func (h downloadHistory) update(change func([]historyEntry) ([]historyEntry, error)) error {
 	historyAccess.Lock()
 	defer historyAccess.Unlock()
@@ -389,17 +408,12 @@ func (h downloadHistory) update(change func([]historyEntry) ([]historyEntry, err
 	if err != nil {
 		return err
 	}
-	// 仅写入者持有原始数据。先移出缓存，即使变更或保存失败也不会污染后续读取。
-	lastHistory = historySnapshot{}
-	next, err := change(old)
+	next, err := change(old.rows)
 	if err != nil {
 		return err
 	}
-	if next == nil {
-		next = []historyEntry{}
-	}
-	if err := h.validate(next); err != nil {
-		return err
+	if next == nil || len(next) > maxHistory {
+		return errors.New(historyWarning)
 	}
 	raw, err := boundedJSON(next, historyBytes)
 	if err != nil {
@@ -408,13 +422,14 @@ func (h downloadHistory) update(change func([]historyEntry) ([]historyEntry, err
 	if err := saveStateBytes(h.path, raw); err != nil {
 		return err
 	}
+	historyAccess.last = nil
 	if len(raw) <= historyCacheBytes {
-		lastHistory = historySnapshot{h.path, sha256.Sum256(raw), cloneHistory(next)}
+		historyAccess.last = &historySnapshot{path: h.path, digest: sha256.Sum256(raw), rows: next}
 	}
 	return nil
 }
 
-func (e historyEntry) recordID() string {
+func (e *historyEntry) recordID() string {
 	if e.Receipt != "" {
 		return e.Receipt
 	}
@@ -427,7 +442,7 @@ func (h downloadHistory) capture(t task, i int) (historyEntry, bool) {
 	if t.removed(i) || i < len(t.Recorded) && t.Recorded[i] {
 		return historyEntry{}, false
 	}
-	e := historyEntry{Codec: t.expectedCodec(i), AudioID: t.audioID(i), Key: t.historyKey(i), Root: h.taskRoot(t), ID: t.ID, Mode: t.Mode, Details: t.details(i)}
+	e := historyEntry{Codec: t.expectedCodec(i), AudioID: t.audioID(i), Key: t.historyKey(i), Root: h.taskRoot(t), ID: t.ID, Mode: t.Mode, Details: t.details(i).forHistory(t.URLs[i])}
 	if t.album(i) {
 		pictures, missing, err := h.albumFiles(t, i)
 		if err != nil || len(missing) > 0 || len(pictures) == 0 {
@@ -441,21 +456,15 @@ func (h downloadHistory) capture(t task, i int) (historyEntry, bool) {
 		}
 		e.File = media[0]
 		if t.Mode == "" {
-			e.Work = submissionKey(t.URLs[i])
 			if e.Details.Season != "" {
 				e.Work = workDigest(e.Details.Season)
+			} else {
+				e.Work = submissionKey(t.URLs[i])
 			}
 		}
-		e.Track = t.spec(i).Digest
-		if e.File.Stream != "" {
-			e.Track = e.File.Stream
-		}
-		if e.File.AudioID != "" {
-			e.AudioID = e.File.AudioID
-		}
-		if e.File.Audio != "" {
-			e.Details.Audio = e.File.Audio
-		}
+		e.Track = cmp.Or(e.File.Stream, t.spec(i).Digest)
+		e.AudioID = cmp.Or(e.File.AudioID, e.AudioID)
+		e.Details.Audio = cmp.Or(e.File.Audio, e.Details.Audio)
 	}
 	if t.wantsExtras() {
 		e.Extras, _ = h.readSidecars(i)
@@ -474,21 +483,25 @@ func (h downloadHistory) add(fresh []historyEntry) error {
 	if len(fresh) == 0 {
 		return nil
 	}
+	if err := h.validate(fresh); err != nil {
+		return err
+	}
 	return h.update(func(old []historyEntry) ([]historyEntry, error) {
-		fresh = slices.Grow(fresh, len(old))
+		next := make([]historyEntry, len(fresh), min(maxHistory, len(fresh)+len(old)))
 		ids := make(map[string]bool, len(fresh))
-		for _, e := range fresh {
-			ids[e.recordID()] = true
+		for i := range fresh {
+			ids[fresh[i].recordID()] = true
+			next[i] = fresh[i].clone()
 		}
-		for _, e := range old {
-			if len(fresh) >= maxHistory {
+		for i := range old {
+			if len(next) >= maxHistory {
 				break
 			}
-			if !ids[e.recordID()] {
-				fresh = append(fresh, e)
+			if !ids[old[i].recordID()] {
+				next = append(next, old[i])
 			}
 		}
-		return fresh, nil
+		return next, nil
 	})
 }
 

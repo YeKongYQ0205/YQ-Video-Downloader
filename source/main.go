@@ -24,11 +24,18 @@ const (
 	// Only a gallery reply can carry a long list of individual media URLs.
 	// Ordinary commands and all other page data keep the normal frame limit.
 	maxGalleryFrame  = 2 * 1024 * 1024
+	maxResponseFrame = 2 * 1024 * 1024 // desktop/host/Engine.cs MaxResponse
 	maxExpandedLinks = 1000
 	maxConcurrency   = 8
+	// Covers a full expanded queue including JSON-escaped URLs, title
+	// fields, track selections and per-item recovery information.
+	maxTaskBytes = 96 << 20
 )
 
 type request struct {
+	invalidCommand bool
+	Fresh          bool              `json:"fresh,omitempty"`
+	Limit          int               `json:"limit,omitempty"`
 	FollowSessions map[string]string `json:"followSessions,omitempty"`
 	FollowRun      string            `json:"followRun,omitempty"`
 	FollowPage     *followPage       `json:"followPage,omitempty"`
@@ -79,6 +86,10 @@ type request struct {
 }
 
 type view struct {
+	*SearchQueueView
+	SearchID       string        `json:"searchID,omitempty"`
+	SearchSource   string        `json:"searchSource,omitempty"`
+	Restored       bool          `json:"restored,omitempty"`
 	FollowFailures []followIssue `json:"followFailures,omitempty"`
 	Avatar         string        `json:"avatar,omitempty"`
 	Following      *followUpdate `json:"following,omitempty"`
@@ -125,6 +136,7 @@ type view struct {
 	Custom         bool          `json:"custom,omitempty"`
 	Warning        string        `json:"warning,omitempty"`
 	NeedDouyin     bool          `json:"needDouyin,omitempty"`
+	RetryDouyin    *douyinQuery  `json:"retryDouyin,omitempty"`
 	Title          string        `json:"title,omitempty"`
 	Format         string        `json:"format,omitempty"`
 	Thumbnail      string        `json:"thumbnail,omitempty"`
@@ -172,37 +184,37 @@ type itemControl struct {
 type task struct {
 	Caption                 bool `json:"caption,omitempty"`
 	retryLink, retryPicture int
-	Mode                    string   `json:"mode,omitempty"`
-	Codec                   string   `json:"codec,omitempty"`
-	Cover                   bool     `json:"cover,omitempty"`
-	Subtitles               []string `json:"subtitles,omitempty"`
-	Batch                   int      `json:"batch,omitempty"`
-	ID                      string   `json:"id"`
-	Root                    string   `json:"root,omitempty"`
-	Concurrency             int      `json:"concurrency,omitempty"`
-	Quality                 string   `json:"quality,omitempty"`
-	Notify                  bool     `json:"notify,omitempty"`
-	Expanded                bool     `json:"expanded,omitempty"`
+	Mode                    string            `json:"mode,omitempty"`
+	Codec                   string            `json:"codec,omitempty"`
+	Cover                   bool              `json:"cover,omitempty"`
+	Subtitles               batchList[string] `json:"subtitles,omitempty"`
+	Batch                   int               `json:"batch,omitempty"`
+	ID                      string            `json:"id"`
+	Root                    string            `json:"root,omitempty"`
+	Concurrency             int               `json:"concurrency,omitempty"`
+	Quality                 string            `json:"quality,omitempty"`
+	Notify                  bool              `json:"notify,omitempty"`
+	Expanded                bool              `json:"expanded,omitempty"`
 	// For selected videos, zero denotes a single video URL and a positive
 	// number denotes one specific entry on a multi-video page.
-	Selection      []int          `json:"selection,omitempty"`
-	ChosenCodecs   []string       `json:"chosenCodecs,omitempty"`
-	CIDs           []int64        `json:"cids,omitempty"`
-	FormatIDs      []string       `json:"formatIDs,omitempty"`
-	Specs          []trackSpec    `json:"specs,omitempty"`
-	Estimates      []sizeEstimate `json:"estimates,omitempty"`
-	Naming         string         `json:"naming,omitempty"`
-	PrefixNumber   bool           `json:"prefixNumber,omitempty"`
-	Names          []nameFields   `json:"names,omitempty"`
-	Details        []mediaDetails `json:"details,omitempty"`
-	Recorded       []bool         `json:"recorded,omitempty"`
-	URLs           []string       `json:"urls"`
-	Finished       []bool         `json:"finished"`
-	Paused         []bool         `json:"paused,omitempty"`
-	Removed        []bool         `json:"removed,omitempty"`
-	Failures       []string       `json:"failures,omitempty"`
-	ReceiptVersion int            `json:"receiptVersion,omitempty"`
-	Legacy         bool           `json:"-"`
+	Selection      batchList[int]          `json:"selection,omitempty"`
+	ChosenCodecs   batchList[string]       `json:"chosenCodecs,omitempty"`
+	CIDs           batchList[int64]        `json:"cids,omitempty"`
+	FormatIDs      batchList[string]       `json:"formatIDs,omitempty"`
+	Specs          batchList[trackSpec]    `json:"specs,omitempty"`
+	Estimates      batchList[sizeEstimate] `json:"estimates,omitempty"`
+	Naming         string                  `json:"naming,omitempty"`
+	PrefixNumber   bool                    `json:"prefixNumber,omitempty"`
+	Names          batchList[nameFields]   `json:"names,omitempty"`
+	Details        batchList[mediaDetails] `json:"details,omitempty"`
+	Recorded       batchList[bool]         `json:"recorded,omitempty"`
+	URLs           batchList[string]       `json:"urls"`
+	Finished       batchList[bool]         `json:"finished"`
+	Paused         batchList[bool]         `json:"paused,omitempty"`
+	Removed        batchList[bool]         `json:"removed,omitempty"`
+	Failures       batchList[string]       `json:"failures,omitempty"`
+	ReceiptVersion int                     `json:"receiptVersion,omitempty"`
+	Legacy         bool                    `json:"-"`
 	existing       map[string]bool
 	skipped        []int // 仅在创建批次的回执中用于同步原始勾选项与预览
 	controls       chan itemControl
@@ -257,7 +269,7 @@ func (p locations) save(t task) error {
 	if err := p.checkWork(); err != nil {
 		return err
 	}
-	return saveJSON(filepath.Join(p.work, "task.json"), t)
+	return saveBoundedJSON(filepath.Join(p.work, "task.json"), t, maxTaskBytes)
 }
 
 func saveJSON(name string, value any) error {
@@ -312,11 +324,7 @@ func (p locations) load() (task, error) {
 	if err := p.checkWork(); err != nil {
 		return t, err
 	}
-	file := filepath.Join(p.work, "task.json")
-	if err := stateFile(file); err != nil {
-		return t, err
-	}
-	b, err := os.ReadFile(file)
+	b, err := readStateBytes(filepath.Join(p.work, "task.json"), maxTaskBytes, nil)
 	if err != nil {
 		return t, err
 	}
@@ -328,11 +336,18 @@ func (p locations) load() (task, error) {
 		t.Root = p.legacyRoot
 	}
 	t.Legacy = t.ReceiptVersion == 0
-	if t.ReceiptVersion < 0 || t.ReceiptVersion > 1 || !p.owns(t.ID) || t.Batch < 0 || t.Batch > 1000000000 || !validQueue(t.URLs) ||
+	if t.ReceiptVersion < 0 || t.ReceiptVersion > 1 || !p.owns(t.ID) || t.Batch < 0 || t.Batch > maxBatchNumber || !validQueue(t.URLs) ||
 		len(t.URLs) != len(t.Finished) || (len(t.Paused) != 0 && len(t.Paused) != len(t.URLs)) || !p.safeRoot(p.taskRoot(t)) ||
 		!validOptions(t.Concurrency, t.Quality) || (!t.Expanded && len(t.URLs) > 50) || !t.validSelection() ||
 		(len(t.Removed) != 0 && len(t.Removed) != len(t.URLs)) || !t.validFailures() {
 		return task{}, errors.New("invalid task")
+	}
+	// The scheduler clears a removal if a finished file wins the race.
+	// Never count one slot twice and clean up an unrelated pending slot.
+	for i, removed := range t.Removed {
+		if removed && t.Finished[i] {
+			return task{}, errors.New("conflicting task state")
+		}
 	}
 	return t, nil
 }
@@ -408,7 +423,8 @@ func readMessage(r io.Reader) (request, error) {
 			return request{Action: req.Action, ID: req.ID, Douyin: &douyinResult{State: "error"}}, nil
 		}
 	}
-	if err != nil && strings.HasPrefix(req.Action, "follow") {
+	// Release a pending roster lookup without accepting any partial page.
+	if err != nil && req.Action == "followPage" {
 		return request{Action: req.Action, ID: req.ID, Ticket: req.Ticket, Page: req.Page, Mode: "invalid"}, nil
 	}
 	// Playback metadata comes from a remote service. An unexpected field
@@ -419,7 +435,36 @@ func readMessage(r io.Reader) (request, error) {
 	if req.Action == "biliResult" && req.ID != "" && (err != nil || req.Bili == nil || req.Douyin != nil) {
 		return request{Action: req.Action, ID: req.ID, Bili: &biliResult{Access: "error"}}, nil
 	}
-	return req, err
+	// The whole bounded frame was consumed, so the next header is still
+	// aligned. Keep only reply identifiers, never execute a partial command.
+	if err != nil || req.Action == "" {
+		return request{invalidCommand: true, Action: cleanTitle(req.Action), ID: cleanTitle(req.ID),
+			Record: cleanTitle(req.Record), Ticket: req.Ticket, Mode: cleanTitle(req.Mode)}, nil
+	}
+	return req, nil
+}
+
+// Match the host's acknowledgement types to release pending dialogs and
+// start counters without changing the busy state of other work.
+func (req request) rejection(downloads, recordings int) view {
+	v := view{Status: "note", ID: req.ID, Reply: req.Action, Ticket: req.Ticket,
+		Running: downloads, Message: "请求格式不正确，请检查输入后重试。"}
+	switch {
+	case req.Action == "liveStart":
+		v.Status, v.Running = "liveBatch", recordings
+	case req.Action == "followStart":
+		v.Status, v.Running, v.Mode = "followBatch", recordings, req.Mode
+	case req.Action == "liveChoose":
+		v.Status = "liveFolder"
+	case req.Action == "followChoose":
+		v.Status, v.Record = "followFolder", req.Record
+	case isHistoryAction(req.Action):
+		v.Status, v.Record = "historyResult", req.Record
+	case req.Action == "plan":
+		v.Status, v.Plan = "plan", &downloadPlan{}
+		v.Plan.Block = v.Message
+	}
+	return v
 }
 
 func writeMessage(w io.Writer, v view) error {
@@ -427,10 +472,28 @@ func writeMessage(w io.Writer, v view) error {
 	if err != nil {
 		return err
 	}
+	// The host closes the entire pipe on an oversized response. In
+	// particular, the history platform list spans every page. Reply to the
+	// original ticket with a bounded error and keep other jobs connected.
+	if len(b) > maxResponseFrame {
+		small := view{Status: "note", ID: cleanTitle(v.ID), Reply: cleanTitle(v.Reply), Ticket: v.Ticket,
+			Running: v.Running, Message: "返回内容过大，无法显示，请缩小范围后重试。"}
+		if v.Status == "historyResult" {
+			small.Status, small.Record = v.Status, cleanTitle(v.Record)
+			small.Message = "历史记录内容过大，无法显示本页。已保留原记录。"
+		}
+		b, err = json.Marshal(small)
+		if err != nil {
+			return err
+		}
+	}
 	out := make([]byte, 4+len(b))
 	binary.LittleEndian.PutUint32(out, uint32(len(b)))
 	copy(out[4:], b)
-	_, err = w.Write(out)
+	n, err := w.Write(out)
+	if err == nil && n != len(out) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -446,18 +509,28 @@ func (p locations) batchView(t task, status string) view {
 		Completed: len(finished), Finished: finished, Removed: t.removedCount(), estimates: t.Estimates}
 }
 
+// A paused legacy job can acquire per-input state before its first
+// expansion. Re-indexing it would move removals and retries to other URLs.
+func (t task) hasItemState() bool {
+	return slices.Contains(t.Finished, true) || len(t.Paused) > 0 || len(t.Removed) > 0 ||
+		len(t.Failures) > 0 || len(t.Recorded) > 0 || len(t.Details) > 0
+}
+
 // Freeze the resolved list before starting the first transfer. Its order is
 // part of the checkpoint: each index owns its file prefix and resume archive.
 func prepareBatch(ctx context.Context, p locations, t task, events chan<- event) {
 	if !t.Expanded && t.Concurrency > 1 {
-		urls, err := expandLinks(ctx, p, t.URLs, t.Concurrency)
-		if err != nil || !validQueue(urls) {
-			v := view{ID: t.ID, Folder: p.out(t), Links: len(t.URLs), Message: "列表解析未完成，请重试。"}
-			events <- event{state: v, end: &t}
-			return
-		}
 		resolved := t
-		resolved.URLs, resolved.Finished, resolved.Expanded = urls, make([]bool, len(urls)), true
+		resolved.Expanded = true
+		if !t.hasItemState() {
+			urls, err := expandLinks(ctx, p, t.URLs, t.Concurrency)
+			if err != nil || !validQueue(urls) {
+				v := view{ID: t.ID, Folder: p.out(t), Links: len(t.URLs), Message: "列表解析未完成，请重试。"}
+				events <- event{state: v, end: &t}
+				return
+			}
+			resolved.URLs, resolved.Finished = urls, make([]bool, len(urls))
+		}
 		if err := p.save(resolved); err != nil {
 			v := view{ID: t.ID, Folder: p.out(t), Links: len(t.URLs), Message: "无法保存视频列表，请检查磁盘空间。"}
 			events <- event{state: v, end: &t}
@@ -502,6 +575,9 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 	bridge := newBrowserBridge()
 	client := context.WithValue(ctx, biliSessionKey{}, biliPlay(bridge.play))
 	client = context.WithValue(client, douyinSessionKey{}, douyinPlay(bridge.douyin))
+	// 检索和已保存列表的解析共用探测名额，不占下载名额。
+	probes := newSlots(5)
+	client = context.WithValue(client, probeBudgetKey{}, probes)
 	batches := newBatchManager(p, client, send)
 	defer batches.shutdown()
 	local := newHistoryActions(client, p.history())
@@ -519,6 +595,15 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 	previews := newPreviews()
 	defer close(previews.stop)
 	knownVideos := newWorkIndex()
+	stopLive := func() int {
+		follow.stopping = true
+		follow.cancelReview()
+		follow.close()
+		live.stopAll()
+		return len(live.jobs)
+	}
+	search := newSearchQueue(client, p, &catalog, &knownVideos, send, stopLive)
+	defer search.close()
 	var checkingEpisodes <-chan view
 	var nextEpisodes request
 	startEpisodeCheck := func(req request) <-chan view {
@@ -564,6 +649,7 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 		case <-ctx.Done():
 			return
 		case now := <-pulse.C:
+			search.flushProgress()
 			follow.tick(now.Unix())
 		case rooms := <-follow.lookup:
 			follow.observe(rooms, time.Now().Unix())
@@ -597,6 +683,10 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			}
 		case query := <-bridge.requests:
 			send(query)
+		case update, ok := <-search.updates:
+			search.receive(update, ok)
+		case result := <-search.ioDone:
+			search.finishIO(result, recent)
 		case update := <-catalog.updates:
 			catalog.receive(update, send)
 			if catalog.phase == "results" {
@@ -660,6 +750,10 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 				send(view{Status: "note", ID: req.ID, Reply: action, Running: batches.running, Message: msg})
 			}
 			switch {
+			case search.handle(req, recent):
+				continue
+			case req.invalidCommand:
+				send(req.rejection(batches.running, len(live.jobs)))
 			case action == "followExit" || action == "followAccount" || action == "followPage" || action == "followView" || action == "followEdit" || action == "followStart":
 				follow.handle(req)
 			case action == "liveStart":
@@ -668,10 +762,7 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 				follow.stopped(req.ID)
 				live.requestStop(req.ID)
 			case action == "liveStopAll":
-				follow.stopping = true
-				follow.cancelReview()
-				follow.close()
-				live.stopAll()
+				stopLive()
 			case action == "liveOpen":
 				if path := live.outputs[req.ID]; path != "" {
 					opening.start(p, path, owner, openFolder)
@@ -698,6 +789,7 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 				bridge.receive(req)
 			case action == "limit":
 				batches.pool.configure(req.Concurrency, req.RateKiB)
+				probes.resize(req.Concurrency)
 			case action == "open":
 				folder := root
 				if req.ID != "" {

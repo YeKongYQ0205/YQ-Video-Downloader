@@ -227,7 +227,11 @@ namespace YQDesktop
             try
             {
                 var deadline = Task.Delay(27000);
-                if (await Task.WhenAny(ready, deadline) != ready) return error;
+                if (await Task.WhenAny(ready, deadline) != ready)
+                {
+                    error["issue"] = "timeout";
+                    return error;
+                }
                 var core = await ready;
                 if (disposed || core == null || core.Source != page) return error;
                 var reply = new TaskCompletionSource<Dictionary<string, object>>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -235,6 +239,7 @@ namespace YQDesktop
                 if (spacePath != null) spaceReads.Add(id, spacePath);
                 core.PostWebMessageAsJson(json.Serialize(new { id, query }));
                 if (await Task.WhenAny(reply.Task, deadline) == reply.Task) return await reply.Task;
+                error["issue"] = "timeout";
             }
             catch (Exception) { /* Do not log URLs, response bodies or account data. */ }
             finally { pending.Remove(id); spaceReads.Remove(id); }

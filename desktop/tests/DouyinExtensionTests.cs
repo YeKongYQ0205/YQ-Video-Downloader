@@ -608,8 +608,7 @@ namespace YQDesktop
             if(saved.Contains("from=discard")||saved.Contains("fixture-secret")||saved.Contains("douyincdn")||saved.Contains("bilivideo.com")||saved.Contains("anchor_id")||saved.Contains("jomodns"))throw new Exception("Private URLs persisted");
             await Script("window.requestedRoom=$('historyRows').firstElementChild.entry.platform");
             await HistoryCommand("Replay");
-            await Wait("explicit search required for a past recording","model.confirm?.type==='replaceLive' && $('confirm').open");
-            await ClickUI("#accept");
+            await SwitchEditedSearch();
             await Wait("history rechecks the right platform without starting a recording",
                 "model.catalog?.items.length===1 && model.catalog.items[0].source===window.requestedRoom && model.catalog.items[0].liveID==='321' && !liveUI.state.running && !document.querySelector('.liveFields').hidden");
             await ClickUI("#edit");
@@ -626,6 +625,7 @@ namespace YQDesktop
             if(Environment.GetEnvironmentVariable("YQ_LIVE_STRESS")=="1") await TestManyRecordings();
             if (await Script("!!model.catalog")=="true") await ClickUI("#edit");
             await Wait("ready to import a followed room","editing() && !model.pending");
+            await Script("window.previousLiveResults=model.catalog");
             await ClickUI("#clear");
             await ClickUI("#homeDouyin");
             await ClickUI("#accept");
@@ -643,12 +643,13 @@ namespace YQDesktop
             }");
             await ClickUI("#dyWebLive");
             await Wait("switch during lookup explains the change without importing a stale room",
-                "dyTabs.active && !model.catalog && !liveUI.state.running && $('dyNotice').innerText.includes('直播间已切换') && !$('dyWebLive').disabled");
+                "dyTabs.active && model.catalog===previousLiveResults && !liveUI.state.running && $('dyNotice').innerText.includes('直播间已切换') && !$('dyWebLive').disabled");
             await browser.View.CoreWebView2.ExecuteScriptAsync(@"history.replaceState(null,'','/root/live/765?anchor_id=4321');
                 document.querySelector('video').setAttribute('data-allow-record','false');
                 document.body.insertAdjacentHTML('beforeend','<div role=dialog style=""width:300px;height:50px"">禁止录屏，发送弹幕请先登录</div>')");
             for(int i=0;i<30 && !browser.Matches("765","live");i++) await Task.Delay(50);
             await ClickUI("#dyWebLive");
+            await SwitchEditedSearch();
             await Wait("recommended room replaces old followed room without starting recording",
                 "model.catalog?.phase==='results' && model.catalog.items.length===1 && model.catalog.items[0].liveID==='765' && !liveUI.state.running");
             await Wait("one recommended room is selected with recording settings open",

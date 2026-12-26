@@ -12,9 +12,11 @@ import (
 
 // 使用字面量替换，不把用户模板交给命令解释器或下载器。空模板保留旧版命名。
 var nameToken = regexp.MustCompile(`\{(?:剧名|集号|标题|画质|编码|序号|作者|发布日期|来源|音质)\}`)
+var numberedPrefix = regexp.MustCompile(`^\{序号\}(?:$|[^0-9{])`)
 
 const invalidFilename = `\/:*?"<>|`
 const namingHelp = "请使用 80 字以内的命名模板，至少包含一个有效字段，勿输入路径或特殊符号。"
+const maxStemRunes = 90
 
 // 只在超长时分配新字符串，最后一个码点留给省略号。
 func shorten(text string, limit int) string {
@@ -174,6 +176,10 @@ func (t task) validNames() bool {
 // 先保留所有原名，再按检索顺序给每组重名单独编号，避免和原本就带 (1) 的标题冲突。
 // 选择时固定后缀，下载先后顺序、移除其他项和断点续传都不会改变文件名。
 func (t task) disambiguate() {
+	// 独立的序号前缀已保证唯一。紧跟数字或占位符时，10 和 100 仍可能拼出同名。
+	if len(t.Names) < 2 || t.PrefixNumber || numberedPrefix.MatchString(t.Naming) {
+		return
+	}
 	keys := make([]string, len(t.Names))
 	used := make(map[string]int, len(keys))
 	for i := range t.Names {
@@ -197,8 +203,36 @@ func (t task) disambiguate() {
 	}
 }
 
-// 过长的剧名和标题优先缩短，尽量为集号、画质及编码保留位置。扩展名始终取实际输出。
 func (t task) stem(i, height int, codec string) string {
+	f := t.Names[i]
+	// 自动前缀独立于用户模板，既不挤占 80 字的输入上限，也不会影响手动序号。
+	prefix, suffix := "", ""
+	if t.PrefixNumber {
+		prefix = fmt.Sprintf("%02d - ", i+1)
+	}
+	if f.Duplicate > 0 {
+		suffix = fmt.Sprintf(" (%d)", f.Duplicate)
+	} else if f.Numbered {
+		suffix = fmt.Sprintf(" (%02d)", i+1)
+	}
+	limit := maxStemRunes - len(prefix) - len(suffix)
+	name := f.Title
+	if t.Naming != "{标题}" {
+		name = t.expandName(i, height, codec, limit)
+	}
+	name = strings.Map(filenameRune, name)
+	name = strings.Trim(strings.TrimSpace(shorten(name, limit)), ". ")
+	if name == "" {
+		name = "视频"
+	}
+	if !filepath.IsLocal(name + ".mp4") {
+		name = "_" + shorten(name, limit-1)
+	}
+	return prefix + name + suffix
+}
+
+// 过长的剧名和标题优先缩短，尽量为集号、画质及编码保留位置。
+func (t task) expandName(i, height int, codec string, limit int) string {
 	f := t.Names[i]
 	quality := "画质未知"
 	if h := cmp.Or(height, f.Height); h > 0 && h < 100000 {
@@ -212,63 +246,55 @@ func (t task) stem(i, height int, codec string) string {
 	case "extras":
 		quality, code, audio = "附件", "附件", "附件"
 	}
-	// 自动前缀独立于用户模板，既不挤占 80 字的输入上限，也不会影响手动序号。
-	prefix, suffix := "", ""
-	if t.PrefixNumber {
-		prefix = fmt.Sprintf("%02d - ", i+1)
+	// validNaming 已核验字段名和括号。只切分原模板，保留标题里的占位符原文。
+	fixed := map[string]string{
+		"集号": shorten(f.Episode, 24), "画质": quality, "编码": code, "音质": audio,
+		"序号": fmt.Sprintf("%02d", i+1), "发布日期": cmp.Or(f.Published, "未知日期"),
 	}
-	if f.Duplicate > 0 {
-		suffix = fmt.Sprintf(" (%d)", f.Duplicate)
-	} else if f.Numbered {
-		suffix = fmt.Sprintf(" (%02d)", i+1)
+	flex := map[string]string{
+		"剧名": cmp.Or(f.Series, f.Title), "标题": f.Title,
+		"作者": cmp.Or(f.Author, "未知作者"), "来源": cmp.Or(f.Source, "未知来源"),
 	}
-	limit := 90 - len(prefix) - len(suffix)
-	// 先计算固定字段占用的字数。只替换模板里的占位符，保留标题中同名的文字。
-	values := map[string]string{
-		"{集号}": shorten(f.Episode, 24), "{画质}": quality, "{编码}": code,
-		"{序号}": fmt.Sprintf("%02d", i+1), "{音质}": audio, "{发布日期}": cmp.Or(f.Published, "未知日期"),
+	type part struct {
+		text     string
+		flexible bool
 	}
-	fixed := len([]rune(t.Naming))
-	for key, value := range values {
-		if count := strings.Count(t.Naming, key); count > 0 {
-			fixed += (len([]rune(value)) - len([]rune(key))) * count
-		}
-	}
-	fields := [...]struct{ key, value string }{
-		{"{剧名}", cmp.Or(f.Series, f.Title)}, {"{标题}", f.Title},
-		{"{作者}", cmp.Or(f.Author, "未知作者")}, {"{来源}", cmp.Or(f.Source, "未知来源")},
-	}
-	var lengths, counts [len(fields)]int
-	for j, field := range fields {
-		counts[j] = strings.Count(t.Naming, field.key)
-		if counts[j] > 0 {
-			lengths[j] = len([]rune(field.value))
-			fixed -= counts[j] * len([]rune(field.key))
-		}
-	}
-	width := limit
-	for ; width > 2; width-- {
-		length := fixed
-		for j, count := range counts {
-			length += count * min(lengths[j], width)
-		}
-		if length <= limit {
+	parts := make([]part, 0, 16)
+	room := limit
+	var counts [maxStemRunes + 1]int
+	for rest := t.Naming; rest != ""; {
+		literal, tail, ok := strings.Cut(rest, "{")
+		parts = append(parts, part{literal, false})
+		room -= len([]rune(literal))
+		if !ok {
 			break
 		}
-	}
-	for j, field := range fields {
-		if counts[j] > 0 {
-			values[field.key] = shorten(field.value, width)
+		key, next, _ := strings.Cut(tail, "}")
+		rest = next
+		if value, ok := fixed[key]; ok {
+			room -= len([]rune(value))
+			parts = append(parts, part{value, false})
+		} else {
+			value := flex[key]
+			n := min(limit, len([]rune(value)))
+			room -= n
+			counts[n]++
+			parts = append(parts, part{value, true})
 		}
 	}
-	name := nameToken.ReplaceAllStringFunc(t.Naming, func(key string) string { return values[key] })
-	name = strings.Map(filenameRune, name)
-	name = strings.Trim(strings.TrimSpace(shorten(name, limit)), ". ")
-	if name == "" {
-		name = "视频"
+	// 共同上限每缩短一字，每个达到上限的字段各腾出一字，重复字段逐次计入。
+	width := limit
+	for clipped := 0; room < 0 && width > 2; width-- {
+		clipped += counts[width]
+		room += clipped
 	}
-	if !filepath.IsLocal(name + ".mp4") {
-		name = "_" + shorten(name, limit-1)
+	var b strings.Builder
+	b.Grow(limit)
+	for _, p := range parts {
+		if p.flexible {
+			p.text = shorten(p.text, width)
+		}
+		b.WriteString(p.text)
 	}
-	return prefix + name + suffix
+	return b.String()
 }

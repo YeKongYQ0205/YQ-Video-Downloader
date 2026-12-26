@@ -4,9 +4,12 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestPrivateMediaToolReports(t *testing.T) {
@@ -89,5 +92,40 @@ func TestDefaultDownloadDirectory(t *testing.T) {
 	}
 	if got := defaultDownloadRoot(preferred, fallback); got != preferred {
 		t.Fatalf("new folder on an available drive was not selected: %q", got)
+	}
+}
+
+func TestStartupWithMissingDownloads(t *testing.T) {
+	// The shell can cache known folders on the first call in a process.
+	if os.Getenv("YQ_TEST_MISSING_DOWNLOADS") != "1" {
+		profile := t.TempDir()
+		local := filepath.Join(profile, "AppData", "Local")
+		if err := os.MkdirAll(local, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStartupWithMissingDownloads$", "-test.v")
+		cmd.Env = append(os.Environ(), "USERPROFILE="+profile, "LOCALAPPDATA="+local, "YQ_TEST_MISSING_DOWNLOADS=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if strings.Contains(string(out), "--- SKIP:") {
+			t.Skip("Downloads is redirected outside the isolated profile")
+		}
+		return
+	}
+	configured, err := windows.KnownFolderPath(windows.FOLDERID_Downloads, windows.KF_FLAG_DONT_VERIFY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(filepath.Dir(configured), os.Getenv("USERPROFILE")) {
+		t.Skip("Downloads is redirected outside the isolated profile")
+	}
+	p, err := dirs()
+	if err != nil || p.legacyRoot != filepath.Join(configured, "DSH-Go", "VideoBatch") {
+		t.Fatal("could not start with an absent Downloads folder", err)
+	}
+	if _, err := os.Stat(configured); !os.IsNotExist(err) {
+		t.Fatal("starting the engine created the Downloads folder")
 	}
 }

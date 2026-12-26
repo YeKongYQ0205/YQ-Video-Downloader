@@ -20,7 +20,7 @@ const model={
   get finished(){return batches.current?.finished??this.emptyFinished;},
   set finished(value){if(batches.current)batches.current.finished=value;else this.emptyFinished=value;},
   screen:'setup',view:'setup',pending:'',side:false,returnTo:null,emptyFinished:false,
-  fromSpace:false,spaceDraft:null,managerFromSpace:false,historyDraft:null,nextSearch:null,shortLinks:null,
+  fromSpace:false,managerFromSpace:false,managerBack:'compose',draftRevision:0,
   pendingID:'',reveal:0,login:null,loggingOut:false,filter:[],menu:null,confirm:null
 };
 let prefs=preferences(), legacyProfiles, noteTimer, receiptKey='';
@@ -61,7 +61,8 @@ function showPreferences() {
   $('douyinStatus').classList.toggle('active',prefs.douyinAccess);
 }
 function showBiliSession(access,account) {
-  const expired=access==='guest' && model.biliAccess==='login' && space.visible;
+  const expired=access==='guest' && model.biliAccess==='login';
+  const wasInSpace=space.visible;
   model.biliAccess=access;
   const labels={
     public:'当前使用游客画质',checking:'正在确认登录状态',
@@ -75,14 +76,12 @@ function showBiliSession(access,account) {
   $('biliLogin').disabled=access==='checking';
   show('biliHint',prefs.biliSession);
   space.showUser(signedIn?account || {}:null,access);
-  if (!signedIn) {
-    model.spaceDraft=null;
-    if (model.fromSpace || model.managerFromSpace) {
-      model.fromSpace=model.managerFromSpace=false;
-      paintPage();
-    }
+  if (!signedIn && (model.fromSpace || model.managerFromSpace || searches.backTarget()==='space')) {
+    model.fromSpace=model.managerFromSpace=false;
+    paintPage();
   }
-  if (expired) note('bilibili 登录已过期，请重新扫码登录。');
+  if (expired && model.catalog?.restored) accountChanged();
+  if (expired && wasInSpace) note('bilibili 登录已过期，请重新扫码登录。');
   text('accountLabel',signedIn?'':access==='checking'?'确认登录中':'登录 bilibili');
   show('accountLabel',!signedIn);
   $('account').classList.toggle('active',signedIn);
@@ -168,8 +167,9 @@ function syncBiliSession() {
 }
 function accountChanged() {
   if (!model.catalog) return;
-  model.catalog.sessionChanged=true;
-  updateSelection();
+  model.catalog.accountChanged();
+  if (model.catalog.restored) refreshResults();
+  else updateSelection();
 }
 function saveOption(key,value) {
   saveOptions({[key]:value});
@@ -208,24 +208,31 @@ function saveOptions(changes,strict=false) {
   return saved;
 }
 // Engine status and the visible page can differ while the user prepares the next batch.
+function updateManagerBack() {
+  const backTo=model.managerFromSpace?'返回个人空间':model.managerBack==='search'?'返回检索进度':model.managerBack==='results'?'返回检索结果':'返回首页';
+  $('backHome').title=backTo+' (Esc)';
+  $('backHome').setAttribute('aria-label',backTo);
+}
 function paintPage() {
   const page=model.login?'login':model.side?'settings':model.view;
-  const home=page==='compose', results=page==='results', manager=page==='transfers';
+  const home=page==='compose', results=page==='results', manager=page==='transfers', searching=page==='search';
   document.body.dataset.page=space.visible?'space':page;
   show('space',space.visible);
   show('workspace',!space.visible);
   show('toolbar',!space.visible);
   $('toolbar').classList.toggle('homeBar',home || page==='setup');
-  show('edit',results);
-  const editTo=model.fromSpace?'返回作品列表':'返回修改链接';
+  show('edit',results||searching);
+  const target=searches.backTarget();
+  const editTo=target==='records'?'返回检索记录':target==='space'?
+    '返回作品列表':searching?'返回首页，继续检索':'返回修改链接';
   $('edit').title=editTo+' (Esc)';
   $('edit').setAttribute('aria-label',editTo);
   text('revise',editTo);
   show('backHome',manager);
-  const backTo=model.managerFromSpace?'返回个人空间':model.catalog?'返回检索':'返回首页';
-  $('backHome').title=backTo+' (Esc)';
-  $('backHome').setAttribute('aria-label',backTo);
-  show('resultsManager',results && (batches.size>0 || liveUI.state.jobs.size>0 || model.catalog?.items.some(i=>i.liveID)));
+  updateManagerBack();
+  show('resultsManager',searching || results && (batches.size>0 || liveUI.state.jobs.size>0 || searches.available || model.catalog?.items.some(i=>i.liveID)));
+  $('resultsManager').title=searching?'查看检索记录，继续后台检索':'查看下载管理，保留本次检索';
+  $('resultsManager').setAttribute('aria-label',searching?'查看检索记录':'查看下载管理');
   const createLabel=model.catalog?'返回检索':'新建下载';
   for (const id of ['again','newBatch']) {
     $(id).title=createLabel;
@@ -234,19 +241,20 @@ function paintPage() {
   show('backLogin',model.login);
   show('closeSide',page==='settings');
   show('pageTitle',!home && page!=='setup');
-  text('pageTitle',model.login?'登录 bilibili':model.side?'设置':results?(model.fromSpace?'下载作品':'检索结果'):'下载管理');
+  text('pageTitle',model.login?'登录 bilibili':model.side?'设置':searching?'检索进度':results?(model.fromSpace?'下载作品':'检索结果'):'下载管理');
   show('resultCount',results);
   show('filterBox',results && model.catalog?.phase!=='searching' && model.catalog?.items.length);
-  show('account',home||results);
-  show('toolbarSettings',results);
+  show('account',home||results||searching);
+  show('toolbarSettings',results||searching);
   show('bandwidth',manager);
   show('main',!model.side&&!model.login);
   show('side',page==='settings');
   show('login',model.login);
   show('statusBar',!model.login && !space.visible);
   show('resultsFolder',results);
-  show('verifyFiles',results && model.catalog?.items.some(item=>!item.liveID) && model.catalog.phase!=='searching');
-  for (const id of ['setup','compose','results','transfers']) show(id,model.view===id);
+  show('verifyFiles',results && model.catalog?.items.some(item=>!item.liveID && !item.readOnly) && model.catalog.phase!=='searching');
+  for (const id of ['setup','compose','search','results','transfers']) show(id,model.view===id);
+  searches.paint();
   if (home) preview();
   if (results) revealEpisode();
   else audioReview=null;
@@ -282,7 +290,8 @@ function side(open,anchor) {
   }
 }
 function navigate(view) {
-  if (view!=='transfers') {liveUI.leave();localDownloads.leave();}
+  if (view!=='transfers') {liveUI.leave();localDownloads.leave();searches.leave();}
+  else if (model.view!=='transfers') model.managerBack=searches.managerTarget();
   stopLogin(false);
   closeMenu();
   note();
@@ -299,13 +308,14 @@ function navigate(view) {
   paintPage();
   displayFolder();
   if (view==='compose') $('links').focus({preventScroll:true});
-  if (view==='results'||view==='transfers') $('pageTitle').focus();
+  if (view==='results'||view==='transfers'||view==='search') $('pageTitle').focus();
 }
 function lockControls(refreshPlan=true) {
   const s=model.state;
   const locked=!!model.pending;
   const choosing=['choose','chooseBatch','defaultFolder','liveChoose'].includes(model.pending);
-  for (const id of ['paste','links','clear','edit','revise','stopSearch','again','manager','backHome','clearDone','batchNotice','homeDouyin','newBatch','resultsManager','historyTab','liveTab']) $(id).disabled=locked;
+  for (const id of ['paste','links','clear','edit','revise','leaveSearch','again','manager','backHome','clearDone','batchNotice',
+    'homeDouyin','newBatch','resultsManager','historyTab','liveTab','searchTab','searchResume','searchLatest','searchRecords','searchCurrent']) $(id).disabled=locked;
   $('start').disabled=locked;
   $('dyResume').disabled=$('homeBasket').disabled=locked;
   $('dyPageTab').disabled=locked&&!dyTabs.active;
@@ -326,6 +336,7 @@ function lockControls(refreshPlan=true) {
   $('closeSide').disabled=choosing;
   $('side').inert=choosing;
   if (model.catalog) updateSelection(refreshPlan);
+  searches.paint();
   if (destination) paintDestination();
 }
 function visibleFolder() {
@@ -383,7 +394,8 @@ function preview(submitting=false) {
   const extra=parsed.hasLive?'含直播间，可在检索结果中设置录制':parsed.hasDouyin ? prefs.douyinAccess?'含抖音作品':'抖音普通作品需允许读取网页' :
     guest?'bilibili 游客画质，可在右上角登录':'';
   const hint=[parsed.hint || '每次最多 50 个链接，自动去重',extra].filter(Boolean).join(' · ');
-  const message=invalid?parsed.error:parsed.warning?parsed.warning+'可继续检索其余 '+parsed.urls.length+' 项。':hint;
+  const message=invalid?parsed.error:parsed.warning?parsed.warning+'可继续检索其余 '+parsed.urls.length+' 项。':
+    searches.duplicate($('links').value)?'这组链接已在检索队列中，再次提交将新建一批。':hint;
   text('hint',message);
   $('hint').title=message;
   $('hint').classList.toggle('invalid',!!(invalid || parsed.warning));
@@ -402,6 +414,7 @@ function addText(input) {
   if (result.error) {note(result.error);return;}
   note();
   $('links').value=result.warning?next:result.urls.join('\n');
+  model.draftRevision++;
   $('links').focus();
   preview();
   $('links').scrollTop=$('links').scrollHeight;
@@ -461,7 +474,7 @@ function setCollectionOpen(open) {
 $('collectionToggle').onclick=()=>setCollectionOpen($('collectionToggle').getAttribute('aria-expanded')!=='true');
 function showCollection(c) {
   const info=c?.collection, parts=info?.kind==='parts', season=info?.kind==='season';
-  const cover=info?.thumbnail || (info && c.items.find(item=>item.thumbnail)?.thumbnail);
+  const cover=c?.restored?'':info?.thumbnail || (info && c.items.find(item=>item.thumbnail)?.thumbnail);
   const source=c?.commonSource;
   const site=/^(?:(?:www|m)\.)?bilibili\.com$/.test(source)?'bilibili':source;
   text('indexHeading',parts?'分 P':season?'集数':'序号');
@@ -509,6 +522,7 @@ function resultDetails(row,item,option,audio,reason) {
   const panel=row.querySelector('.rowDetails');
   if (panel.hidden) return;
   const fields=[['标题',item.title],['作者',item.author],['来源',item.source]];
+  if (item.attempt>1) fields.push(['自动重试',(item.attempt-1)+' 次']);
   if (item.source==='抖音' && !item.liveID) fields.push(['文案',item.hasCaption?'可保存为 UTF-8 文本':'未提供文案']);
   if (reason) fields.push(['说明',reason]);
   else if (item.status==='pending') fields.push(['状态',row.dataset.state==='resolving'?'解析中':'待解析']);
@@ -537,6 +551,8 @@ function showFileState(row,entry) {
   const prefs=selectionOptions();
   const label=row.querySelector('.localState');
   if (!label) return;
+  label.hidden=!!model.catalog?.items[Number(row.dataset.link)-1]?.readOnly;
+  if (label.hidden) return;
   const state=entry?.state;
   label.dataset.state=state||'';
   label.textContent=state?fileLabels[state]||'待核实':'核对中';
@@ -548,7 +564,7 @@ function verifyEpisodes(now=false) {
   const c=model.catalog;
   clearTimeout(fileTimer);
   const ticket=++fileRequest;
-  if (!c?.items.length || c.phase==='searching') return;
+  if (!c?.items.some(item=>!item.liveID && !item.readOnly) || c.phase==='searching') return;
   fileTimer=setTimeout(()=>{
     if (model.catalog!==c) return;
     post('episodeStatus',c.statusRequest(prefs,ticket));
@@ -571,11 +587,12 @@ function fillResult(row,item) {
   if (item.liveID) {liveUI.fill(row,item);return;}
   const prefs=selectionOptions();
   const c=model.catalog, link=item.link;
-  const title=fillVideo(row,item,!c.collection), caption=c.rowLabel(item);
+  const title=fillVideo(row,item,!c.collection && (!c.restored || item.status==='resolved')), caption=c.rowLabel(item);
   row.querySelector('.title').textContent=caption.title;
   row.querySelector('.index').textContent=caption.index;
-  const status=item.status==='pending' && c.phase==='resolving' && c.resolving.has(link)?'resolving':item.status;
-  const label=({pending:'待解析',error:'解析失败',resolving:'解析中',preview:'仅可试看',protected:'受保护',live:'直播'})[status] || '';
+  const status=item.status==='pending' && c.phase==='resolving' && c.resolving.has(link)?'resolving':
+    item.status==='resolved' && c.stale.has(link)?'stale':item.status;
+  const label=({pending:'待解析',stale:'待核验',error:'解析失败',resolving:c.retryRound?'重试中':'解析中',preview:'仅可试看',protected:item.readOnly?'仅供查看':'受保护',live:'直播'})[status] || '';
   row.dataset.state=status;
   showFileState(row,c.local?.[link-1]);
   const checkbox=row.querySelector('.pick');
@@ -599,7 +616,7 @@ function fillResult(row,item) {
   row.toggleAttribute('data-no-codec',!!known);
   let quality=label, codec='', audio='', tip=item.message||'', reason=tip;
   let bytes=item.size?formatSize(item):'';
-  if (item.imageCount && !prefs.mode) {
+  if (item.imageCount && !prefs.mode && canSelect(item)) {
     quality='图文';
     tip='按原顺序编号，独立目录保存';
   } else if (prefs.mode && (status==='resolved'||status==='pending')) {
@@ -629,7 +646,7 @@ function fillResult(row,item) {
   const series=!c.collection && item.series && !title.includes(item.series)?item.series:'';
   const douyinWork=item.source==='抖音' && !item.liveID;
   meta.title=meta.textContent=[series,c.commonSource===item.source?'':item.source,
-    douyinWork?item.author:'',douyinWork && !item.hasCaption?'未提供文案':''].filter(Boolean).join(' · ');
+    douyinWork?item.author:'',item.readOnly?item.message:douyinWork && !item.hasCaption?'未提供文案':''].filter(Boolean).join(' · ');
   fillPicker(row.querySelector('.quality'),'视频 '+link+' 的画质',quality,qualities,picked,tip,showFrame);
   fillPicker(row.querySelector('.encoding'),'视频 '+link+' 的编码',codec,variants,picked,tip,showFrame || mismatch && !known);
   toggle.title=reason||'查看详情';
@@ -664,15 +681,19 @@ function updateSelection(refreshPlan=true) {
   const hiddenHint=hidden>0?'，其中 '+hidden+' 项被筛选隐藏':'';
   $('selectedCount').title=`已选 ${n} 个作品，可选 ${available} 个`+hiddenHint;
   $('download').disabled=!n || busy || locked;
-  $('download').title=n?`下载选中的 ${n} 项`+hiddenHint+' · '+VideoBatch.outputLabel(prefs):'请先勾选作品';
+  $('download').title=n?(c.restored?'核验并下载选中的 ':'下载选中的 ')+n+' 项'+hiddenHint+' · '+VideoBatch.outputLabel(prefs):'请先勾选作品';
   $('resolve').disabled=locked || (!busy && !n);
   const repeat=c.phase==='resolved' && c.items.some(item=>c.selected.has(item.link) && item.status!=='pending');
-  button($('resolve'),busy?'停止解析':n?(repeat?'重新解析 ':'解析已选 ')+n+' 项':'解析已选',busy?'close':'scan');
-  $('resolve').title=busy?'停止并保留已解析的信息':n?`仅解析选中的 ${n} 个作品`+hiddenHint:'请先勾选作品';
+  const retry=busy?null:c.retryTargets();
+  const action=retry?(retry.every(i=>i.status==='error')?'重试失败':'解析剩余'):repeat?'重新解析':'解析已选';
+  button($('resolve'),busy?'停止解析':n?action+' '+(retry?.length||n)+' 项':'解析已选',busy?'close':'scan');
+  $('resolve').title=busy?'停止并保留已解析的信息':retry?'仅解析勾选的未完成项，保留成功项的画质和音轨'+hiddenHint:
+    n?`仅解析选中的 ${n} 个作品`+hiddenHint:'请先勾选作品';
   const failed=c.phase==='resolved'?c.items.filter(item=>item.status==='error').length:0;
   if (refreshPlan) schedulePlan();
   const unit=c.collection?.kind==='season'?'集':c.collection?.kind==='parts'?'个分 P':c.items.some(i=>i.imageCount || i.liveID)?'个作品':'个视频';
-  const activity=audioReview===c?'确认音轨':c.autoRunning?'自动解析':'解析中';
+  const activity=c.retryRound?`自动重试 ${c.retryRound}/3 · 已处理`:
+    audioReview===c?(c.restored?'核验所选':'确认音轨'):c.autoRunning?'自动解析':'解析中';
   text('resultCount',c.phase==='searching'?'':busy?`${activity} ${c.completed} / ${c.total}`:
     failed?`共 ${total} 个，${failed} 个解析失败`:shown!==total?`显示 ${shown} / ${total}`:`共 ${total} ${unit}`);
   liveUI.updateSelectionBar(c,{total:selectable,checked,hidden});
@@ -693,23 +714,26 @@ function refreshResults(changed=null) {
   const c=model.catalog;
   if (!c) return;
   const searching=c.phase==='searching', ready=!searching&&c.items.length>0;
-  show('searching',searching);
+  show('loadingResults',searching);
+  show('restoredHint',ready && c.restored);
+  if (ready && c.restored) {
+    const readOnly=c.items.filter(i=>i.readOnly).length;
+    text('restoredHint',readOnly===c.items.length?'这批仅保留摘要。请用有效链接重新检索后下载或录制。':
+      '已保存的结果 · 仅在解析或下载时联网核验所选作品。'+(readOnly?'其中 '+readOnly+' 项仅供查看。':''));
+  }
   show('empty',!searching&&!ready);
   show('filterBox',ready&&model.view==='results'&&!model.side&&!model.login);
-  show('verifyFiles',ready&&model.view==='results'&&!model.side&&!model.login&&c.items.some(item=>!item.liveID));
+  show('verifyFiles',ready&&model.view==='results'&&!model.side&&!model.login&&c.items.some(item=>!item.liveID && !item.readOnly));
   show('columns',ready);
-  show('selection',ready);
+  show('selection',ready && c.items.some(item=>!item.readOnly));
   show('searchWarning',ready&&c.warning);
-  show('openDouyinWarning',ready && /抖音网页/.test(c.warning||''));
-  show('openDouyinError',!searching && !ready && /抖音网页/.test(c.warning||''));
+  const retryDouyin=!!c.retryDouyin && /抖音网页/.test(c.warning||'');
+  show('openDouyinWarning',ready && retryDouyin);
+  show('openDouyinError',!searching && !ready && retryDouyin);
   if (!ready) {
     show('videos',false);
     show('noMatches',false);
-    if (searching) {
-      text('searchStatus',c.total>1?`正在检索链接 ${c.completed} / ${c.total}`:'正在检索视频');
-      if (c.completed>0) $('searchProgress').value=c.completed/c.total;
-      else $('searchProgress').removeAttribute('value');
-    } else text('emptyText',c.warning || '请检查链接后重试。');
+    if (!searching) text('emptyText',c.warning || '请检查链接后重试。');
     updateSelection();
     return;
   }
@@ -749,8 +773,7 @@ function catalogEvent(s) {
   if (destination && (s.id!==destination.catalog.id || s.phase==='closed')) closeDestination();
   if (s.phase==='closed') {
     audioReview=null;
-    const draft=model.spaceDraft, returnToWorks=model.fromSpace;
-    model.spaceDraft=null;
+    const returnToWorks=model.fromSpace;
     model.fromSpace=false;
     model.catalog=null;model.filter=[];model.reveal=0;
     showCollection(null);
@@ -758,15 +781,7 @@ function catalogEvent(s) {
     $('videos').replaceChildren();
     screen('compose');
     liveUI.state.resetCatalog();
-    model.shortLinks=null;
-    if (model.nextSearch) {
-      const links=model.nextSearch;model.nextSearch=null;
-      searchLinks(links);return;
-    }
-    if (douyin.searchBasket()) return;
-    if (model.historyDraft) beginReplay();
-    else if (draft && space.visible) openSpaceWorks(draft);
-    else if (returnToWorks) space.resume();
+    if (returnToWorks) space.resume();
     return;
   }
   const first=model.catalog?.id!==s.id;
@@ -775,8 +790,7 @@ function catalogEvent(s) {
     $('videos').scrollTop=0;
     liveUI.state.resetCatalog();
     model.catalog=new Catalog(s.id);
-    model.catalog.replay=model.historyDraft;
-    model.historyDraft=null;
+    searches.attach(model.catalog,s);
     model.reveal=0;
     model.filter=[];
   }
@@ -786,28 +800,32 @@ function catalogEvent(s) {
   else lockControls();
   refreshResults(resolving && s.items ? s.items : null);
   if (model.side) settings.update();
-  if (s.phase==='results' && model.shortLinks) {
-    const links=model.shortLinks;model.shortLinks=null;
-    if(s.needDouyin && !prefs.douyinAccess && !model.confirm && model.view==='results') {
-      withDouyinAccess(()=>{
-        if(model.pending||model.catalog?.id!==s.id)return;
-        model.nextSearch=links;run('edit',{id:s.id});
-      });
+  const c=model.catalog;
+  if (s.phase==='results' && s.needDouyin && !c.restored && !prefs.douyinAccess &&
+      c.urls?.some(url=>url.startsWith('https://v.douyin.com/')) && canInspect(c)) {
+    withDouyinAccess(()=>{
+      if (model.pending || model.catalog!==c) return;
+      searches.add({urls:c.urls},{initialText:c.initialText,draftRevision:c.draftRevision});
+    });
+  }
+  if (s.phase==='resolved' && audioReview===c) {
+    audioReview=null;
+    if (canInspect(c)) {
+      if (c.restored && (c.needsVerification() || c.selected.size!==c.reviewLinks.length ||
+          c.reviewLinks.some(link=>!c.selected.has(link)))) {
+        note('部分已选作品未通过核验。请查看失败原因，重新解析或取消勾选后再下载。');
+      } else openDestination();
     }
   }
-  if (s.phase==='resolved' && audioReview===model.catalog) {
-    audioReview=null;
-    if (canInspect(model.catalog)) openDestination();
-  }
-  const replay=model.catalog.replay;
-  if (replay && s.phase==='results' && !replay.started) {
+  const replay=c.replay;
+  if (replay && s.phase==='results' && !replay.started && canInspect(c)) {
     replay.started=true;
     if (model.catalog.selected.size) {
-      resolveSelection();
+      resolveSelection(false);
       return;
     }
   }
-  if (replay && s.phase==='resolved' && !replay.reviewed) {
+  if (replay && s.phase==='resolved' && !replay.reviewed && canInspect(c)) {
     replay.reviewed=true;
     const original=model.catalog.items.find(item=>item.preselected);
     const matched=replay.mode==='audio'?original?.originalAudio:original?.originalFormat;
@@ -821,7 +839,7 @@ function catalogEvent(s) {
 
 function canInspect(c) {
   return c && model.catalog===c && ['results','resolved'].includes(c.phase) && model.view==='results' &&
-    !model.pending && !model.side && !model.login && !space.visible && !destination && !document.querySelector('dialog[open]');
+    !model.pending && !model.side && !model.login && !space.visible && !dyTabs.active && !destination && !document.querySelector('dialog[open]');
 }
 // Wait for streamed rows and rapid checkbox clicks to settle. An old timer
 // must never inspect rows in a new catalog or act behind a modal.
@@ -829,7 +847,7 @@ function scheduleAutomatic() {
   const prefs=selectionOptions();
   clearTimeout(resolutionTimer);
   const c=model.catalog;
-  if (!prefs.autoResolve || !canInspect(c) || c.autoPaused || c.sessionChanged) return;
+  if (!prefs.autoResolve || !canInspect(c) || c.restored || c.autoPaused || c.sessionChanged) return;
   resolutionTimer=setTimeout(()=>{
     if (!canInspect(c)) return;
     const req=c.autoResolution(prefs);
@@ -970,11 +988,14 @@ function askDestination() {
     return note('图文没有独立音轨，请切换为「视频含声音 / 图文」或取消勾选图文。');
   if (prefs.mode==='extras' && !prefs.cover && selected.some(i=>i.source==='抖音'?!prefs.caption:!prefs.subtitles.length))
     return note('部分作品没有适用的附件。抖音支持封面和文案，其他来源支持封面和字幕。');
+  if (requestSelectionAccess(c,askDestination)) return;
   // Only an explicit Download click continues on to the destination dialog.
   // A bitrate preference needs real tracks. Preserve every resolved row.
-  const req=c.audioResolution(prefs);
+  const req=c.downloadResolution(prefs);
   if (req) {
     audioReview=c;
+    c.reviewLinks=[...c.selected];
+    c.edited=true;
     run('resolve',req);
     return;
   }
@@ -1068,7 +1089,7 @@ function schedulePlan(immediate=false) {
   clearPlan();
   const c=model.catalog;
   if (!model.home.canPlan || model.side || model.login || space.visible || model.view!=='results' || model.pending ||
-      !c?.selected.size || !['results','resolved'].includes(c.phase)) return;
+      !c?.selected.size || c.needsVerification() || !['results','resolved'].includes(c.phase)) return;
   if (!destination) {
     show('reviewLine',true);
     $('planSummary').disabled=$('refreshPlan').disabled=true;
@@ -1387,7 +1408,8 @@ function showBatchIndex(changedID) {
   show('batchBrowser',n);
   text('batchTotal',n);
   show('newBatch',n && model.state.status!=='done');
-  show('resultsManager',model.view==='results' && !model.side && !model.login && (n || liveUI.state.jobs.size || model.catalog?.items.some(i=>i.liveID)));
+  show('resultsManager',!model.side && !model.login && (model.view==='search' ||
+    model.view==='results' && (n || liveUI.state.jobs.size || searches.available || model.catalog?.items.some(i=>i.liveID))));
   for (const [id,job] of batches.jobs) {
     if (changedID && id!==changedID && job.tile) continue;
     if (!job.tile) {
@@ -1406,7 +1428,7 @@ function showBatchIndex(changedID) {
     const label=batchName(s), count=(s.completed||0)+' / '+Math.max(s.completed||0,(s.links||0)-(s.removed||0));
     const stage=labels[s.status]||'正在准备';
     const speed=s.speed && s.status==='downloading'?' · '+size(s.speed)+'/s':'';
-    const info=stage+speed, active=id===batches.selected && !localDownloads.active() && !liveUI.active();
+    const info=stage+speed, active=id===batches.selected && !localDownloads.active() && !liveUI.active() && !searches.active();
     tile.setAttribute('aria-pressed',String(active));
     tile.dataset.state=VideoBatch.runningBatch(s)&&s.status!=='queued'?'running':s.status;
     const first=job.previews.find(item=>item?.title)?.title||'';
@@ -1449,8 +1471,8 @@ function rememberScroll() {
 }
 function switchBatch(id) {
   if (model.pending) return;
-  if (localDownloads.active() || liveUI.active()) {
-    liveUI.leave();localDownloads.leave();
+  if (localDownloads.active() || liveUI.active() || searches.active()) {
+    liveUI.leave();localDownloads.leave();searches.leave();
     if (id===batches.selected) {refreshBatch();return;}
   } else if (id===batches.selected) return;
   rememberScroll();
@@ -1459,9 +1481,10 @@ function switchBatch(id) {
 $('batchSelect').onchange=e=>switchBatch(e.target.value);
 
 function selectQueue(finished) {
-  liveUI.leave();localDownloads.leave();
+  liveUI.leave();localDownloads.leave();searches.leave();
   closeMenu();
   model.finished=finished;
+  showBatchIndex();
   renderTransfers(model.state);
 }
 function renderTransfers(s) {
@@ -1474,8 +1497,9 @@ function renderTransfers(s) {
   const finished=model.finished, idle=k==='idle';
   const empty=finished?!count:idle||done;
   const canStart=done||idle;
-  $('activeTab').setAttribute('aria-pressed',String(!finished && !localDownloads.active() && !liveUI.active()));
-  $('finishedTab').setAttribute('aria-pressed',String(finished && !localDownloads.active() && !liveUI.active()));
+  const downloads=!localDownloads.active() && !liveUI.active() && !searches.active();
+  $('activeTab').setAttribute('aria-pressed',String(!finished && downloads));
+  $('finishedTab').setAttribute('aria-pressed',String(finished && downloads));
   text('activeCount',remaining);
   text('finishedCount',count);
   show('queue',!empty&&!finished);
@@ -1524,6 +1548,8 @@ function renderTransfers(s) {
   renderQueue(s);
 }
 function receive(s) {
+  if (s.status==='searchClosing') {searchExit.receive(s);return;}
+  if (s.status==='searchQueue') {searches.receive(s);return;}
   if (dyTabs.receive(s)) return;
   if (s.status?.startsWith('follow')) {space.follow.receive(s);return;}
   if (liveUI.receive(s)) {
@@ -1579,13 +1605,7 @@ function receive(s) {
   // Only the acknowledgement of the pending action can unlock it. A progress
   // packet from a different batch may arrive in the middle of any interaction.
   if (s.status==='note') {
-    if ((!s.reply && !s.id) || (s.reply===model.pending && (!s.id || s.id===model.pendingID))) {
-      model.spaceDraft=null;
-      model.historyDraft=null;
-      if (model.fromSpace && model.pending==='search') {
-        model.fromSpace=false;
-        space.resume();
-      }
+    if ((!s.reply && !s.id && !model.pending) || (s.reply===model.pending && (!s.id || s.id===model.pendingID))) {
       if (model.pending==='resolve' || model.pending==='stopResolve') {
         audioReview=null;
         if (model.catalog) model.catalog.autoRunning=false;
@@ -1605,17 +1625,17 @@ function receive(s) {
     return;
   }
   if (s.status==='catalog') {
-    if (['search','resolve','stopResolve'].includes(model.pending) ||
-        (model.pending==='edit' && s.phase==='closed')) model.pending='';
+    if (!searches.accepts(s)) return;
+    if (model.pending==='searchOpen' && model.pendingID===s.searchID && model.catalog?.id!==s.id ||
+        ['resolve','stopResolve','edit'].includes(model.pending) && model.pendingID===s.id) model.pending='';
     catalogEvent(s);
     return;
   }
   if (s.status==='blocked'||s.status==='offline'||s.status==='idle') {
     localDownloads.reset();
-    model.historyDraft=null;
     space.reset();
-    model.spaceDraft=null;
     model.managerFromSpace=model.fromSpace=false;
+    model.managerBack='compose';
     audioReview=null;
     clearTimeout(resolutionTimer);
     closeDestination();
@@ -1627,6 +1647,7 @@ function receive(s) {
     model.reveal=0;
     model.emptyFinished=false;
     model.home=s;
+    searches.reset(s.status==='idle');
     batches.clear();
     $('batchList').replaceChildren();
     $('batchSelect').replaceChildren();
@@ -1676,7 +1697,7 @@ function receive(s) {
     if (selected!==batches.selected) {
       model.emptyFinished=false;
       refreshBatch();
-      if (!batches.size && model.view==='transfers' && !localDownloads.active() && !liveUI.active()) navigate(model.catalog?'results':'compose');
+      if (!batches.size && model.view==='transfers' && !localDownloads.active() && !liveUI.active() && !searches.active()) navigate(model.managerBack);
     } else showBatchIndex();
     if (s.message) note(s.message,true);
     return;
@@ -1690,13 +1711,13 @@ function receive(s) {
   }
   if (!batches.update(s,creating?model.previews:[])) return;
   if (creating) {
-    const replay=model.catalog?.replay;
-    const keep=model.catalog?.items.some(i=>i.liveID);
+    const ownsDraft=model.catalog?.ownsDraft($('links').value,model.draftRevision);
+    const keep=model.catalog?.items.some(i=>i.liveID && !i.readOnly);
     if (!keep) {
       model.catalog=null;model.filter=[];model.reveal=0;
       showCollection(null);
       $('videos').replaceChildren();
-      if (!model.fromSpace && !replay) $('links').value='';
+      if (ownsDraft) {$('links').value='';model.draftRevision++;}
     } else {
       model.catalog.selected.clear();
       model.catalog.anchor=0;
@@ -1706,7 +1727,7 @@ function receive(s) {
     model.previews=[];
     model.managerFromSpace=model.fromSpace;
     model.fromSpace=false;
-    liveUI.leave();
+    liveUI.leave();searches.leave();
     screen('transfers');
     if (s.warning) note(s.warning);
     else if (s.skipped?.length) note('已跳过 '+s.skipped.length+' 项，其余项目已加入下载队列。',true);
@@ -1807,13 +1828,19 @@ $('again').onclick=$('newBatch').onclick=$('backHome').onclick=e=>{
   rememberScroll();
   const restore=model.managerFromSpace && e.currentTarget===$('backHome');
   model.managerFromSpace=false;
-  navigate(model.catalog?'results':'compose');
+  const view=e.currentTarget===$('backHome')?model.managerBack:model.catalog?'results':'compose';
+  navigate(view==='results' && !model.catalog?'compose':view);
   if (restore) space.resume();
-  else if (!model.fromSpace) space.reset();
+  else if (!model.fromSpace && searches.backTarget()!=='space') space.reset();
 };
 $('manager').onclick=$('batchNotice').onclick=$('resultsManager').onclick=e=>{
+  const liveRooms=e.currentTarget===$('resultsManager') && model.catalog?.items.some(i=>i.liveID && !i.readOnly);
+  if (model.view==='search' || e.currentTarget===$('resultsManager') && !batches.size &&
+      !liveUI.state.jobs.size && searches.available && !liveRooms) {
+    searches.enter();return;
+  }
   if(e.currentTarget!==$('batchNotice') && (liveUI.state.running ||
-    (!batches.size && (liveUI.state.jobs.size || model.catalog?.items.some(i=>i.liveID))))) {
+    (!batches.size && (liveUI.state.jobs.size || liveRooms)))) {
     liveUI.enter();return;
   }
   navigate('transfers');
@@ -1876,6 +1903,7 @@ $('videos').onclick=e=>{
 $('videos').onchange=e=>{
   const c=model.catalog, row=e.target.closest('.result');
   if (!c || !row) return;
+  c.edited=true;
   const link=Number(row.dataset.link);
   if (row.classList.contains('liveResult')) {
     if (e.target.matches('.pick')) {
@@ -1904,6 +1932,7 @@ $('videos').onchange=e=>{
 };
 $('all').onchange=()=>{
   audioReview=null;
+  model.catalog.edited=true;
   const checked=$('all').checked;
   model.catalog.anchor=0;
   model.catalog.setVisible(model.filter,checked);
@@ -1915,35 +1944,39 @@ $('all').onchange=()=>{
   scheduleAutomatic();
 };
 $('filter').oninput=()=>{filterResults(false); $('videos').scrollTop=0;};
-function resolveSelection() {
+function resolveSelection(manual=true) {
   const prefs=selectionOptions();
   const c=model.catalog;
   if (!c || model.pending) return;
+  if (manual) c.edited=true;
   audioReview=null;
   clearTimeout(resolutionTimer);
   if (c.phase==='resolving') {
     c.stopAutomatic();
     run('stopResolve',{id:c.id});
-    if (prefs.autoResolve) note('已暂停本列表的自动解析，仍可手动解析。',true);
+    if (prefs.autoResolve && !c.restored) note('已暂停本列表的自动解析，仍可手动解析。',true);
     return;
   }
-  const request=c.resolution(prefs);
+  if (manual && requestSelectionAccess(c,resolveSelection)) return;
+  const request=manual?c.manualResolution(prefs):c.resolution(prefs);
   if (request) run('resolve',request);
 }
-$('resolve').onclick=resolveSelection;
+$('resolve').onclick=()=>resolveSelection();
 $('download').onclick=askDestination;
-$('edit').onclick=$('revise').onclick=$('stopSearch').onclick=()=>run('edit',{id:model.catalog.id});
-$('links').oninput=()=>{preview();note();};
+$('edit').onclick=$('revise').onclick=()=>searches.back();
+$('links').oninput=()=>{model.draftRevision++;preview();note();};
 $('links').onpaste=e=>{
   const el=$('links'), paste=e.clipboardData?.getData('text/plain') || '';
   if (paste.length+el.value.length-(el.selectionEnd-el.selectionStart)>el.maxLength) {
     e.preventDefault(); note('粘贴内容过长，请分批添加链接。');
   }
 };
-$('clear').onclick=()=>{ $('links').value='';preview();note();$('links').focus(); };
+$('clear').onclick=()=>{ $('links').value='';model.draftRevision++;preview();note();$('links').focus(); };
 $('paste').onclick=()=>post('clipboard');
 function setDouyinAccess(enabled) {
+  const changed=enabled!==prefs.douyinAccess;
   saveOption('douyinAccess',enabled);
+  if (changed && model.catalog?.restored) accountChanged();
   if (!enabled) {dyTabs.reset();douyin.reset();}
   post('douyinSession',{enabled});
   if (editing()) preview();
@@ -1959,70 +1992,54 @@ function withDouyinAccess(action,skip=null) {
     show('other',true);
   }
 }
+function requestSelectionAccess(c,next) {
+  if (!c.restored || prefs.douyinAccess ||
+      !c.items.some(item=>item.source==='抖音' && c.selected.has(item.link))) return false;
+  // Only a foreground, explicit action may prompt for access to old works.
+  withDouyinAccess(()=>{if (canInspect(c)) next();});
+  return true;
+}
 function openDouyin(event) {
+  const retry=event.currentTarget===$('openDouyinError') || event.currentTarget===$('openDouyinWarning');
+  if (retry) {
+    const target=model.catalog?.retryDouyin;
+    if (target) withDouyinAccess(()=>dyTabs.open({...target,retry:true}));
+    return;
+  }
   const current=parse($('links').value).urls?.find(u=>/^https:\/\/(?:www\.douyin\.com\/(?:video|note)|live\.douyin\.com)\//.test(u));
   const id=current?.split('/').pop()||'';
-  const retry=event.currentTarget===$('openDouyinError') || event.currentTarget===$('openDouyinWarning');
   const kind=current?.includes('/note/')?'note':douyin.roomID(current)?'live':'video';
-  const reuse=dyTabs.exists && !retry;
-  withDouyinAccess(()=>dyTabs.open({id:reuse?'':id,retry,kind}));
+  withDouyinAccess(()=>dyTabs.open({id:dyTabs.exists?'':id,kind}));
 }
 $('homeDouyin').onclick=$('openDouyin').onclick=$('openDouyinWarning').onclick=$('openDouyinError').onclick=openDouyin;
 $('douyinAccess').onchange=e=>setDouyinAccess(e.target.checked);
-function searchLinks(urls) {
-  // Short codes can name a live room or a work. Ask about the optional
-  // browser only if the engine resolves one to a regular Douyin work.
-  model.shortLinks=!prefs.douyinAccess&&urls.some(url=>url.startsWith('https://v.douyin.com/'))?urls:null;
-  const request={urls,concurrency:prefs.concurrency};
-  run('search',request);
-}
-function beginReplay() {
-  const {record,reuseSpec}=model.historyDraft;
-  model.managerFromSpace=model.fromSpace=false;
-  space.reset();
-  run('search',{record,reuseSpec,concurrency:prefs.concurrency});
+function searchLinks(urls,initialText) {
+  const draftRevision=initialText===undefined?undefined:++model.draftRevision;
+  searches.add({urls},{initialText,draftRevision});
 }
 function replayHistory(row,reuseSpec) {
   if (row.type==='live') {liveUI.search(row.platform,row.number);return;}
   const open=()=>{
-    const id=model.catalog?.id;
-    const start=()=>{
-      if (model.pending || id!==model.catalog?.id) return;
-      const kinds=row.extras||[];
-      const extras=row.type==='extras'?{cover:kinds.includes('cover'),caption:kinds.includes('caption'),subtitles:kinds.filter(k=>!['cover','caption'].includes(k))}:null;
-      model.historyDraft={record:row.record,reuseSpec:reuseSpec && row.type!=='note',mode:['video','note'].includes(row.type)?'':row.type,extras};
-      if (id) run('edit',{id});
-      else beginReplay();
-    };
-    if (!id) start();
-    else ask('historyReplay','打开历史作品？','当前的检索结果和选择会关闭。首页输入和已有下载任务会保留。','打开作品',start);
+    const kinds=row.extras||[];
+    const extras=row.type==='extras'?{cover:kinds.includes('cover'),caption:kinds.includes('caption'),subtitles:kinds.filter(k=>!['cover','caption'].includes(k))}:null;
+    const replay={record:row.record,reuseSpec:reuseSpec && row.type!=='note',mode:['video','note'].includes(row.type)?'':row.type,extras};
+    searches.add({record:replay.record,reuseSpec:replay.reuseSpec},{replay});
   };
   if (row.platform==='抖音') withDouyinAccess(open);
   else open();
 }
 function openSpaceWorks(urls) {
   if (!space.visible || model.pending || !urls.length || model.biliAccess!=='login') return;
-  if (model.catalog) {
-    const id=model.catalog.id;
-    ask('spaceReplace','打开新的下载页？',
-      '当前的检索结果、勾选和画质选择将关闭。首页输入的链接和已有下载任务会保留。','打开下载页',()=>{
-        if (!space.visible || model.catalog?.id!==id || model.pending) return;
-        model.spaceDraft=urls;
-        run('edit',{id});
-      });
-    return;
-  }
-  space.suspend(true);
-  model.fromSpace=true;
-  run('search',{urls,fromSpace:true,concurrency:prefs.concurrency});
+  searches.add({urls,fromSpace:true});
 }
 $('start').onclick=()=>{
   const p=preview(true);
   if (p.error) {$('links').focus();return;}
   if (p.warning) note(p.warning+'正在检索其他有效输入。');
   const other=p.urls.filter(url=>!url.startsWith('https://www.douyin.com/'));
-  if (other.length===p.urls.length) {searchLinks(p.urls);return;}
-  withDouyinAccess(()=>searchLinks(p.urls),other.length?()=>searchLinks(other):null);
+  const value=$('links').value;
+  if (other.length===p.urls.length) {searchLinks(p.urls,value);return;}
+  withDouyinAccess(()=>searchLinks(p.urls,value),other.length?()=>searchLinks(other,value):null);
 };
 document.addEventListener('dragover',e=>{
   e.preventDefault();
@@ -2101,7 +2118,7 @@ document.addEventListener('keydown',e=>{
       $('filter').value='';$('filter').oninput();e.preventDefault();return;
     }
     if (model.side) side(false);
-    else if (model.view==='results') $('edit').click();
+    else if (model.view==='results'||model.view==='search') $('edit').click();
     else if (model.view==='transfers') $('backHome').click();
   }
   if (e.ctrlKey && e.key==='Enter' && editing()) {
@@ -2139,6 +2156,7 @@ const space=initBiliSpace({openWorks:openSpaceWorks,openManager(recordings){
   if (recordings) liveUI.enter();
   else $('manager').click();
 }});
+const searches=initSearches();
 showPreferences();
 const settings=initSettings();
 initBandwidth();

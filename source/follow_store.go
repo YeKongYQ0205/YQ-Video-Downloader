@@ -46,17 +46,13 @@ func (s followSettings) valid() bool {
 func (p locations) loadFollowBook() (followBook, error) {
 	fresh := followBook{Version: 3, Settings: defaultFollowSettings(), Accounts: map[string]map[string]followRule{}}
 	bad := errors.New("无法读取关注直播设置，已暂停监测。请检查本机的 follow-live.json。")
-	if p.checkStateRoot() != nil || stateFile(p.followPath()) != nil {
+	if p.checkStateRoot() != nil {
 		return fresh, bad
 	}
-	fi, err := os.Stat(p.followPath())
+	data, err := readStateBytes(p.followPath(), followFileLimit, nil)
 	if os.IsNotExist(err) {
 		return fresh, nil
 	}
-	if err != nil || fi.Size() > followFileLimit {
-		return fresh, bad
-	}
-	data, err := os.ReadFile(p.followPath())
 	var b followBook
 	if err != nil || json.Unmarshal(data, &b) != nil || (b.Version < 1 || b.Version > 3) || b.Accounts == nil ||
 		b.Run != "" && !followRunID.MatchString(b.Run) ||

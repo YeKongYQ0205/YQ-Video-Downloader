@@ -44,7 +44,7 @@ func (s *attachmentSource) generic(ctx context.Context, p locations, target vide
 	if wantSubs {
 		fields = "%(.{playlist_index,thumbnail,subtitles,automatic_captions})j"
 	}
-	args := append(probeArgs(fields, false), "--color", "never", "--no-warnings")
+	args := append(probeArgs(ctx, fields, false), "--color", "never", "--no-warnings")
 	cmd := downloader(p, append(args, entryArgs(target.index)...))
 	cmd.Stdin = strings.NewReader(target.url + "\n")
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)

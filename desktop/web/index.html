@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="douyin.css">
   <link rel="stylesheet" href="live.css">
   <link rel="stylesheet" href="follow.css">
+  <link rel="stylesheet" href="search.css">
   <script defer src="model.js"></script>
   <script defer src="updates.js"></script>
   <script defer src="settings.js"></script>
@@ -20,6 +21,8 @@
   <script defer src="douyin-tabs.js"></script>
   <script defer src="live.js"></script>
   <script defer src="follow.js"></script>
+  <script defer src="search.js"></script>
+  <script defer src="search-exit.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -207,6 +210,13 @@
             <button id="manager" aria-controls="transfers"><span><svg><use href="#i-download"/></svg><b id="batchCount" hidden></b></span>下载管理</button>
             <button id="settings" title="设置 (Ctrl+,)" aria-controls="side"><span><svg><use href="#i-settings"/></svg></span>设置</button>
           </nav>
+          <div class="row" id="searchNotice" hidden>
+            <svg aria-hidden="true"><use href="#i-search"/></svg>
+            <span id="searchSummary" role="status"></span>
+            <button class="link" id="searchResume" hidden>返回检索</button>
+            <button class="link" id="searchLatest" hidden>上一批结果</button>
+            <button class="link" id="searchRecords" aria-controls="searchPane">检索记录</button>
+          </div>
           <button id="dyResume" hidden>
             <span id="dyThumb"><svg><use href="#i-dy-note"/></svg><img id="dyResumeImage" alt="" hidden><i></i></span>
             <span class="dyResumeInfo"><strong id="dyResumeTitle" dir="auto"></strong><small id="dyResumeTime"></small></span>
@@ -215,13 +225,21 @@
           <button id="batchNotice" class="link" hidden></button>
         </div>
       </section>
-      <section class="pane" id="results" hidden>
+      <section class="pane" id="search" hidden>
         <div class="center" id="searching">
-          <div class="spinner" aria-hidden="true"></div>
+          <div class="spinner" id="searchSpinner" aria-hidden="true"></div>
           <h2 id="searchStatus" role="status">正在检索视频</h2>
           <progress id="searchProgress" aria-label="检索进度"></progress>
-          <button id="stopSearch" class="subtle">停止检索</button>
+          <p id="searchHint"></p>
+          <div class="row">
+            <button id="stopSearch">停止检索</button>
+            <button id="leaveSearch" class="subtle">后台检索</button>
+          </div>
         </div>
+      </section>
+      <section class="pane" id="results" hidden>
+        <div class="center" id="loadingResults" role="status" hidden>正在打开检索结果…</div>
+        <p id="restoredHint" hidden>已保存的结果 · 仅在解析或下载时联网核验所选作品。</p>
         <div id="searchWarning" class="warning" hidden><span id="searchWarningText"></span> <button class="link" id="openDouyinWarning" hidden>打开抖音网页</button></div>
         <div id="overview" hidden>
           <div class="cover" id="collectionCover" hidden>
@@ -279,6 +297,7 @@
           <button class="quiet" id="finishedTab" title="本次启动后，本批已完成的项目" aria-controls="finishedList" aria-pressed="false"><svg><use href="#i-done"/></svg>已完成<span id="finishedCount"></span></button>
           <button class="quiet" id="liveTab" aria-controls="livePane" aria-pressed="false"><svg><use href="#i-live"/></svg>直播录制<span id="liveCount">0</span></button>
           <button class="quiet" id="historyTab" title="查看历次保存在此设备上的下载记录" aria-controls="historyPane" aria-pressed="false"><svg><use href="#i-history"/></svg>历史记录</button>
+          <button class="quiet" id="searchTab" title="查看检索队列和本机保存的检索结果" aria-controls="searchPane" aria-pressed="false"><svg><use href="#i-search"/></svg>检索记录<span id="searchCount"></span></button>
           <button class="quiet" id="newBatch" title="新建下载" hidden><svg><use href="#i-add"/></svg><span>新建下载</span></button>
           <div id="batchBrowser" hidden>
             <div class="row batchHeading"><strong>下载批次</strong><span id="batchTotal"></span></div>
@@ -286,6 +305,27 @@
             <select id="batchSelect" aria-label="切换下载批次"></select>
           </div>
         </nav>
+        <section class="pane" id="searchPane" aria-labelledby="searchHeading" hidden>
+          <div class="row">
+            <h2 id="searchHeading" tabindex="-1">检索记录</h2>
+            <span class="muted" id="searchTotals"></span>
+            <button class="link" id="searchCurrent" hidden>返回当前结果</button>
+            <button class="quiet" id="searchRefresh" title="刷新检索记录"><svg><use href="#i-refresh"/></svg>刷新</button>
+          </div>
+          <p id="searchFeedback" role="status" hidden></p>
+          <div class="list" id="searchList" role="region" tabindex="0" aria-label="检索队列和已保存结果">
+            <h3 id="searchQueueTitle" hidden>检索队列</h3>
+            <div id="searchJobs" role="group" aria-labelledby="searchQueueTitle"></div>
+            <h3 id="searchSavedTitle">已保存结果</h3>
+            <div id="searchRows" role="group" aria-labelledby="searchSavedTitle"></div>
+            <p id="searchEmpty">暂无检索记录。检索完成后，有效结果会自动保存在本机。</p>
+          </div>
+          <nav class="row" id="searchPages" aria-label="检索记录分页" hidden>
+            <button id="searchPrev" class="quiet">上一页</button>
+            <span id="searchPage"></span>
+            <button id="searchNext" class="quiet">下一页</button>
+          </nav>
+        </section>
         <div class="pane" id="batchPane">
           <div class="row stats">
             <h2 id="stage" role="status">正在下载</h2>
@@ -571,7 +611,7 @@
           <div class="row option closeOption">
             <div>
               <h3 id="closeLabel">点击关闭按钮时</h3>
-              <p id="closeHint">隐藏后继续下载，右键点击托盘图标可退出。</p>
+              <p id="closeHint">隐藏后继续检索、下载和录制，右键点击托盘图标可退出。</p>
             </div>
             <div class="segments" role="group" aria-labelledby="closeLabel" aria-describedby="closeHint">
               <label><input type="radio" name="closeAction" value="tray" checked><span><svg><use href="#i-tray"/></svg>隐藏到托盘</span></label>
@@ -579,6 +619,17 @@
             </div>
           </div>
           <label class="row setting option">下载完成后通知<input id="notify" type="checkbox" role="switch"></label>
+          <div class="row option" id="searchRetention">
+            <div>
+              <h3><label for="searchLimit">检索记录保留批数</label></h3>
+              <p id="searchLimitHint">可保留最近 1–200 批，默认 20 批。超出后自动清理最早的记录。</p>
+              <p role="status" id="searchLimitMessage" hidden></p>
+            </div>
+            <div class="row">
+              <input id="searchLimit" type="number" min="1" max="200" step="1" value="20" required aria-describedby="searchLimitHint searchLimitMessage">
+              <button id="applySearchLimit" class="subtle" disabled>应用</button>
+            </div>
+          </div>
           <div class="option" id="autoOptions">
             <label class="row setting">自动解析视频<input id="autoResolve" type="checkbox" role="switch" aria-controls="scopeOption" aria-describedby="resolveHint"></label>
             <p id="resolveHint"></p>
@@ -799,7 +850,7 @@
           <input type="checkbox" id="clearSettings" checked>清除个人设置<span>含下载选项和默认保存位置</span>
         </label>
         <label class="autoRow">
-          <input type="checkbox" id="clearHistory" checked>清除下载历史记录<span>含查重记录和最近保存位置</span>
+          <input type="checkbox" id="clearHistory" checked>清除下载历史和检索记录<span>含查重记录和最近保存位置</span>
         </label>
         <label class="autoRow">
           <input type="checkbox" id="clearLogins" checked aria-describedby="clearLoginsHint">清除 bilibili 和抖音的登录信息
@@ -892,6 +943,16 @@
       <button id="downloadAgain">全部另存一份</button>
       <button id="skipSaved">跳过已保存项</button>
       <button class="primary" id="applyRepeat" disabled>按选择下载</button>
+    </div>
+  </dialog>
+  <dialog id="searchExitDialog" aria-labelledby="searchExitTitle" aria-describedby="searchExitText">
+    <h2 id="searchExitTitle"></h2>
+    <p id="searchExitText" role="status"></p>
+    <div class="actions">
+      <button id="searchExitBack" autofocus>取消</button>
+      <button id="searchExitStop">停止并退出</button>
+      <button id="searchExitContinue" class="primary">转到托盘继续</button>
+        <button id="searchExitDiscard" hidden>确认放弃并退出</button>
     </div>
   </dialog>
   <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmText">

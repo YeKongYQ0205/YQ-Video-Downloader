@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -34,6 +35,30 @@ type mediaSample struct {
 	Format  struct{ Duration string }
 }
 
+// Even a short packet sample can include large stream tags. Bound the
+// reports from both probes while the process is running. A writer error
+// makes Run fail, so a complete-looking prefix cannot pass validation.
+type probeReport []byte
+
+func (out *probeReport) Write(p []byte) (int, error) {
+	const maxReport = 4 << 20
+	if len(p) > maxReport-len(*out) {
+		return 0, errMediaInvalid
+	}
+	*out = append(*out, p...)
+	return len(p), nil
+}
+
+func readMediaSample(cmd *exec.Cmd) mediaSample {
+	var out probeReport
+	cmd.Stdout = &out
+	var result mediaSample
+	if cmd.Run() != nil || json.Unmarshal(out, &result) != nil {
+		return mediaSample{}
+	}
+	return result
+}
+
 // Probe a bounded sample with an explicit local demuxer. A successful
 // metadata lookup alone does not prove that any packet can be decoded.
 func sampleMedia(ctx context.Context, p locations, path, demuxer string) mediaSample {
@@ -50,12 +75,7 @@ func sampleMedia(ctx context.Context, p locations, path, demuxer string) mediaSa
 		args = append(args, "-read_intervals", "%+#96", "-count_frames", "-show_entries",
 			"stream=index,codec_type,codec_name,width,height,channels,duration,nb_read_frames,bit_rate:stream_tags=language:stream_disposition=attached_pic:format=duration",
 			"-of", "json", path)
-		out, err := dyTool(ctx, p, "ffprobe", args...).Output()
-		var result mediaSample
-		if err != nil || json.Unmarshal(out, &result) != nil {
-			return mediaSample{}
-		}
-		return result
+		return readMediaSample(dyTool(ctx, p, "ffprobe", args...))
 	}
 	sample := read(-1)
 	// A long audio lead-in or delayed soundtrack can fill the initial
@@ -138,16 +158,22 @@ func completeMovie(ctx context.Context, path string) bool {
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
+	return completeMediaBoxes(ctx, f, info.Size(), false)
+}
+
+// MP4 and AVIF share top-level box sizes. Only a still AVIF may use a
+// nonempty meta box instead of moov. Pictures already have a byte limit.
+func completeMediaBoxes(ctx context.Context, f *os.File, end int64, avif bool) bool {
 	var header [16]byte
-	var movie, media bool
-	for pos, boxes := int64(0), 0; pos < info.Size(); boxes++ {
-		if ctx.Err() != nil || boxes >= 1_000_000 {
+	var metadata, media bool
+	for pos, boxes := int64(0), 0; pos < end; boxes++ {
+		if ctx.Err() != nil || !avif && boxes >= 1_000_000 {
 			return false
 		}
 		if _, err := f.ReadAt(header[:8], pos); err != nil {
 			return false
 		}
-		left := uint64(info.Size() - pos)
+		left := uint64(end - pos)
 		size, minimum := uint64(binary.BigEndian.Uint32(header[:4])), uint64(8)
 		switch size {
 		case 0: // Final box extending to EOF.
@@ -162,14 +188,16 @@ func completeMovie(ctx context.Context, path string) bool {
 			return false
 		}
 		switch string(header[4:8]) {
+		case "meta":
+			metadata = metadata || avif && size > minimum+4
 		case "moov":
-			movie = movie || size > minimum
+			metadata = metadata || size > minimum
 		case "mdat":
 			media = media || size > minimum
 		}
 		pos += int64(size)
 	}
-	return movie && media
+	return metadata && media
 }
 
 // Only quarantine this task's failed staging file. Leaving it at its

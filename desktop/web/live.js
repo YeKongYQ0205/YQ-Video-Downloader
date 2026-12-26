@@ -24,7 +24,7 @@ class LiveSelection {
     for (const job of this.jobs.values()) if (this.active(job) && this.key(job)===key) return job;
     return null;
   }
-  canPick(item) {return !!item.liveID && item.liveState==='online' && !this.current(item);}
+  canPick(item) {return !!item.liveID && !item.readOnly && item.liveState==='online' && !this.current(item);}
   draft(item) {
     const key=this.key(item);
     if (!this.drafts.has(key)) this.drafts.set(key,{
@@ -109,12 +109,12 @@ function initLiveRecordings() {
   function enter(){
     if(model.pending)return;
     if(model.view!=='transfers')navigate('transfers');
-    localDownloads.leave();
+    localDownloads.leave();searches.leave();
     closeMenu();rememberScroll();
     show('batchPane',false);show('livePane',true);
     for (const id of ['activeTab','finishedTab','historyTab'])$(id).setAttribute('aria-pressed','false');
     $('liveTab').setAttribute('aria-pressed','true');
-    $('liveSearch').querySelector('span').textContent=model.catalog?'返回检索结果':'检索直播间';
+    $('liveSearch').querySelector('span').textContent=model.managerBack==='results'?'返回检索结果':model.managerBack==='search'?'返回检索进度':'检索直播间';
     showBatchIndex();
     summary();
   }
@@ -140,16 +140,16 @@ function initLiveRecordings() {
     row.querySelector('.clockField').hidden=d.until!=='clock';
     const label=item.liveQualities?.find(x=>x.id===d.quality)?.label||'最高可用';
     const meta=row.querySelector('.meta');
-    const detail=item.liveState==='online'?[label,segmentLabel(d.segment)]:[item.liveState==='offline'?'开播后请重新检索':item.message];
+    const detail=item.readOnly?[item.message||'请重新检索直播间']:item.liveState==='online'?[label,segmentLabel(d.segment)]:[item.liveState==='offline'?'开播后请重新检索':item.message];
     meta.textContent=meta.title=[item.source,item.author,'房间 '+item.liveID,...detail].filter(Boolean).join(' · ');
   }
   function fill(row,item){
     const d=state.draft(item),pick=row.querySelector('.pick'),toggle=row.querySelector('.rowToggle');
-    const job=state.current(item),status=job?.phase||item.liveState;
+    const job=!item.readOnly && state.current(item),status=job?.phase||item.liveState;
     const fields=row.querySelector('.liveFields');
     if(!row.dataset.ready){
       row.dataset.ready='1';
-      fillImage(row.querySelector('img'),item.thumbnail);
+      fillImage(row.querySelector('img'),item.readOnly?'':item.thumbnail);
       row.querySelector('.index').textContent=String(item.link).padStart(2,'0');
       const title=row.querySelector('.title');
       title.textContent=title.title=item.title;
@@ -183,14 +183,15 @@ function initLiveRecordings() {
     }
     row.dataset.phase=status;
     pick.disabled=!state.canPick(item);
+    if(item.readOnly)pick.setAttribute('aria-label','直播间 '+item.title+'，仅供查看，请重新检索');
     pick.checked=!pick.disabled&&state.selected.has(state.key(item));
-    toggle.hidden=item.liveState!=='online'&&!job;
+    toggle.hidden=item.readOnly || item.liveState!=='online'&&!job;
     toggle.dataset.running=String(!!job);
     if(job||toggle.hidden)expand(row,false);
     toggle.querySelector('span').textContent=job?'查看任务':fields.hidden?'设置':'收起';
     toggle.setAttribute('aria-label',(job?'查看任务':'录制设置')+'，'+item.title);
     const label=row.querySelector('.liveStatus');
-    label.textContent=phases[status]||'不可用';
+    label.textContent=item.readOnly?'仅供查看':phases[status]||'不可用';
     label.title=item.message||label.textContent;
     paintOptions(row,item,d);
   }
@@ -199,7 +200,7 @@ function initLiveRecordings() {
     const only=items.length>0&&items.length===c.items.length;
     $('results').classList.toggle('liveOnly',only);
     $('results').classList.toggle('mixedLive',!!items.length&&!only);
-    show('liveStart',!!items.length);
+    show('liveStart',items.some(i=>!i.readOnly));
     show('resolve',!only);show('download',!only);
     if(!items.length)return;
     if(only){
@@ -287,7 +288,7 @@ function initLiveRecordings() {
           showBatchIndex();
           for(const item of roomRows()){
             const row=resultRow(item.link);
-            if(!row || state.key(s)!==state.key(item))continue;
+            if(!row || item.readOnly || state.key(s)!==state.key(item))continue;
             if(s.liveState&&s.link){
               item.liveState=s.liveState;
               item.message=s.message;
@@ -330,7 +331,6 @@ function initLiveRecordings() {
         break;
       case 'douyinRecord':if(prefs.douyinAccess)search('抖音',s.id);break;
       case 'offline':case 'blocked':case 'idle':
-        model.nextSearch=model.shortLinks=null;
         exiting=false;state.resetCatalog();state.jobs.clear();cards.clear();
         $('liveJobs').replaceChildren();leave();summary();return false;
       default:return false;
@@ -342,15 +342,9 @@ function initLiveRecordings() {
     const url=(platform==='抖音'?'https://live.douyin.com/':'https://live.bilibili.com/')+id;
     if(model.side)side(false);
     if(model.login||space.visible||document.querySelector('dialog[open]')){note('请先返回检索页面。');return;}
-    const current=model.catalog;
-    if(current){
-      const room=current.items.find(x=>x.source===platform&&x.liveID===id);
-      if(room&&state.current(room)){enter();return;}
-      ask('replaceLive','重新检索直播间？','将关闭当前检索结果。正在录制和下载的任务会继续。','检索直播间',()=>{
-        if(model.catalog!==current||model.pending)return;
-        model.nextSearch=[url];run('edit',{id:current.id});
-      });
-    }else searchLinks([url]);
+    const room=model.catalog?.items.find(x=>x.source===platform&&x.liveID===id);
+    if(room&&state.current(room)){enter();return;}
+    searchLinks([url]);
   }
   $('liveStart').onclick=()=>{
     const c=model.catalog;

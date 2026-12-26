@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -39,6 +38,7 @@ func (f savedOutput) validSpec() bool {
 
 const outputMissing = "未能核对本项成品。请检查保存位置后重试。"
 const outputConflict = "同名文件已变化、为空或无法核对来源。请先移走或改名，再重试。"
+const maxOutputBytes = 4 << 20 // up to 1,000 media files in a legacy playlist
 
 var errOutputConflict = errors.New(outputConflict)
 
@@ -110,20 +110,19 @@ func regularFileInfo(dir, name string) (savedOutput, error) {
 }
 
 func (p locations) readOutputs(t task, i int) ([]savedOutput, error) {
-	path := p.receipt(i)
-	if err := stateFile(path); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readStateBytes(p.receipt(i), maxOutputBytes, nil)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var out []savedOutput
-	if json.Unmarshal(raw, &out) != nil || len(out) == 0 || len(out) > maxExpandedLinks ||
-		(len(t.Selection) != 0 && len(out) != 1) {
+	limit := maxExpandedLinks
+	if len(t.Selection) != 0 {
+		limit = 1
+	}
+	out, err := decodeStateList[savedOutput](raw, limit)
+	if err != nil || len(out) == 0 {
 		return nil, errors.New(outputMissing)
 	}
 	for _, file := range out {
@@ -167,7 +166,7 @@ func (p locations) recordMedia(t task, i int, path string, height int, codec, au
 	if len(files) >= maxExpandedLinks || (len(t.Selection) != 0 && len(files) != 0) {
 		return errors.New(outputMissing)
 	}
-	return saveJSON(p.receipt(i), append(files, file))
+	return saveBoundedJSON(p.receipt(i), append(files, file), maxOutputBytes)
 }
 
 // 显式勾选的一项只对应一个文件。最终移动回执可能比 .ids 先落盘；
@@ -188,12 +187,12 @@ func (p locations) verifiedCount(t task, i int) int {
 }
 
 func (p locations) verifiedMedia(t task, i int) []savedOutput {
-	archive := p.archive(i)
-	if stateFile(archive) != nil {
+	files, err := p.readOutputs(t, i)
+	if err != nil || len(files) == 0 {
 		return nil
 	}
-	files, err := p.readOutputs(t, i)
-	if err != nil || len(files) == 0 || !matchesArchive(t, len(files), archiveCount(archive)) {
+	count, err := readArchiveCount(p.archive(i))
+	if err != nil || !matchesArchive(t, len(files), count) {
 		return nil
 	}
 	dir := p.out(t)
@@ -220,14 +219,14 @@ func (p locations) prepareOutput(t task, i int) error {
 		return errors.New(outputMissing)
 	}
 	archive := p.archive(i)
-	if err := checkTransferFile(archive); err != nil {
+	count, err := readArchiveCount(archive)
+	if err != nil {
 		return err
 	}
 	files, err := p.readOutputs(t, i)
 	if err != nil {
 		return err
 	}
-	count := archiveCount(archive)
 	if count == 0 && len(files) == 0 {
 		return nil
 	}

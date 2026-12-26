@@ -20,13 +20,22 @@ function frameRate(value) {
 }
 
 async function biliGet(path) {
-  const response=await fetch(biliOrigin+path,{
-    credentials:'include',cache:'no-store',redirect:'error',
-    signal:AbortSignal.timeout(10000)
-  });
+  let response;
+  try {
+    response=await fetch(biliOrigin+path,{
+      credentials:'include',cache:'no-store',redirect:'error',
+      signal:AbortSignal.timeout(10000)
+    });
+  } catch (e) {
+    // Treat a fetch failure as a network error, never a malformed playback object.
+    if (e?.name==='TypeError') throw Object.assign(new Error(),{network:true});
+    throw e;
+  }
   // A rate limit may arrive as an HTTP response without a JSON body.
   // Only the status is needed by the account view.
-  if (!response.ok) throw Object.assign(new Error(),{status:response.status});
+  if (!response.ok) throw Object.assign(new Error(),{
+    status:response.status, retryAfter:!!response.headers?.get('Retry-After')
+  });
   return response.json();
 }
 
@@ -120,6 +129,10 @@ async function biliPlayback({ep,bvid,cid,download,subtitles,audioOnly}={}) {
     if (subtitles) return await biliSubtitles(bvid,cid);
     const response=await biliGet(path);
     const {code,result,data}=response;
+    if ([-352,-412,-429,-509,-799].includes(code)) return {access:'error',issue:'limited'};
+    if (code===-101) return {access:'error',issue:'login'};
+    if (code===-403) return {access:'error',issue:'denied'};
+    if (code===-404) return {access:'error',issue:'missing'};
     const p=ep ? result || data : data;
     const v=ep ? p?.video_info : p;
     const session=p?.play_view_business_info?.user_status?.is_login;
@@ -161,8 +174,17 @@ async function biliPlayback({ep,bvid,cid,download,subtitles,audioOnly}={}) {
     const episode=p.play_view_business_info?.episode_info;
     const title=episode ? [episode.title,episode.long_title].filter(s=>typeof s==='string' && s).join(' ').slice(0,512) : undefined;
     return {access,info,title};
-  } catch {
+  } catch (e) {
     // An authenticated request that fails must not silently become a guest download.
+    const status=e?.status;
+    if ([412,429,509].includes(status)) return {access:'error',issue:'limited'};
+    if (status===401) return {access:'error',issue:'login'};
+    if (status===403) return {access:'error',issue:'denied'};
+    if (status===404 || status===410) return {access:'error',issue:'missing'};
+    if (e?.retryAfter) return {access:'error',issue:'later'};
+    if (e?.name==='TimeoutError' || status===408 || status===504) return {access:'error',issue:'timeout'};
+    if ([500,502,503].includes(status)) return {access:'error',issue:'server'};
+    if (e?.network) return {access:'error',issue:'network'};
     return {access:'error'};
   }
 }

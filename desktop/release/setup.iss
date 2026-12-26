@@ -93,7 +93,7 @@ ExitSetupMessage=确定要退出安装吗？
 FinishedHeadingLabel=安装完成
 SetupAppRunningError=请先退出 %1，包括托盘中的窗口。
 UninstallAppRunningError=请先退出 %1，包括托盘中的窗口。
-ConfirmUninstall=确认卸载 %1？%n%n将移除程序及快捷方式，自动清除未完成的任务和临时文件。个人设置、下载历史记录和登录信息按上一步的选择处理。已下载的视频、音频和附件会保留。
+ConfirmUninstall=确认卸载 %1？%n%n将移除程序及快捷方式，自动清除未完成的任务和临时文件。个人设置、下载历史和检索记录、登录信息按上一步的选择处理。已下载的视频、音频和附件会保留。
 UninstalledAll=已卸载 %1。
 
 [Tasks]

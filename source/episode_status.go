@@ -50,11 +50,8 @@ func (m *batchManager) activeMedia(mode string) activeIndex {
 			out.put(t.historyKey(i), state)
 			out.put(submissionKey(t.URLs[i]), state)
 			details := t.details(i)
-			for _, id := range []string{details.Season, details.Alias} {
-				if id != "" {
-					out.put(workDigest(id), state)
-				}
-			}
+			out.put(workDigest(details.Season), state)
+			out.put(workDigest(details.Alias), state)
 		}
 		if v.queue != nil {
 			for _, row := range v.queue.active {
@@ -88,17 +85,16 @@ func (h downloadHistory) episodeView(c videoCatalog, req request, active activeI
 	byKey, err := h.byKey(req.Mode)
 	// All visible choices, including unselected rows, refer to this snapshot.
 	// A protected row never becomes selectable because it has a local file.
-	req.Selected = nil
-	for i, row := range c.rows {
-		if row.item.Status != "protected" && row.item.Status != "preview" && row.item.Status != "live" && !(req.Mode == "audio" && row.item.ImageCount > 0) {
+	req.Selected = make([]int, 0, len(c.rows))
+	for i := range c.rows {
+		if c.rows[i].item.selectable(req.Mode) {
 			req.Selected = append(req.Selected, i+1)
 		}
 	}
 	chosen := c.selectedFormats(req)
-	for i, row := range c.rows {
-		v := row.target
-		key := historyKey(v.url, v.index, v.cid)
-		f := chosen[i+1]
+	for i := range c.rows {
+		row := &c.rows[i]
+		key := row.target.historyKey()
 		status := episodeState{State: "new"}
 		switch {
 		case active[key] != "":
@@ -106,14 +102,17 @@ func (h downloadHistory) episodeView(c videoCatalog, req request, active activeI
 		case err != nil || chosen == nil && len(req.Selected) > 0:
 			status = episodeState{"unverified", historyWarning}
 		case len(byKey[key]) != 0:
-			status = matchEpisode(byKey[key], req, f, row.item.albumDigest)
+			status = matchEpisode(byKey[key], req, chosen[i+1], row.item.albumDigest)
 		}
 		result.Episodes[i] = status
 	}
 	return result
 }
 
-func matchEpisode(entries []*historyEntry, req request, f formatOption, albumDigest string) episodeState {
+func matchEpisode(entries []*historyEntry, req request, f *formatOption, albumDigest string) episodeState {
+	if f == nil {
+		f = &formatOption{}
+	}
 	best := episodeState{State: "missing"}
 	rank := map[string]int{"missing": 1, "unverified": 2, "different": 3, "saved": 4}
 	spec := f.trackSpec()
@@ -130,10 +129,7 @@ func matchEpisode(entries []*historyEntry, req request, f formatOption, albumDig
 				if e.Details.AlbumDigest != albumDigest {
 					state, why = "different", "当前图片数量或顺序与已保存的图文不同。"
 				}
-			case spec.Height > 0 && e.File.Height > 0 && spec.Height != e.File.Height,
-				codec != "" && e.File.Codec != "" && codec != e.File.Codec,
-				audio != "" && e.AudioID != "" && audio != e.AudioID,
-				spec.Digest != "" && e.Track != "" && spec.Digest != e.Track:
+			case e.differs(spec.Height, codec, audio, spec.Digest):
 				state, why = "different", "已有成品的画质、编码或音轨与当前选择不同。"
 			case f.selector == "" && req.Mode == "" && (req.Quality == "720" && e.File.Height > 720 || req.Quality == "1080" && e.File.Height > 1080):
 				state, why = "different", "已有成品的画质高于当前选择的上限。"
@@ -213,7 +209,11 @@ func (h downloadHistory) coverView(req request, db workIndex, active activeIndex
 	db.editions = maps.Clone(db.editions)
 	db.legacy = maps.Clone(db.legacy)
 	go func() {
-		entries, err := h.read()
+		var entries []historyEntry
+		s, err := h.snapshot()
+		if err == nil {
+			entries = s.rows
+		}
 		byWork := make(map[string][]*historyEntry, len(entries))
 		for i := range entries {
 			e := &entries[i]
