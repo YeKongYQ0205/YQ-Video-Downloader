@@ -107,7 +107,7 @@ func reason(s, fallback string) string {
 }
 
 func downloadFailure(s, fallback string) (string, error) {
-	s = strings.ToLower(s)
+	s = errorURL.ReplaceAllString(strings.ToLower(s), "")
 	has := func(v string) bool { return strings.Contains(s, v) }
 	// Episode identifiers and read counts often include three-digit numbers.
 	// Only an explicit HTTP status should decide whether another route is safe.
@@ -124,15 +124,15 @@ func downloadFailure(s, fallback string) (string, error) {
 		return "没有符合所选画质的视频格式。", nil
 	case has("unsupported url"), has("not a valid url"):
 		return "暂不支持此链接。请使用视频页、列表页或视频直链。", nil
-	case status == "429", has("too many requests"):
+	case status == "429", has("too many requests"), has("rate limit"), has("retry-after"):
 		return "站点请求过于频繁，请稍后再试。", nil
-	case has("sign in"), status == "403", has("forbidden"), has("login"), has("private video"), status == "401", has("unauthorized"):
+	case has("captcha"), has("log in"), has("sign in"), status == "403", has("forbidden"), has("login"), has("private video"), status == "401", has("unauthorized"):
 		return "站点限制了访问，请检查视频是否可公开打开。", nil
-	case status == "404", has("drm"):
+	case status == "404", status == "410", has("drm"):
 		return "部分视频不可用，请检查原链接。", nil
-	case has("timed out"), has("timeout"), has("network"), has("connection"), has("resolve"), has("getaddrinfo"),
-		status == "500", status == "502", status == "503", status == "504",
-		has("incomplete read"), has("incompleteread"), has("unexpected eof"), has("bytes read,"):
+	case status == "" && (has("timed out") || has("timeout") || transportFailure(s)):
+		return "网络连接中断，请检查网络。", errDisconnected
+	case has("network"), has("connection"), has("resolve"), status == "408", status == "500", status == "502", status == "503", status == "504":
 		return "网络连接异常，请检查网络后继续。", errRouteNetwork
 	case has("not found"), has("unavailable"):
 		return "部分视频不可用，请检查原链接。", nil
@@ -230,11 +230,7 @@ func downloadBase(p locations, t task, i int) []string {
 		}
 	}
 	// 并发视频越多，给每个视频的分片并发额度越少，单项最低仍有一个传输通道。
-	fragments := max(1, 6/parallelism(t))
-	if t.rateBytes > 0 {
-		// Per-fragment limits must not multiply the slot's allowance.
-		fragments = 1
-	}
+	fragments := t.pool.fragments(t.ID, max(1, 6/parallelism(t)))
 	home := p.readyDir(t, i)
 	if t.Naming != "" {
 		name = "media.%(ext)s"
@@ -248,10 +244,7 @@ func downloadBase(p locations, t task, i int) []string {
 		"--socket-timeout", "24", "--retry-sleep", "2", "--download-archive", p.archive(i),
 		"-P", "home:" + home, "-P", "temp:" + temp,
 		"-o", name}
-	if t.rateBytes > 0 {
-		args = append(args, "--limit-rate", strconv.FormatInt(t.rateBytes, 10))
-	}
-	if t.Mode == "audio" {
+	if t.Mode == "audio" && !t.customAudio() {
 		args = append(args, "--extract-audio", "--audio-format", "m4a", "--audio-quality", "192K")
 	}
 	return args
@@ -313,8 +306,22 @@ func attempt(ctx context.Context, p locations, t task, i int, v *view, report fu
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if t.reuseVideoTrack != "" {
+		if used, err := p.audioFromHistory(ctx, t, i, v, report); used {
+			if err != nil {
+				v.Message = "原视频已保留，导出独立音频失败。请检查格式、同名文件和磁盘空间后重试。"
+			}
+			return err
+		}
+	}
 	if kind, _ := douyinTarget(t.URLs[i]); kind != "" {
 		return douyinAttempt(ctx, p, t, i, v, report, http.DefaultTransport)
+	}
+	if t.directName(i) != "" {
+		err := p.directAttempt(ctx, t, i, v, report)
+		if !errors.Is(err, errUseExtractor) {
+			return err
+		}
 	}
 	// 通用模式写入已校验的原始网址，bilibili 模式写入这次核验后的媒体描述。
 	// 两者都使用标准输入，避免把临时播放地址放进进程命令行。
@@ -330,6 +337,7 @@ func attempt(ctx context.Context, p locations, t task, i int, v *view, report fu
 			// 未解析的通用页也要匹配编码，不能让下载器在相同高度任意改用另一条轨道。
 			result := inspect(ctx, p, t.target(i), false, t.Quality)
 			if len(result.rows) != 1 {
+				noteConnection(ctx, result.issue)
 				v.Message = result.warning
 				if v.Message == "" {
 					v.Message = errCodecChanged.Error()
@@ -412,6 +420,14 @@ func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view
 		}
 	}
 	cmd := downloader(p, c.args)
+	if t.pool != nil {
+		closeMeter, err := meterDownloader(ctx, cmd, &t.pool.bandwidth)
+		if err != nil {
+			v.Message = "无法启动带宽控制，请检查临时目录权限和可用空间。"
+			return err
+		}
+		defer closeMeter()
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -474,7 +490,7 @@ func runDownloadCommand(ctx context.Context, p locations, t task, i int, v *view
 	waitErr := cmd.Wait()
 	if outputErr != nil {
 		v.Message, retry = outputMissing, nil
-		if errors.Is(outputErr, errAudioMissing) || errors.Is(outputErr, errCodecChanged) || errors.Is(outputErr, errMediaInvalid) {
+		if mediaProbeError(outputErr) || errors.Is(outputErr, errExportAudio) || errors.Is(outputErr, errExportMux) || errors.Is(outputErr, errAudioMissing) || errors.Is(outputErr, errAudioVideoOptions) || errors.Is(outputErr, errCodecChanged) || errors.Is(outputErr, errMediaInvalid) {
 			v.Message = outputErr.Error()
 		}
 		if errors.Is(outputErr, errOutputConflict) {

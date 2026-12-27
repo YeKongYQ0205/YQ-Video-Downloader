@@ -428,7 +428,15 @@ function initFollowLive({viewport,node,action,icon,picture,portrait,openManager,
   globalButton.onclick=()=>configure();
   function receive(s) {
     if (!s.id||s.id!==owner()) return;
-    if (s.status==='followNotice') {note(s.message);return;}
+    if (s.status==='followNotice') {
+      if (route && id===s.id && s.reply==='save' && editor?.mid===(s.record||'')) editor.saved(s.message);
+      else if (route && id===s.id && (s.reply==='open'||s.reply==='refresh')) {
+        loading=false;
+        error=s.message;
+        schedule();
+      } else note(s.message);
+      return;
+    }
     if (!route || id!==s.id) return;
     if (s.status==='followFolder') {
       if (editor?.mid===(s.record||'')) editor.folder(s);

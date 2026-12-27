@@ -42,6 +42,23 @@ func (s attachmentSource) saveDouyinPicture(ctx context.Context, p locations, t 
 
 const dyPictureIdle = 35 * time.Second
 
+// 在格式探测器之前观察响应体。解码器会把短读包装成格式错误，
+// 而图片内部截断、写盘超限等错误本身不是网络中断。
+type pictureResponse struct {
+	body io.Reader
+	err  error
+	read int64
+}
+
+func (r *pictureResponse) Read(b []byte) (int, error) {
+	n, err := r.body.Read(b)
+	r.read += int64(n)
+	if err != nil && r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
 // The decoder and the remainder of the transfer pass through the same
 // bounded writer. Never allocate from Content-Length or decode pixels.
 type dyPictureSink struct {
@@ -81,16 +98,29 @@ func (s attachmentSource) douyinPictureURL(ctx context.Context, p locations, t t
 	req.Header.Set("Accept-Encoding", "identity")
 	res, err := client.Do(req)
 	if err != nil {
+		noteConnection(ctx, err)
+		if ctx.Err() != nil {
+			noteConnection(ctx, issueTimeout)
+		}
 		return "", ""
 	}
 	defer res.Body.Close()
 	enc := res.Header.Values("Content-Encoding")
-	if res.StatusCode != http.StatusOK || res.ContentLength > dyMaxBytes || len(res.Header.Values("Content-Range")) != 0 ||
+	if res.StatusCode != http.StatusOK {
+		noteConnection(ctx, httpIssue(res.StatusCode))
+		return "", ""
+	}
+	// 只用于内嵌的封面可在传输前明确提示转换限制。另存和图集保留原有上限。
+	embedOnly := t.materialDir != "" && t.internalAsset("cover") && strings.HasSuffix(stem, ".cover")
+	if embedOnly && res.ContentLength > coverConvertLimit {
+		return "", errExportCoverLimit.Error()
+	}
+	if res.ContentLength > dyMaxBytes || len(res.Header.Values("Content-Range")) != 0 ||
 		res.Uncompressed || len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(enc[0], "identity") ||
 		strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/html") {
 		return "", ""
 	}
-	if storagePath(dir) != nil || ctx.Err() != nil {
+	if p.checkDestination(t) != nil || storagePath(dir) != nil || ctx.Err() != nil {
 		return "", attachmentWriteFailure
 	}
 	f, err := os.CreateTemp(dir, ".yq-attachment-*.tmp")
@@ -103,10 +133,14 @@ func (s attachmentSource) douyinPictureURL(ctx context.Context, p locations, t t
 		return "", attachmentWriteFailure
 	}
 	out := dyPictureSink{ctx: ctx, file: f, idle: idle, limit: dyMaxBytes}
+	if embedOnly {
+		out.limit = coverConvertLimit
+	}
 	if res.ContentLength >= 0 {
 		out.limit = res.ContentLength
 	}
-	input := bufio.NewReaderSize(io.TeeReader(res.Body, &out), 128<<10)
+	body := &pictureResponse{body: res.Body}
+	input := bufio.NewReaderSize(io.TeeReader(body, &out), 128<<10)
 	ext := dyPictureFormat(input)
 	if ext != "" {
 		_, err = io.Copy(io.Discard, io.LimitReader(input, dyMaxBytes+1))
@@ -115,7 +149,17 @@ func (s attachmentSource) douyinPictureURL(ctx context.Context, p locations, t t
 	if out.writeErr {
 		return "", attachmentWriteFailure
 	}
-	if ext == "" || err != nil || ctx.Err() != nil || res.ContentLength >= 0 && out.size != res.ContentLength ||
+	if embedOnly && body.read > coverConvertLimit {
+		return "", errExportCoverLimit.Error()
+	}
+	if body.err == io.EOF && res.ContentLength >= 0 && body.read < res.ContentLength {
+		body.err = io.ErrUnexpectedEOF
+	}
+	noteConnection(ctx, body.err)
+	if ctx.Err() != nil {
+		noteConnection(ctx, issueTimeout)
+	}
+	if ext == "" || err != nil || body.err != nil && body.err != io.EOF || ctx.Err() != nil || res.ContentLength >= 0 && out.size != res.ContentLength ||
 		!dyPictureComplete(ctx, f, ext, out.size) {
 		return "", ""
 	}

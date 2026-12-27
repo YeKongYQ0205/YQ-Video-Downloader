@@ -87,7 +87,6 @@ function initLiveRecordings() {
   const roomRows=()=>model.catalog?.items.filter(item=>item.liveID)||[];
   const segmentLabel=seconds=>'每段 '+(seconds%60?seconds+' 秒':seconds/60+' 分钟');
   const stamp=value=>[Math.floor(value/3600),Math.floor(value/60)%60,value%60].map(n=>String(n).padStart(2,'0')).join(':');
-  let exiting=false;
   function batchNotice(completed,failures=[],firstJob) {
     const notice=$('liveBatchNotice');
     notice.hidden=!failures.length;
@@ -131,10 +130,13 @@ function initLiveRecordings() {
     toggle.setAttribute('aria-expanded',String(open));
     toggle.querySelector('span').textContent=open?'收起':'设置';
   }
-  function paintOptions(row,item,d){
+  function paintFolder(row,folder){
     const path=row.querySelector('.livePath');
-    path.title=d.folder||model.home.folder||'默认保存位置';
+    path.title=folder||'默认保存位置';
     path.textContent=shortPath(path.title);
+  }
+  function paintOptions(row,item,d){
+    paintFolder(row,d.ticket?d.folder:model.home.folder);
     row.querySelector('.liveDefault').hidden=!d.ticket;
     row.querySelector('.durationField').hidden=d.until!=='duration';
     row.querySelector('.clockField').hidden=d.until!=='clock';
@@ -229,7 +231,7 @@ function initLiveRecordings() {
     text('selectedCount',selection+(hidden>0?' · 隐藏 '+hidden:''));
     $('selectedCount').title=selection+(hidden?'，含 '+hidden+' 个已隐藏的选中项':'');
     $('selectedCount').classList.toggle('filtered',!!hidden);
-    $('liveStart').disabled=!n||!!model.pending||!['resolved','results'].includes(c.phase)||exiting;
+    $('liveStart').disabled=!n||!!model.pending||!['resolved','results'].includes(c.phase);
     $('liveStart').querySelector('span').textContent=n?'开始录制 ('+n+')':'开始录制';
     $('liveStart').title=checked<n?'含 '+(n-checked)+' 场被筛选隐藏的直播':'只启动选中的直播间';
   }
@@ -280,6 +282,13 @@ function initLiveRecordings() {
   }
   function receive(s){
     switch(s.status){
+      case 'preferences':
+        // The main handler updates model.home after this listener returns.
+        for(const item of roomRows()){
+          const row=resultRow(item.link),draft=state.drafts.get(state.key(item));
+          if(row&&draft&&!draft.ticket)paintFolder(row,s.folder);
+        }
+        return false;
       case 'live':{
         const old=state.jobs.get(s.id);
         state.update(s);paintJob(s);
@@ -299,11 +308,8 @@ function initLiveRecordings() {
         }
         if(s.completed && old?.completed!==s.completed)localDownloads.changed();
         if(!state.active(s)){
-          if(!active()&&!exiting)note(s.livePlatform+' '+s.liveID+' · '+s.message,s.phase==='done');
-          if(!state.running){
-            if(model.confirm?.type==='liveExit')$('confirm').close();
-            if(exiting)post('exit');
-          }
+          if(!active()&&!$('searchExitDialog').open)note(s.livePlatform+' '+s.liveID+' · '+s.message,s.phase==='done');
+          if(!state.running&&model.confirm?.type==='liveExit')$('confirm').close();
         }
         break;
       }
@@ -325,13 +331,13 @@ function initLiveRecordings() {
         else if(s.completed)note('已提交 '+s.completed+' 场录制，可在下载管理中查看。',true);
         break;
       case 'liveClosing':
-        if(!exiting&&state.running)ask('liveExit','停止录制并退出？',
+        if(state.running)ask('liveExit','停止录制并退出？',
           '将先保存 '+state.running+' 场录制的最后分段。'+(batches.running?'普通下载将暂停，下次可继续。':''),
-          '停止并退出',()=>{exiting=true;post('liveStopAll');if(!state.running)post('exit');});
+          '停止并退出',()=>post('liveStopAll'));
         break;
       case 'douyinRecord':if(prefs.douyinAccess)search('抖音',s.id);break;
       case 'offline':case 'blocked':case 'idle':
-        exiting=false;state.resetCatalog();state.jobs.clear();cards.clear();
+        state.resetCatalog();state.jobs.clear();cards.clear();
         $('liveJobs').replaceChildren();leave();summary();return false;
       default:return false;
     }
@@ -348,7 +354,7 @@ function initLiveRecordings() {
   }
   $('liveStart').onclick=()=>{
     const c=model.catalog;
-    if(!c||model.pending||exiting)return;
+    if(!c||model.pending)return;
     let rooms;
     try{rooms=state.payload(c.items);}
     catch(err){

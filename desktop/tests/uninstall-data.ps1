@@ -8,8 +8,11 @@ $updateFolder=Join-Path $testRoot 'UpdateTemp\YQVideoDownloader\Updates\1.0.3'
 $checkpoint=Join-Path $dataRoot 'batches\20261218-093015-bacdf012'
 $settingsFiles=@("$dataRoot\folder.json","$dataRoot\startup-theme.txt","$dataRoot\follow-live.json")
 $historyFiles=@("$dataRoot\history.json","$dataRoot\recent-folders.json",
-    "$dataRoot\search-results\settings.json","$dataRoot\search-results\20261226-123456-0123abcd.json")
+    "$dataRoot\search-results\settings.json","$dataRoot\search-results\20261226-123456-0123abcd.json",
+    "$dataRoot\search-results\20261226-123456-0123abcd.picks")
 $temporaryFiles=@(
+    "$dataRoot\search-results\20261226-123456-0123abcd.picks.tmp",
+    "$dataRoot\search-results\20261226-123457-0123abcd.queue","$dataRoot\search-results\20261226-123457-0123abcd.queue.tmp",
     "$dataRoot\search-results\settings.json.tmp","$dataRoot\search-results\20261226-123456-0123abcd.json.tmp",
     "$dataRoot\folder.json.tmp","$dataRoot\history.json.tmp","$dataRoot\recent-folders.json.tmp","$dataRoot\follow-live.json.tmp",
     "$dataRoot\active\task.json","$dataRoot\active\task.json.tmp","$dataRoot\active\parts\legacy.part",
@@ -18,6 +21,7 @@ $temporaryFiles=@(
     "$updateFolder\.yq-12345678123456781234567812345678.partial","$updateFolder\YQVideoDownloader-Setup-1.0.3-x64.exe"
 )
 $unrelatedFiles=@(
+    "$dataRoot\search-results\保留.queue","$dataRoot\search-results\其他.picks","$dataRoot\search-results\settings.queue",
     "$dataRoot\search-results\保留.json","$dataRoot\search-results\其他.tmp","$dataRoot\search-results\子目录\settings.json",
     "$dataRoot\active\已下载的视频.mp4","$checkpoint\保留.txt","$dataRoot\batches\我的视频\parts\保留.mp4",
     "$dataRoot\保留.tmp","$dataRoot\视频.mp4","$updateFolder\我的文件.partial","$updateFolder\保留.exe",

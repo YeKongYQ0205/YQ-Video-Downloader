@@ -18,10 +18,10 @@ namespace YQDesktop
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 2097152, RecursionLimit = 24 };
         private static readonly HashSet<string> Actions = new HashSet<string>(StringComparer.Ordinal)
         {
-            "liveStart","liveChoose","liveStop","liveStopAll","liveOpen",
+            "liveStart","liveChoose","liveStop","liveOpen",
             "followView","followStart","followEdit","followChoose",
-            "historyList", "historyForget", "historyPlay", "historyLocate", "historyAttach", "historyCopy",
-            "searchAdd", "searchQueue", "searchStop", "searchOpen", "searchList", "searchForget", "searchLimit", "searchRetry",
+            "historyList", "historyForget", "historyLocate", "historyAttach", "historyCopy",
+            "searchAdd", "searchQueue", "searchPick", "searchStop", "searchOpen", "searchList", "searchForget", "searchLimit", "searchRetry",
             "plan", "retryFailed", "page", "search", "spaceSaved", "episodeStatus", "resolve", "stopResolve", "edit", "startSelected", "pause", "resume", "pauseItem",
             "resumeItem", "prioritize", "removeItem", "cancel", "choose", "chooseBatch", "defaultFolder", "applyFolder", "discardFolder", "open", "reset", "clean", "limit"
         };
@@ -30,6 +30,9 @@ namespace YQDesktop
         private readonly TrayMenu trayMenu;
         private readonly StartupScreen loading = new StartupScreen();
         private Engine engine;
+        private bool retiring, startupDialog;
+        private readonly Timer startupGuard = new Timer { Interval=18000 };
+        private readonly Timer engineGuard = new Timer { Interval=10000 };
         private bool busy, ready, closing, blocked, exitConfirmed, picking;
         private bool liveBusy;
         private int pendingLiveStarts;
@@ -67,6 +70,17 @@ namespace YQDesktop
             tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Restore(); };
             tray.BalloonTipClicked += delegate { Restore(); };
+            VisibleChanged+=NotifyVisibility;
+            Resize+=NotifyVisibility;
+        }
+
+        private bool reducedProgress, engineResponded;
+        private void NotifyVisibility(object sender,EventArgs e)
+        {
+            bool background=!Visible || WindowState==FormWindowState.Minimized;
+            if (closing || engine==null || blocked || retiring || background==reducedProgress) return;
+            if (engine.Send(json.Serialize(new {action="windowState",mode=background?"background":"foreground"})))
+                reducedProgress=background;
         }
 
         protected override void OnLoad(EventArgs e)
@@ -96,6 +110,16 @@ namespace YQDesktop
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            startupGuard.Tick+=delegate{if(!ready && !closing) Fail("startup-timeout");};
+            startupGuard.Start();
+#if UITEST
+            if (Environment.GetEnvironmentVariable("YQ_TEST_PHASE")=="runtime-unavailable") { Fail("runtime-unavailable");return; }
+#endif
+            engineGuard.Tick+=delegate{
+                engineGuard.Stop();
+                if (engine!=null && !closing && !blocked && !retiring)
+                    Send(new {status="offline",message="下载引擎尚未就绪。可先检查本机环境，等待当前引擎回复。"});
+            };
             loading.Begin(Opacity == 0 ? (Action)(() => Opacity = 1) : null);
             try
             {
@@ -109,11 +133,11 @@ namespace YQDesktop
             }
             catch (WebView2RuntimeNotFoundException)
             {
-                Fail("未检测到 WebView2 运行时。请从微软官网安装 Microsoft Edge WebView2 Evergreen 运行时后重新打开。");
+                Fail("runtime-unavailable");
             }
             catch (Exception error)
             {
-                if (!closing) Fail("桌面窗口加载失败，请检查 WebView2 运行时和应用文件。\n\n错误类型  " + error.GetType().Name + "  (" + error.HResult.ToString("X") + ")");
+                if (!closing) Fail(error is UnauthorizedAccessException?"profile-denied":"startup-failed");
             }
         }
 
@@ -148,12 +172,12 @@ namespace YQDesktop
             {
                 if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
                     args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
-                    Dispatch(() => Fail("桌面界面意外停止。请重新打开程序，未完成的下载可继续。"));
+                    Dispatch(() => Fail("renderer-exit"));
             };
             core.WebMessageReceived += OnWebMessage;
             core.NavigationCompleted += (sender, args) =>
             {
-                if (!ready && !args.IsSuccess) Dispatch(() => Fail("无法载入内置界面，请检查桌面版文件。"));
+                if (!ready && !args.IsSuccess) Dispatch(() => Fail("navigation-failed"));
             };
         }
 
@@ -174,6 +198,7 @@ namespace YQDesktop
             switch (name)
             {
                 case "index.html": mime = "text/html; charset=utf-8"; break;
+                case "diagnostics.css":
                 case "app.css":
                 case "history.css":
                 case "search.css":
@@ -190,6 +215,7 @@ namespace YQDesktop
                 case "follow.js":
                 case "app.js":
                 case "space.js":
+                case "diagnostics.js":
                 case "settings.js":
                 case "updates.js":
                 case "model.js": mime = "text/javascript; charset=utf-8"; break;
@@ -227,16 +253,21 @@ namespace YQDesktop
             string action = token as string;
             if (action == "ready" && !ready)
             {
+#if UITEST
+                if (Environment.GetEnvironmentVariable("YQ_TEST_PHASE")=="startup-timeout") return;
+#endif
                 closeToTray = !data.TryGetValue("closeAction", out token) || !object.Equals(token, "exit");
                 ready = true;
+                startupGuard.Stop();
                 DescribeInstallation();
                 Connect();
                 loading.PageReady(FinishStartup);
                 return;
             }
             if (!ready || exitConfirmed) return;
-            if (action=="searchExitChoice") { SearchExitChoice(data); return; }
+            if (action=="searchExitChoice") { if (!retiring) SearchExitChoice(data); return; }
             if (HandleMaintenance(action, data)) return;
+            if (HandleDiagnostic(action,data)) return;
             switch (action)
             {
                 case "startupReady":
@@ -267,6 +298,10 @@ namespace YQDesktop
                 case "biliSpace":
                     ReadBiliSpace(data);
                     return;
+                case "playerInfo": DescribePlayer(""); return;
+                case "playerSelect": ChangePlayer(false); return;
+                case "playerReset": ChangePlayer(true); return;
+                case "historyPlay": RequestPlayback(data); return;
                 case "historyPick":
                     PickHistoryFile(data);
                     return;
@@ -281,18 +316,25 @@ namespace YQDesktop
                     catch (ExternalException) { Note("剪贴板正在使用中，请重试或手动复制 UID。"); }
                     return;
                 case "biliLogin":
-                    if (!picking && data.TryGetValue("request", out token) && token is int && (int)token > 0)
-                        OpenBiliLogin((int)token);
+                    if (data.TryGetValue("request", out token) && token is int && (int)token > 0)
+                    {
+                        if (picking) Send(new { status = "biliQR", request = (int)token, phase = "error" });
+                        else OpenBiliLogin((int)token);
+                    }
                     return;
                 case "biliCancel":
                     StopBiliLogin();
                     return;
                 case "biliLogout":
-                    if (!picking && data.TryGetValue("confirmed", out token) && object.Equals(token, true))
-                        LogoutBili();
+                    if (data.TryGetValue("confirmed", out token) && object.Equals(token, true))
+                    {
+                        if (picking) Send(new { status = "biliLogout", cleared = false });
+                        else LogoutBili();
+                    }
                     return;
                 case "reconnect":
-                    if (engine == null || blocked) Connect();
+                    if (engine == null || blocked || retiring) Connect();
+                    else if (!engineResponded) Send(new {status="offline",message="当前引擎仍在运行，正在等待它完成初始化。"});
                     return;
                 case "clipboard":
                     try
@@ -315,8 +357,16 @@ namespace YQDesktop
                         closeToTray = object.Equals(token,"tray");
                     return;
                 case "tray": if (!SearchClosing) HideInTray(); return;
+                case "liveStopAll":
+                    // Stopping the follow service is irreversible for this engine.
+                    // Defer it to the existing, acknowledged exit sequence.
+                    if (SearchClosing || ProtectHistoryExit()) return;
+                    if (picking) { Note("请先关闭选择文件窗口，再重试退出。"); return; }
+                    if (blocked || retiring || engine == null) { Note("引擎暂不可用，请稍后重试退出。"); return; }
+                    SendSearchExit("freeze", true);
+                    return;
                 case "exit":
-                    if (ProtectSearchExit()) return;
+                    if (ProtectHistoryExit() || ProtectSearchExit()) return;
                     if (!picking && !liveBusy) { exitConfirmed = true; Dispatch(Close); }
                     return;
             }
@@ -324,13 +374,18 @@ namespace YQDesktop
             // A background batch can finish while the folder dialog is open.
             // Its list refresh is read-only and must not lose its reply.
             bool readSearch = action=="searchList" || action=="searchQueue";
-            if (picking && !readSearch)
+            bool opensPicker = action == "choose" || action == "chooseBatch" || action=="liveChoose" || action=="followChoose";
+            bool startsRecording = action=="liveStart" || action=="followStart";
+            if (picking && !readSearch && action!="limit")
             {
-                if (action.StartsWith("search",StringComparison.Ordinal)) RejectCommand(data,action,"请先关闭选择文件夹窗口。");
+                // The picker also covers the asynchronous player check after
+                // its dialog closes. Release the caller's own pending action.
+                if (action!="spaceSaved" && action!="episodeStatus" && action!="discardFolder")
+                    RejectCommand(data,action,"正在选择文件或核对播放器，请稍后重试。");
                 return;
             }
             if (SearchClosing && !readSearch && (action.StartsWith("search",StringComparison.Ordinal) ||
-                action=="liveStart" || action=="followStart" || StartsTransfer(action)))
+                opensPicker || startsRecording || StartsTransfer(action)))
             {
                 RejectCommand(data,action,"请先完成退出确认。");
                 return;
@@ -339,26 +394,42 @@ namespace YQDesktop
             foreach (string key in data.Keys)
                 if (key != "action" && string.Equals(key, "action", StringComparison.OrdinalIgnoreCase)) return;
             if (action.StartsWith("follow", StringComparison.Ordinal) &&
-                (FollowOwner() == "" || BiliSpace.Field(data, "id") != FollowOwner())) return;
+                (FollowOwner() == "" || BiliSpace.Field(data, "id") != FollowOwner()))
+            {
+                RejectCommand(data,action,"关注列表账号已变化，请刷新后再试。");
+                return;
+            }
             if ((action == "removeItem" || action == "cancel" || action == "historyForget" || action=="searchForget") &&
                 (!data.TryGetValue("confirmed", out token) || !object.Equals(token, true))) return;
+            if (action=="historyAttach" || action=="historyForget") { SendHistoryWrite(data,action,raw); return; }
             // Forward the user's activation to the specific child handling the
             // shell request before writing to its asynchronous command pipe.
-            bool opensPicker = action == "choose" || action == "chooseBatch" || action=="liveChoose" || action=="followChoose";
             if (opensPicker || action == "open" || action=="liveOpen") AllowSetForegroundWindow(engine.ProcessId);
             if (!engine.Send(raw)) { RejectCommand(data,action,"操作繁忙或输入超出限制，请稍后分批重试。"); return; }
             if (opensPicker) picking = true;
             if (ChangesSearch(action)) ++pendingSearch;
-            if (action=="liveStart" || action=="followStart") { ++pendingLiveStarts; liveBusy=true; }
+            if (startsRecording) { ++pendingLiveStarts; liveBusy=true; }
             if (StartsTransfer(action)) { ++pendingStarts; busy = true; }
         }
 
         private void RejectCommand(Dictionary<string,object> data, string action, string message)
         {
             string id=BiliSpace.Field(data,"id");
+            int ticket=SearchNumber(data,"ticket");
             if (action.StartsWith("search",StringComparison.Ordinal) && action!="search")
-                Send(new { status="searchQueue", phase="error", local=true, reply=action, id,
-                    ticket=SearchNumber(data,"ticket"), message });
+                Send(new { status="searchQueue", phase="error", local=true, reply=action, id, ticket, message });
+            else if (action.StartsWith("history",StringComparison.Ordinal))
+                Send(new { status="historyResult", reply=action, record=BiliSpace.Field(data,"record"), ticket, message });
+            else if (action=="plan")
+                Send(new { status="plan", id, ticket, plan=new { block=message }, message });
+            else if (action=="liveChoose" || action=="liveStart")
+                Send(new { status=action=="liveChoose"?"liveFolder":"liveBatch", id, ticket, message });
+            else if (action=="followChoose")
+                Send(new { status="followFolder", id, record=BiliSpace.Field(data,"record"), message });
+            else if (action=="followStart")
+                Send(new { status="followBatch", id, mode=BiliSpace.Field(data,"mode"), ticket, message });
+            else if (action=="followView" || action=="followEdit")
+                Send(new { status="followNotice", id, reply=BiliSpace.Field(data,"mode"), record=BiliSpace.Field(data,"record"), message });
             else Send(new { status="note", reply=action, id, message });
         }
 
@@ -380,12 +451,43 @@ namespace YQDesktop
 #endif
         }
 
+        private async void RetireEngine(int current,bool restart,string reason=null)
+        {
+            if (retiring || current!=generation || engine==null || closing) return;
+            retiring=true;
+            playback=null;
+            engineGuard.Stop();
+            var old=engine;
+            old.EndCommands();
+            if (douyin!=null) douyin.CancelAll();
+            // The old engine cannot acknowledge another choice. Dismiss only
+            // the dialog and keep the exit guards until the process has ended.
+            if (SearchClosing) ShowSearchExit("closed");
+            if (!blocked && !old.HasExited) Send(new {status="offline",message=reason ?? "下载引擎已断开，正在核对进程退出状态。"});
+            int waits=0;
+            while (!closing && current==generation && !old.HasExited)
+            {
+                await System.Threading.Tasks.Task.Delay(200);
+                if (waits<30 && ++waits==30 && !closing && current==generation && !old.HasExited)
+                    Send(new {status="offline",message="原引擎已超过 6 秒未退出。为保护正在保存的文件，需等它退出后才能重新连接。"});
+            }
+            if (closing || current!=generation) return;
+            old.Dispose();
+            engine=null;
+            retiring=false;
+            historyWriteAction=null;
+            liveBusy=busy=picking=false;
+            ResetSearchExit();
+            if (restart) Connect();
+            else if (!blocked) Send(new {status="offline",message=reason ?? "下载引擎已断开。重新连接后可核对未完成的下载。"});
+        }
+
         private void Connect()
         {
+            if (retiring) { Send(new {status="offline",message="请等待原引擎退出后重连。"}); return; }
+            if (engine!=null) {RetireEngine(generation,true);return;}
             int current = ++generation;
             if (douyin != null) douyin.CancelAll();
-            if (engine != null) engine.Dispose();
-            engine = null;
             blocked = picking = busy = liveBusy = false;
             ResetSearchExit();
             pendingStarts = 0;
@@ -395,16 +497,11 @@ namespace YQDesktop
             {
                 engine = new Engine(Program.Bin, Handle,
                     raw => Dispatch(() => { if (current == generation) FromEngine(raw); }),
-                    () => Dispatch(() =>
-                    {
-                        if (current != generation) return;
-                        if (douyin != null) douyin.CancelAll();
-                        if (engine != null) engine.Dispose();
-                        engine = null;
-                        liveBusy=busy = picking = false;
-                        ResetSearchExit();
-                        if (!blocked) Send(new { status = "offline", message = "下载引擎已断开。请重新连接以恢复未完成的下载。" });
-                    }));
+                    () => Dispatch(() => RetireEngine(current,false)));
+                engineResponded=false;
+                reducedProgress=false;
+                NotifyVisibility(this,EventArgs.Empty);
+                engineGuard.Start();
                 SyncFollowOwner();
             }
             catch (Exception)
@@ -416,14 +513,24 @@ namespace YQDesktop
 
         private void FromEngine(string raw)
         {
-            var data = json.Deserialize<Dictionary<string, object>>(raw);
+            if (closing || retiring || engine == null) return;
+            Dictionary<string, object> data;
+            if (!EngineProtocol.TryRead(json, raw, engineResponded, out data))
+            {
+                RetireEngine(generation,false,"下载引擎返回的数据格式异常，请检查组件版本后重新连接。");
+                return;
+            }
+            engineResponded=true;
+            engineGuard.Stop();
             string next = (string)data["status"];
+            if (next=="diagnostic") { ReceiveDiagnostic(data); return; }
             if (next == "searchQueue") { ReceiveSearch(data,raw); return; }
             if (next=="followRead") { ReadFollowPage(data); return; }
             if (next=="followFolder" || next=="followNotice" || next=="followState")
             {
                 if (next=="followFolder") picking=false;
-                if (BiliSpace.Field(data,"id") != FollowOwner()) return;
+                string owner = BiliSpace.Field(data,"id");
+                if (string.IsNullOrEmpty(owner) || owner != FollowOwner()) return;
                 if (next=="followNotice") ShowFollowNotice(data);
                 Post(raw);
                 return;
@@ -443,7 +550,12 @@ namespace YQDesktop
                 Post(raw);
                 return;
             }
-            if (next == "historyResult") { HistoryResult(data, raw); return; }
+            if (next == "historyResult")
+            {
+                if (BiliSpace.Field(data,"reply")=="historyPlay") PlayVerified(data);
+                else HistoryResult(data,raw);
+                return;
+            }
             if (next == "folderError" || next == "spaceSaved" || next == "episodeStatus") { Post(raw); return; }
             if (next == "folderOpened")
             {
@@ -516,6 +628,7 @@ namespace YQDesktop
                 case "failed": return "下载未完成";
                 case "cleanup": return "等待清理";
                 case "merging": return "正在处理文件";
+                case "reconnecting": return "等待网络恢复";
                 case "downloading": case "preparing": case "retrying": return "正在下载";
                 default: return "";
             }
@@ -550,7 +663,7 @@ namespace YQDesktop
         // A cancelled prompt must not change the next window close.
         private void ExitFromTray()
         {
-            if (picking || busy || liveBusy || SearchBusy) Restore();
+            if (picking || busy || liveBusy || SearchBusy || HistoryWriting) Restore();
             if (!CanExit()) return;
             exitConfirmed = true;
             Close();
@@ -558,7 +671,7 @@ namespace YQDesktop
 
         private bool CanExit()
         {
-            if (picking) return false;
+            if (picking || ProtectHistoryExit()) return false;
             if (ProtectSearchExit()) return false;
             if (liveBusy) { Restore(); Send(new {status="liveClosing"}); return false; }
             if (!ready || !busy) return true;
@@ -584,11 +697,22 @@ namespace YQDesktop
             if (ready) web.Focus();
         }
 
-        private void Fail(string message)
+        private void Fail(string code)
         {
-            if (closing) return;
-            Program.Error(message);
-            exitConfirmed = true;
+            if (closing || startupDialog || (code=="startup-timeout" && ready)) return;
+            startupGuard.Stop();
+            Opacity=1;
+            startupDialog=true;
+            DialogResult answer;
+            try { answer=StartupDiagnostic.Show(this,code,code=="startup-timeout"); }
+            finally { startupDialog=false; }
+            if (answer==DialogResult.Ignore)
+            {
+                if (!ready && !closing) startupGuard.Start();
+                return;
+            }
+            Program.Reopen=answer==DialogResult.Retry;
+            exitConfirmed=true;
             Close();
         }
 
@@ -605,6 +729,9 @@ namespace YQDesktop
                 if (!CanExit()) { e.Cancel = true; return; }
             }
             closing = true;
+            startupGuard.Dispose();
+            engineGuard.Dispose();
+            CancelChecks(false);
             StopMaintenance();
             StopBiliLogin();
             SetDouyinSession(false);
@@ -616,6 +743,7 @@ namespace YQDesktop
             {
                 engine.Send(json.Serialize(new { action = "followExit" }));
                 engine.Dispose();
+                if (!engine.ExitedOnDispose) Program.Reopen=false;
             }
             tray.Dispose();
             trayMenu.Dispose();

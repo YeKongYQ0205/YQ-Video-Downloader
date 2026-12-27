@@ -32,7 +32,7 @@ func (sample mediaSample) douyinTracks(plan douyinPlan) (string, bool) {
 	var codec string
 	video, audio := false, false
 	for _, s := range sample.Streams {
-		if !s.decoded() || s.Duration != "" && s.Duration != "N/A" && !matchesDuration(s.Duration, plan.duration) {
+		if !s.decoded() || !s.matchesTimeline(plan.duration) {
 			continue
 		}
 		if s.Type == "video" && s.Width == plan.track.Width && s.Height == plan.track.Height {
@@ -144,8 +144,20 @@ func dyPublish(ctx context.Context, src, dst string) error {
 
 // 分轨只做无损封装，明确选择这一档视频及其配对音频。全部核验通过且完成移动才登记成功。
 func dyFinish(ctx context.Context, p locations, t task, i int, plan douyinPlan, parts []string) error {
+	leave, waitErr := t.pool.enterWork(ctx, t.ID)
+	if waitErr != nil {
+		return waitErr
+	}
+	defer leave()
 	path := parts[0]
 	if t.Mode == "audio" {
+		if t.customAudio() {
+			sample := sampleMedia(ctx, p, path, "mov")
+			if err := p.saveAudioAs(ctx, t, i, path, strings.TrimSuffix(dyName(t, i, plan), ".mp4"), sample, plan.duration); err != nil {
+				return err
+			}
+			return saveStateBytes(p.archive(i), []byte("douyin "+plan.id+"\n"))
+		}
 		return dyFinishAudio(ctx, p, t, i, plan, path)
 	}
 	if plan.track.Split {
@@ -154,16 +166,19 @@ func dyFinish(ctx context.Context, p locations, t task, i int, plan douyinPlan, 
 			return dyStorage
 		}
 		path = tmp.Name()
-		defer os.Remove(path)
+		defer p.discardProductUnlessPending(i, path)
 		if tmp.Close() != nil {
 			return dyStorage
 		}
 		cmd := dyTool(ctx, p, "ffmpeg", "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-f", "mov", "-i", parts[0], "-protocol_whitelist", "file", "-f", "mov", "-i", parts[1], "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-f", "mp4", path)
 		if cmd.Run() != nil {
-			return dyIncomplete
+			return errExportMux
 		}
 	}
 	sample := sampleMedia(ctx, p, path, "mov")
+	if sample.probeErr != nil && sample.probeErr != errMediaInvalid {
+		return sample.probeErr
+	}
 	actual, ok := sample.douyinTracks(plan)
 	if !ok {
 		return dyIncomplete
@@ -179,16 +194,19 @@ func (p locations) publishDouyin(ctx context.Context, t task, i int, plan douyin
 	name, height := dyName(t, i, plan), plan.track.edge()
 	if t.Mode == "audio" {
 		name, height = strings.TrimSuffix(name, ".mp4")+".m4a", 0
+		if t.Naming != "" {
+			name = t.stem(i, 0, sample.firstAudio().Codec) + ".m4a"
+		}
 	}
-	dst := filepath.Join(p.out(t), name)
-	if err := dyPublish(ctx, path, dst); err != nil {
-		return err
-	}
-	if err := p.recordMedia(t, i, dst, height, codec, sample.audioSummary()); err != nil {
-		if t.Mode != "audio" && err == errOutputConflict {
+	if t.processVideo(i) {
+		if err := p.saveInput(ctx, t, i, path, name, height, codec, sample.audioSummary()); err != nil {
 			return err
 		}
-		return dyStorage
+		return saveStateBytes(p.archive(i), []byte("douyin "+plan.id+"\n"))
+	}
+	file := savedOutput{Name: name, Height: height, Codec: codecLabel(codec), Audio: sample.audioSummary()}
+	if err := p.publishMedia(ctx, t, i, path, file); err != nil {
+		return err
 	}
 	if saveStateBytes(p.archive(i), []byte("douyin "+plan.id+"\n")) != nil {
 		return dyStorage

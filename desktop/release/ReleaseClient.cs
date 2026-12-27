@@ -213,6 +213,30 @@ namespace YQDesktop
             }
         }
 
+        private static bool VerifiedCopy(ReleaseInfo info, string path)
+        {
+            // An inaccessible file is still someone else's file. Leave it in
+            // place and keep looking for a readable copy of this exact release.
+            try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 && info.Matches(path); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static string FindCopy(ReleaseInfo info, string directory, string target, CancellationToken cancel)
+        {
+            if (VerifiedCopy(info, target)) return target;
+            cancel.ThrowIfCancellationRequested();
+            string prefix = Path.GetFileNameWithoutExtension(info.Name) + "-";
+            string pattern = @"\A" + Regex.Escape(prefix) + @"[a-f0-9]{8}\.exe\z";
+            foreach (var file in Directory.EnumerateFiles(directory, prefix + "????????.exe"))
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (Regex.IsMatch(Path.GetFileName(file), pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                    && VerifiedCopy(info, file)) return file;
+            }
+            return null;
+        }
+
         internal async Task<string> Download(ReleaseInfo info,string directory,IProgress<long> progress,CancellationToken cancel)
         {
             cancel.ThrowIfCancellationRequested();
@@ -221,7 +245,9 @@ namespace YQDesktop
             string target = Path.Combine(directory,info.Name);
             if (File.Exists(target))
             {
-                if (await Task.Run(() => info.Matches(target),cancel).ConfigureAwait(false)) return target;
+                var cached = await Task.Run(() => FindCopy(info, directory, target, cancel), cancel).ConfigureAwait(false);
+                cancel.ThrowIfCancellationRequested();
+                if (cached != null) return cached;
                 // Keep a pre-existing file even when its name is identical.
                 target = Path.Combine(directory,Path.GetFileNameWithoutExtension(info.Name) + "-" + Guid.NewGuid().ToString("N").Substring(0,8) + ".exe");
             }

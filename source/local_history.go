@@ -3,7 +3,10 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +34,10 @@ type historyPage struct {
 }
 
 type historyRow struct {
-	ImageCount int `json:"imageCount,omitempty"`
+	MediaOptions
+	Cover      bool     `json:"cover,omitempty"`
+	Subtitles  []string `json:"subtitles,omitempty"`
+	ImageCount int      `json:"imageCount,omitempty"`
 	episodeState
 	Record    string   `json:"record"`
 	Title     string   `json:"title"`
@@ -54,10 +60,9 @@ var errRecordGone = errors.New("记录已变化，请刷新历史记录后重试
 var errNoPage = errors.New("这条记录未保存可复用的原作品链接。请从首页输入作品编号或链接。")
 var errHistoryRead = errors.New("无法读取本地下载历史。原记录仍然保留，请检查数据目录。")
 
-func (e *historyEntry) row() historyRow {
+func (e *historyEntry) row(state, reason string) historyRow {
 	d, dir := &e.Details, e.dir()
-	state, reason := e.fileState()
-	r := historyRow{Record: e.recordID(), Title: d.Title, Author: d.Author, Platform: d.Platform, Number: d.identifiers(), Date: e.CompletedAt,
+	r := historyRow{MediaOptions: e.MediaOptions, Cover: e.Cover, Subtitles: e.Subtitles, Record: e.recordID(), Title: d.Title, Author: d.Author, Platform: d.Platform, Number: d.identifiers(), Date: e.CompletedAt,
 		Path: filepath.Join(dir, e.File.Name), Size: e.File.Size, Type: cmp.Or(e.Mode, "video"),
 		Height: e.File.Height, Codec: e.File.Codec, Audio: d.Audio, CanSearch: d.Page != "",
 		CanRelink: e.File.Hash != "" && e.Mode != "extras" && e.Mode != "note", episodeState: episodeState{state, reason}}
@@ -76,7 +81,7 @@ func (e *historyEntry) row() historyRow {
 			r.Extras = append(r.Extras, kind)
 			continue
 		}
-		if state == "saved" {
+		if state == "saved" && e.attachmentCurrent(kind, f.Name) {
 			if got, err := sidecarInfo(dir, kind, f.Name); err == nil && f.matches(got) {
 				r.Extras = append(r.Extras, kind)
 			}
@@ -135,7 +140,34 @@ func (s *historySnapshot) searchText(i int) string {
 	return s.text[i]
 }
 
+// Only immutable metadata lives in a snapshot. A new history digest builds
+// a new ordering. File state is probed again for every visible page.
+func (s *historySnapshot) browse() {
+	s.browseOnce.Do(func() {
+		s.ordered = make([]*historyEntry, len(s.rows))
+		s.platforms = []string{}
+		seen := map[string]bool{}
+		for i := range s.rows {
+			e := &s.rows[i]
+			s.ordered[i] = e
+			key := cmp.Or(e.Details.Platform, "未知")
+			if !seen[key] {
+				seen[key] = true
+				s.platforms = append(s.platforms, key)
+			}
+		}
+		slices.Sort(s.platforms)
+		slices.SortStableFunc(s.ordered, func(a, b *historyEntry) int { return cmp.Compare(b.CompletedAt, a.CompletedAt) })
+	})
+}
+
 func (h downloadHistory) list(filter historyFilter, number int) (*historyPage, error) {
+	return h.listContext(context.Background(), filter, number)
+}
+func (h downloadHistory) listContext(ctx context.Context, filter historyFilter, number int) (*historyPage, error) {
+	if ctx.Err() != nil {
+		return nil, errHistoryRead
+	}
 	matches, err := filter.predicate()
 	if err != nil {
 		return nil, err
@@ -144,33 +176,105 @@ func (h downloadHistory) list(filter historyFilter, number int) (*historyPage, e
 	if err != nil {
 		return nil, errHistoryRead
 	}
-	page := &historyPage{Total: len(s.rows), Platforms: []string{}}
-	platforms := map[string]bool{}
-	filtered := make([]*historyEntry, 0, len(s.rows))
-	for i := range s.rows {
-		e := &s.rows[i]
-		platform := cmp.Or(e.Details.Platform, "未知")
-		if !platforms[platform] {
-			platforms[platform] = true
-			page.Platforms = append(page.Platforms, platform)
+	s.browse()
+	page := &historyPage{Total: len(s.rows), Platforms: slices.Clone(s.platforms)}
+	filtered := s.ordered
+	if filter != (historyFilter{}) {
+		filtered = make([]*historyEntry, 0, len(s.rows))
+		for i := range s.rows {
+			if matches(s, i) {
+				filtered = append(filtered, &s.rows[i])
+			}
 		}
-		if matches(s, i) {
-			filtered = append(filtered, e)
-		}
+		slices.SortStableFunc(filtered, func(a, b *historyEntry) int { return cmp.Compare(b.CompletedAt, a.CompletedAt) })
 	}
-	slices.Sort(page.Platforms)
-	slices.SortStableFunc(filtered, func(a, b *historyEntry) int { return cmp.Compare(b.CompletedAt, a.CompletedAt) })
 	page.Count = len(filtered)
 	page.Pages = max(1, (page.Count+historyPageSize-1)/historyPageSize)
 	page.Page = min(max(1, number), page.Pages)
 	start := (page.Page - 1) * historyPageSize
 	visible := filtered[start:min(start+historyPageSize, page.Count)]
-	page.Rows = make([]historyRow, len(visible))
-	// 只核对当前页。磁盘检查可以并行，每条记录仍写回原来的位置。
-	runProbes(context.Background(), len(visible), 2, func(i int) {
-		page.Rows[i] = visible[i].row()
-	})
+	page.Rows = visibleHistory(ctx, visible)
+	if ctx.Err() != nil {
+		return nil, errHistoryRead
+	}
 	return page, nil
+}
+
+var historyProbes probeSet[[]historyRow]
+
+// Group only the current page. An offline share has a single deadline
+// for the entire page. Results never authorize open, relink or playback.
+func visibleHistory(ctx context.Context, visible []*historyEntry) []historyRow {
+	rows := make([]historyRow, len(visible))
+	groups := map[string][]int{}
+	var dirs []string
+	for i, e := range visible {
+		dir := e.dir()
+		if _, ok := groups[dir]; !ok {
+			dirs = append(dirs, dir)
+		}
+		groups[dir] = append(groups[dir], i)
+	}
+	deadline, cancel := context.WithTimeout(ctx, shareTimeout)
+	defer cancel()
+	runProbes(ctx, len(dirs), 2, func(j int) {
+		dir := dirs[j]
+		indices := groups[dir]
+		group := make([]*historyEntry, len(indices))
+		for k, i := range indices {
+			group[k] = visible[i]
+		}
+		var checked []historyRow
+		if networkFolder(dir) {
+			// Include the exact entries in the key. Different pages in a
+			// single folder must never exchange results on a slow call.
+			raw, err := json.Marshal(group)
+			if err == nil {
+				key := sha256.Sum256(raw)
+				checked, _ = historyProbes.get(deadline, string(key[:]), func() ([]historyRow, error) { return folderRows(dir, group), nil })
+			}
+		} else {
+			checked = folderRows(dir, group)
+		}
+		for k, i := range indices {
+			if len(checked) != len(group) {
+				rows[i] = group[k].row("unverified", "暂时无法核对网络存储，请恢复连接后刷新。")
+			} else {
+				rows[i] = checked[k]
+			}
+		}
+	})
+	return rows
+}
+func folderRows(dir string, group []*historyEntry) []historyRow {
+	rows := make([]historyRow, len(group))
+	volume, err := diskNumber(dir)
+	accessible := err == nil && storagePath(dir) == nil
+	absent := false
+	if accessible && len(group) > 1 {
+		_, e := os.Stat(dir)
+		absent = os.IsNotExist(e)
+	}
+	for i, e := range group {
+		switch {
+		case err != nil || e.Volume != 0 && e.Volume != volume:
+			rows[i] = e.row("unverified", "原磁盘离线或盘符已变更。请连接原磁盘后刷新。")
+		case !accessible:
+			rows[i] = e.row("unverified", "无法安全访问保存目录，请检查权限和目录位置。")
+		case absent:
+			rows[i] = e.row("missing", "原保存目录已移动、改名或删除。请核对原位置。")
+		default:
+			rows[i] = e.row(e.fileStateIn(dir))
+		}
+	}
+	if accessible {
+		if now, e := diskNumber(dir); e != nil || now != volume {
+			for i, entry := range group {
+				rows[i] = entry.row("unverified", "保存磁盘不可用，请重新连接后刷新。")
+			}
+		}
+	}
+	return rows
 }
 
 func (h downloadHistory) find(record string) (historyEntry, error) {

@@ -39,17 +39,17 @@ namespace YQDesktop
                     if (!choices.Add(args[i])) return 2;
                 }
                 using (Mutex.OpenExisting(@"Local\" + BuildInfo.AppId + ".ClearLogins"))
-                    return Run(owner => Clear(owner, root, temp, choices));
+                    return Clear(root, temp, choices);
             }
             catch (Exception) { return 1; }
         }
 
         // WebView2 needs a message pump on the STA. The owner is never shown.
-        private static int Run(Func<IntPtr,Task> action)
+        private static int Run(Func<IntPtr,Task> action, int timeoutMs = 60000)
         {
             int result = 1;
             using (var host = new Control())
-            using (var timeout = new System.Windows.Forms.Timer { Interval = 60000 })
+            using (var timeout = new System.Windows.Forms.Timer { Interval = timeoutMs })
             {
                 IntPtr owner = host.Handle;
                 timeout.Tick += delegate { Application.ExitThread(); };
@@ -102,37 +102,69 @@ namespace YQDesktop
             }
         }
 
-        private static async Task Clear(IntPtr owner, string root, string temp, HashSet<string> choices)
+        private static int Clear(string root, string temp, HashSet<string> choices)
         {
             UninstallFiles.CheckParents(root);
             UninstallFiles.CheckParents(temp);
             var files = new UninstallFiles();
             files.CollectUpdates(temp);
+            var selected = new List<string>();
+            var caches = new List<string>();
+            bool skippedCache = false;
+            if (UninstallFiles.Exists(root))
+            {
+                files.Collect(root, choices.Contains("--settings"), choices.Contains("--history"));
+                foreach (string site in new[] { ProfilePaths.Main, ProfilePaths.Bili, ProfilePaths.Douyin })
+                {
+                    bool required = choices.Contains(site == ProfilePaths.Main ? "--settings" : "--logins");
+                    string folder = Path.Combine(root, site);
+                    try
+                    {
+                        if (!UninstallFiles.Exists(folder) || !UninstallFiles.Exists(Path.Combine(folder, "EBWebView"))
+                            || !UninstallFiles.Exists(Path.Combine(folder, "EBWebView", "Default"))) continue;
+                    }
+                    catch (Exception)
+                    {
+                        if (required) return 4;
+                        skippedCache = true;
+                        continue;
+                    }
+                    if (required) selected.Add(folder);
+                    caches.Add(folder);
+                }
+            }
+            // Only a failed explicit selection may stop removal. Cache cleanup
+            // runs last and cannot block file cleanup, even if WebView2 is missing.
+            if (!ClearProfiles(selected, false)) return 4;
+            files.Apply();
+            return ClearProfiles(caches, true) && !skippedCache ? 0 : 3;
+        }
+
+        private static bool ClearProfiles(List<string> folders, bool cacheOnly)
+        {
+            if (folders.Count == 0) return true;
+            try { return Run(owner => ClearBrowserData(owner, folders, cacheOnly), cacheOnly ? 10000 : 60000) == 0; }
+            catch (Exception) { return false; }
+        }
+
+        private static async Task ClearBrowserData(IntPtr owner, List<string> folders, bool cacheOnly)
+        {
             var sessions = new Dictionary<CoreWebView2Controller, CoreWebView2BrowsingDataKinds>();
             try
             {
-                // Check all selected locations before changing any data. Never
-                // open an external page or create a missing browser profile.
-                if (UninstallFiles.Exists(root))
+                // Open all selected profiles before changing any of them.
+                foreach (string folder in folders)
                 {
-                    files.Collect(root, choices.Contains("--settings"), choices.Contains("--history"));
-                    foreach (string site in new[] { ProfilePaths.Main, ProfilePaths.Bili, ProfilePaths.Douyin })
-                    {
-                        string folder = Path.Combine(root, site);
-                        if (!UninstallFiles.Exists(folder) || !UninstallFiles.Exists(Path.Combine(folder, "EBWebView"))
-                            || !UninstallFiles.Exists(Path.Combine(folder, "EBWebView", "Default"))) continue;
-                        var kinds = CoreWebView2BrowsingDataKinds.DiskCache;
-                        if (site == ProfilePaths.Main)
-                        {
-                            if (choices.Contains("--settings")) kinds |= CoreWebView2BrowsingDataKinds.LocalStorage;
-                        }
-                        else if (choices.Contains("--logins")) kinds |= CoreWebView2BrowsingDataKinds.AllSite;
-                        sessions.Add(await Open(owner, folder), kinds);
-                    }
+                    var profile = Path.Combine(folder, "EBWebView", "Default");
+                    UninstallFiles.CheckParents(profile);
+                    if (!UninstallFiles.Exists(profile)) continue;
+                    var kinds = cacheOnly ? CoreWebView2BrowsingDataKinds.DiskCache :
+                        Path.GetFileName(folder) == ProfilePaths.Main ? CoreWebView2BrowsingDataKinds.LocalStorage :
+                        CoreWebView2BrowsingDataKinds.AllSite;
+                    sessions.Add(await Open(owner, folder), kinds);
                 }
                 foreach (var session in sessions)
                     await session.Key.CoreWebView2.Profile.ClearBrowsingDataAsync(session.Value);
-                files.Apply();
             }
             finally { foreach (var session in sessions.Keys) session.Close(); }
         }

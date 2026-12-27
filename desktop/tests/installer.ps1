@@ -183,8 +183,11 @@ if ($TestUI) {
     Test-YQRemovalData -Removed -Settings -History
     Test-YQLoginData '--cleared'
 } else {
-    Invoke-YQTestUninstall 'remove'
-    Test-YQRemovalData -Removed
+    # The default uninstall above kept history. Exercise explicit removal as
+    # well, including per-record selections, without clearing preferences.
+    if ((Invoke-YQTestWizard $expectedUninstaller 'remove' @('/YQCLEARHISTORY=1')) -ne 0) { throw 'History cleanup failed.' }
+    Assert-YQTestRemoved
+    Test-YQRemovalData -Removed -History
 }
 foreach ($item in $preserve) {
     if (!(Test-Path -LiteralPath $item) -or [IO.File]::ReadAllText($item) -ne 'test-data') { throw 'Unrelated item changed by installer' }

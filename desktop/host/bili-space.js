@@ -28,7 +28,7 @@ const biliSpaceRead=(()=>{
       vip:member?(clean(vip.label?.text,20) || ((row.vipType ?? vip.type ?? vip.vipType)===2?'年度大会员':'大会员')):''};
   }
   async function identity() {
-    const {access,data}=await biliNavigation();
+    const {access,data}=await biliNavigation(true);
     if (access!=='login') return {access};
     if (!id(data.mid)) return {access:'unknown'};
     const name=url=>image(url).match(/\/([0-9a-f]{32})\.[a-z]+$/i)?.[1] || '';

@@ -162,8 +162,17 @@ function initBiliSpace({openWorks,openManager}) {
   // Only the most recently signed-in account can reopen its local visits.
   // Ignore damaged storage and do not reuse cached links as navigation URLs.
   let visits=[];
+  let visitsPending=false;
   const recentKey='biliRecentCreators';
+  function clearVisits() {
+    const wasPending=visitsPending;
+    try {localStorage.removeItem(recentKey);visitsPending=false;}
+    catch {visitsPending=true;}
+    if (wasPending!==visitsPending) showStorageWarning();
+    return !visitsPending;
+  }
   function readVisits(owner) {
+    if (visitsPending) return [];
     try {
       const saved=JSON.parse(localStorage.getItem(recentKey));
       if (saved?.owner===owner && Array.isArray(saved.people)) {
@@ -178,16 +187,19 @@ function initBiliSpace({openWorks,openManager}) {
     if (!user?.mid || !p.mid || p.mid===user.mid) return;
     const {mid,name,face}=p;
     visits=[{mid,name,face},...visits.filter(entry=>entry.mid!==mid)].slice(0,20);
-    try {localStorage.setItem(recentKey,JSON.stringify({owner:user.mid,people:visits}));} catch {}
+    try {
+      localStorage.setItem(recentKey,JSON.stringify({owner:user.mid,people:visits}));
+      // A new, successful write replaced the old record. A delayed retry
+      // must never clear this account's newer visits.
+      if (visitsPending) {visitsPending=false;showStorageWarning();}
+    } catch {}
   }
   function showUser(account,access) {
     const changed=user && user.mid!==account?.mid;
     if (account?.mid && account.mid!==user?.mid) visits=readVisits(account.mid);
     if (!account) {
       visits=[];
-      if (access==='guest') {
-        try {localStorage.removeItem(recentKey);} catch {}
-      }
+      if (access==='guest') clearVisits();
     }
     user=account;
     if (changed || !account) {reset();uploads.clear();}
@@ -1181,5 +1193,6 @@ function initBiliSpace({openWorks,openManager}) {
       if (!$('spaceAll').checked) $('spaceAll').click();
     }
   }
-  return {get visible(){return visible;},open,showUser,reset,receive,checkSaved,suspend,resume,keydown,follow};
+  return {get visible(){return visible;},get visitsPending(){return visitsPending;},clearVisits,
+    open,showUser,reset,receive,checkSaved,suspend,resume,keydown,follow};
 }

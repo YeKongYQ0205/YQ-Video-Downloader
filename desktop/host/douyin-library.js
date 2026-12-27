@@ -2,7 +2,7 @@
 
 // The interactive view takes one read-only snapshot. Only a separate reader
 // may restore the selected list and advance its virtual grid.
-function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={}) {
+function readDouyinLibrary({offset=0,groupOffset=0,advance=false,start=false,restore=null}={}) {
   if (location.origin!=='https://www.douyin.com') return {state:'empty'};
   const url=new URL(location.href);
   const oneLine=s=>typeof s==='string'?s.replace(/\s+/g,' ').trim().slice(0,120):'';
@@ -56,10 +56,16 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
   if (byText && byURL && byText!==byURL) return {state:'changed'};
   const type=byText||byURL;
   const lists=[];
+  let skipped=0,moreGroups=false,mixRoots=[];
   const add=(roots,kind)=>{
+    if (kind==='mix') mixRoots=roots;
     for (const root of roots) {
-      if (lists.length>=24 || roots.some(other=>other!==root && other.contains(root))) continue;
-      if (lists.some(l=>l.root===root || l.root.contains?.(root))) continue;
+      if (moreGroups) break;
+      if (roots.some(other=>other!==root && other.contains(root))) continue;
+      // A grid nested in a mix on an earlier batch is still part of that mix.
+      if (kind!=='mix' && mixRoots.some(el=>el===root || el.contains?.(root))) continue;
+      if (skipped<groupOffset) {skipped++;continue;}
+      if (lists.length>=24) {moreGroups=true;break;}
       lists.push({root,type:kind});
     }
   };
@@ -124,6 +130,14 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
     return {state:'seek'};
   }
   const positive=value=>{const n=Number(value);return Number.isSafeInteger(n)&&n>0&&n<=1000000?n:0;};
+  // Compare a visible profile identifier when available. Display names
+  // alone cannot identify the user behind a relative /user/self route.
+  const ownerOf=el=>{
+    const id=el?.getAttribute?.('data-user-id')||el?.getAttribute?.('data-sec-uid')||'';
+    return /^[A-Za-z0-9_-]{1,120}$/.test(id)?id:'';
+  };
+  const profile=(user||favorites) && document.querySelector?.('[data-e2e="user-info"]');
+  const profileID=visible(profile)?ownerOf(profile):'';
   const groups=[],tails=new Map();
   let index=0,next=0;
   for (const {root,type} of lists) {
@@ -139,6 +153,7 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
         return {state:'private',type};
     }
     const key=listKey(root,type);
+    const owner=mix?'':ownerOf(root)||profileID;
     const nodes=root.querySelectorAll('a[href],[data-aweme-id],[aria-disabled="true"],[data-e2e="unavailable-item"]');
     if (advance && nodes.length>48) {
       const last=nodes[nodes.length-1];
@@ -152,7 +167,7 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
     for (let i=begin;i<limit;i++) {
       const a=nodes[i];
       if (!visible(a) || type==='author' && a.closest(personal) ||
-          lists.some(l=>l.root!==root && root.contains?.(l.root) && l.root.contains(a))) continue;
+          !mix && mixRoots.some(el=>root.contains?.(el) && el.contains(a))) continue;
       let id='',kind='video';
       const text=oneLine(a.getAttribute('title')||a.querySelector('img')?.alt||a.getAttribute('aria-label')||a.innerText);
       if (a.href) {
@@ -203,7 +218,7 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
     const boundary=[root.nextElementSibling,root.lastElementChild,root.parentElement?.nextElementSibling,root.parentElement?.lastElementChild];
     const limited=boundary.some(el=>el && el!==root && visible(el) &&
       /(?:登录|验证)(?:后|即可|，)?(?:查看|浏览|解锁|观看)更多(?:作品|内容|视频)?/.test(oneLine(el.innerText).replace(/\s/g,'')));
-    groups.push({type,name,key,folder:type==='favorite'?folderName:'',rows,total,end,complete,limited});
+    groups.push({type,name,key,owner,folder:type==='favorite'?folderName:'',rows,total,end,complete,limited});
   }
   // Hydration may remove a placeholder grid and then mount the real one.
   // A placeholder cannot establish list identity or a reliable end.
@@ -223,5 +238,5 @@ function readDouyinLibrary({offset=0,advance=false,start=false,restore=null}={})
       if (el.scrollTop>before+1) moved=true;
     }
   }
-  return {state:'ok',groups,next,moved};
+  return {state:'ok',groups,next,moved,moreGroups};
 }

@@ -12,7 +12,18 @@ import (
 )
 
 var errAudioMissing = errors.New("未找到可用的完整音轨，无法保存为 M4A。")
+var errAudioVideoOptions = errors.New("来源仅有音频，无法应用视频编码或封装选项。请改选仅音频，或关闭视频处理后重试。")
 var errCodecChanged = errors.New("没有符合所选编码的可用视频，请重新解析或选择其他编码。")
+
+// 与 FFmpeg 的 0:a:0 一致，不能以其他可用轨道代替已选择的第一条。
+func (sample mediaSample) firstAudio() sampledTrack {
+	for _, track := range sample.Streams {
+		if track.Type == "audio" {
+			return track
+		}
+	}
+	return sampledTrack{}
+}
 
 func (sample mediaSample) audioSummary() string {
 	for _, audio := range sample.Streams {
@@ -64,7 +75,7 @@ func dyFinishAudio(ctx context.Context, p locations, t task, i int, plan douyinP
 		return dyStorage
 	}
 	output := tmp.Name()
-	defer os.Remove(output)
+	defer p.discardProductUnlessPending(i, output)
 	if tmp.Close() != nil {
 		return dyStorage
 	}
@@ -77,9 +88,13 @@ func dyFinishAudio(ctx context.Context, p locations, t task, i int, plan douyinP
 			continue
 		}
 		sample := sampleMedia(ctx, p, output, "mov")
+		if sample.probeErr != nil && sample.probeErr != errMediaInvalid {
+			return sample.probeErr
+		}
 		if sample.audioOnly(plan.duration) {
 			return p.publishDouyin(ctx, t, i, plan, output, "", sample)
 		}
 	}
-	return errAudioMissing
+	// 转换工具异常或临时输出校验失败，均不足以判定原始分片损坏。
+	return errExportAudio
 }

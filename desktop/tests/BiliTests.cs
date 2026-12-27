@@ -227,9 +227,10 @@ namespace YQDesktop
             await Wait("account track choice reaches the download request", @"model.catalog.submission(prefs).request.audioTracks[2]===2 &&
                 $('videos').children[1].querySelector('.audioTrack .selectedFormat').innerText==='AAC 64 kbps' && !window.leakedPlayback");
             await ClickUI("#resolve");
-            await Wait("repeat only the selected episode", @"model.catalog.phase==='resolved' && model.catalog.total===1 &&
+            await Wait("rechecking the selected episode preserves its manual audio choice", @"model.catalog.phase==='resolved' && model.catalog.total===1 &&
                 model.catalog.items[0].status==='preview' && model.catalog.items[2].status==='protected' &&
-                model.catalog.submission(prefs).request.audioTracks[2]===1 && !window.leakedPlayback");
+                model.catalog.submission(prefs).request.audioTracks[2]===2 && !window.leakedPlayback &&
+                $('videos').children[1].querySelector('.audioTrack .selectedFormat').innerText==='AAC 64 kbps'");
             if (fixturePlays != 4) throw new Exception("Unexpected playback requests for unselected episodes");
             var result = await bili.Request(new { ep = 990002, download = true });
             if (!json.Serialize(result).Contains("fixture.bilivideo.com/video") || fixturePlays != 5)

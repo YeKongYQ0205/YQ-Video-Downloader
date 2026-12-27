@@ -191,16 +191,38 @@ func (s *liveCapture) run(parent, input context.Context) {
 						break
 					}
 					s.state.Folder = dir
+					identity, err := liveProbe.folderIdentity(dir)
+					if err != nil {
+						src.close()
+						s.state.Issue = storageReason(err)
+						failure = storageAdvice(s.state.Issue)
+						break
+					}
+					s.job.Destination = identity
 					s.opened = time.Now()
 					if s.opts.StopAfter > 0 {
 						setDeadline(s.opened.Add(time.Duration(s.opts.StopAfter) * time.Second))
 					}
 				}
+				s.state.Issue = ""
 				s.publish("recording", "正在录制")
 				started := time.Now()
 				before := s.state.Completed
 				failure = s.mux(parent, ctx, src)
 				src.close()
+				if ctx.Err() == nil && (s.state.Issue != "" || s.storageStatus() != "") {
+					if s.resumeStorage(ctx) {
+						failure = ""
+						continue
+					}
+					if ctx.Err() != nil {
+						failure = ""
+						s.warning = " 存储中断期间的画面可能缺失。"
+					} else {
+						failure = storageAdvice(s.state.Issue) + " 录制已停止，断开期间的画面可能缺失。"
+					}
+					break
+				}
 				if failure != "" || ctx.Err() != nil {
 					break
 				}
@@ -476,7 +498,7 @@ func copyLiveTags(dst io.Writer, src io.Reader) error {
 // browser credentials, or expiring playback URL in its command line. Segments
 // start on video keyframes. A successor file proves its predecessor is closed.
 func (s *liveCapture) mux(parent, input context.Context, src *liveInput) string {
-	if storagePath(s.state.Folder) != nil {
+	if s.state.Issue = s.storageStatus(); s.state.Issue != "" || storagePath(s.state.Folder) != nil {
 		return liveWriteFailure
 	}
 	pattern := filepath.Join(strings.ReplaceAll(s.state.Folder, "%", "%%"), ".yq-live-%06d.mkv.part")
@@ -553,8 +575,20 @@ func (s *liveCapture) mux(parent, input context.Context, src *liveInput) string 
 			if failure != "" {
 				return failure
 			}
-			if msg := s.finalizeClosed(parent, true); msg != "" {
+			// Only a clean muxer exit proves that the last part was closed.
+			// Preceding segments still have a successor and can be verified.
+			if msg := s.finalizeClosed(parent, err == nil); msg != "" {
+				if s.state.Issue == "share-busy" {
+					return "存储检查繁忙，未能核对保存位置，已保留原始 .mkv.part 文件。"
+				}
 				return msg
+			}
+			if err != nil {
+				if _, stat := os.Lstat(s.partPath(s.parts + 1)); stat == nil {
+					return liveTailFailure
+				} else if !errors.Is(stat, os.ErrNotExist) {
+					return liveWriteFailure
+				}
 			}
 			if err != nil && s.parts == initial && input.Err() == nil {
 				// The muxer may give up on an audio-only lead-in before
@@ -571,7 +605,21 @@ func (s *liveCapture) mux(parent, input context.Context, src *liveInput) string 
 		case <-tick.C:
 			s.state.Bytes = previous + count.total.Load()
 			if failure == "" {
-				failure = s.finalizeClosed(parent, false)
+				if s.state.Issue = s.storageStatus(); s.state.Issue != "" {
+					failure = liveWriteFailure
+				} else {
+					failure = s.finalizeClosed(parent, false)
+				}
+				// A full local probe queue says nothing about this drive.
+				// Keep the muxer running, but do not publish unchecked parts.
+				if s.state.Issue == "share-busy" {
+					failure = ""
+					if s.state.Phase == "recording" {
+						s.publish("recording", "存储检查繁忙，正在录制，复核后再保存分段。")
+					}
+					s.state.Issue = ""
+					continue
+				}
 				if failure != "" {
 					src.cancel()
 					kill()
@@ -601,6 +649,9 @@ func (s *liveCapture) finalizeClosed(parent context.Context, all bool) string {
 		}
 		s.parts++
 		if msg := s.seal(parent, s.partPath(s.parts)); msg != "" {
+			if s.state.Issue != "" || s.storageStatus() != "" {
+				s.parts--
+			}
 			return msg
 		}
 	}

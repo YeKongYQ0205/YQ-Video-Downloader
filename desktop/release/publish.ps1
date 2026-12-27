@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory)][string]$Assets,
     [string]$SourceArchive,
     [ValidateSet('Verify','Draft','Publish')][string]$Mode='Verify',
-    [string]$ConfirmTag
+    [string]$ConfirmTag,
+    [string]$PortableArchive,
+    [ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -14,7 +16,7 @@ $product=Import-PowerShellDataFile -LiteralPath "$PSScriptRoot\Product.psd1"
 $repo=$product.Repository
 $version=$product.Version
 $tag="v$version"
-if ($SourceArchive -and $Mode -eq 'Draft') { throw 'Source archives are verified separately and never auto-uploaded.' }
+if (($SourceArchive -or $PortableArchive) -and $Mode -eq 'Draft') { throw 'ZIP archives are verified separately and never auto-uploaded.' }
 if ($repo -cne 'YeKongYQ0205/YQ-Video-Downloader') { throw 'Unexpected repository.' }
 if ($Mode -ne 'Verify' -and $ConfirmTag -cne $tag) { throw "Specify -ConfirmTag $tag to authorize the selected operation." }
 $assets=(Resolve-Path -LiteralPath $Assets).Path
@@ -58,6 +60,12 @@ function Invoke-YQGitHub([string[]]$Options) {
 }
 $account=Invoke-YQGitHub @('api','user','--jq','.login')
 if ($account -cne $repo.Split('/')[0]) { throw 'Unexpected GitHub account.' }
+function Assert-YQReleaseCommit {
+    if (!$ExpectedCommit) { return }
+    $commit=Invoke-YQGitHub @('api',"repos/$repo/commits/$tag",'--jq','.sha')
+    if ($commit -cne $ExpectedCommit) { throw "Unexpected commit for $tag." }
+}
+Assert-YQReleaseCommit
 $releases=@(Invoke-YQGitHub @('api',"repos/$repo/releases?per_page=100") | ConvertFrom-Json | ForEach-Object { $_ })
 $existing=$releases | Where-Object {$_.tag_name -ceq $tag} | Select-Object -First 1
 if ($Mode -ne 'Verify') {
@@ -76,7 +84,9 @@ if ($Mode -eq 'Draft' -and !$existing) {
         $notes=($product.Notes | ForEach-Object { "- $_" }) -join [Environment]::NewLine
         $notes+=[Environment]::NewLine+[Environment]::NewLine+"[完整安装包](https://github.com/$repo/releases/download/$tag/$setup) · [在线安装助手](https://github.com/$repo/releases/download/$tag/$download)"
     }
-    Invoke-YQGitHub @('release','create',$tag,'--repo',$repo,'--draft','--title',"YQ视频下载器 $tag",'--notes',$notes)
+    $options=@('release','create',$tag,'--repo',$repo,'--draft','--title',"YQ视频下载器 $tag",'--notes',$notes)
+    if ($ExpectedCommit) { $options+='--verify-tag' }
+    Invoke-YQGitHub $options
 }
 if ($Mode -eq 'Verify' -and !$existing) { Write-Host 'No matching GitHub release yet. No files were uploaded.'; return }
 $release=Invoke-YQGitHub @('release','view',$tag,'--repo',$repo,'--json','databaseId,isDraft,isPrerelease,tagName,assets') | ConvertFrom-Json
@@ -88,23 +98,30 @@ if ($Mode -eq 'Draft') {
     }
 }
 $remote=Invoke-YQGitHub @('api',"repos/$repo/releases/$($release.databaseId)/assets") | ConvertFrom-Json
-if ($Mode -eq 'Verify' -or ($Mode -eq 'Publish' -and $SourceArchive)) {
-    $archiveName="YQVideoDownloader-Source-$version.zip"
-    $sourceAsset=@($remote | Where-Object { $_.name -ceq $archiveName })
-    if ($sourceAsset.Count -gt 1 -or ($SourceArchive -and $sourceAsset.Count -ne 1)) { throw 'Source archive count mismatch.' }
-    if ($sourceAsset.Count -eq 1) {
-        $uploaded=$sourceAsset[0]
-        if ($uploaded.state -ne 'uploaded' -or $uploaded.size -le 0 -or $uploaded.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Invalid source asset.' }
-        if ($SourceArchive) {
-            $localArchive=Get-Item -LiteralPath $SourceArchive
-            $sourceHash='sha256:'+(Get-FileHash -LiteralPath $localArchive.FullName).Hash.ToLowerInvariant()
-            if ($localArchive.Name -cne $archiveName -or $localArchive.Length -ne $uploaded.size -or $sourceHash -cne $uploaded.digest) { throw 'Source archive mismatch.' }
-            Write-Host "Verified source archive size and SHA-256."
-        } else {
-            Write-Host "Separate source ZIP present. Supply -SourceArchive to verify its bytes."
-        }
-        $remote=@($remote | Where-Object { $_.name -cne $archiveName })
+$archives=@(
+    @{Name="YQVideoDownloader-Source-$version.zip"; Path=$SourceArchive; Option='SourceArchive'}
+    @{Name="YQ-VideoBatch-Desktop-$version-win-x64.zip"; Path=$PortableArchive; Option='PortableArchive'}
+)
+foreach ($archive in $archives) {
+    $archiveName=$archive.Name
+    $matchesByName=@($remote | Where-Object { $_.name -ceq $archiveName })
+    if ($matchesByName.Count -eq 0 -and !$archive.Path) { continue }
+    if ($matchesByName.Count -ne 1) { throw "Archive count mismatch: $archiveName" }
+    $uploaded=$matchesByName[0]
+    if ($uploaded.state -cne 'uploaded' -or $uploaded.size -le 0 -or $uploaded.digest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw "Invalid archive: $archiveName" }
+    if ($archive.Path) {
+        $localArchive=Get-Item -LiteralPath $archive.Path
+        if ($localArchive.PSIsContainer -or ($localArchive.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $localArchive.Name -cne $archiveName -or $localArchive.Length -ne $uploaded.size) { throw "Archive mismatch: $archiveName" }
+        $hash='sha256:'+(Get-FileHash -LiteralPath $localArchive.FullName).Hash.ToLowerInvariant()
+        if ($hash -cne $uploaded.digest) { throw "Archive SHA-256 mismatch: $archiveName" }
+        Write-Host "Verified size and SHA-256 for $archiveName."
+    } elseif ($Mode -eq 'Verify') {
+        Write-Host "Separate $archiveName present. Supply -$($archive.Option) to verify its bytes."
+    } else {
+        throw "Supply -$($archive.Option) to verify $archiveName before publication."
     }
+    $remote=@($remote | Where-Object { $_.name -cne $archiveName })
 }
 if (@($remote).Count -ne $names.Count) { throw 'Asset count mismatch.' }
 foreach ($name in $names) {
@@ -114,6 +131,7 @@ foreach ($name in $names) {
 }
 Write-Host "All $($names.Count) GitHub asset hashes and sizes match."
 if ($Mode -eq 'Publish') {
+    Assert-YQReleaseCommit
     Invoke-YQGitHub @('release','edit',$tag,'--repo',$repo,'--draft=false','--latest')
     $live=Invoke-YQGitHub @('api',"repos/$repo/releases/latest") | ConvertFrom-Json
     if ($live.tag_name -cne $tag -or $live.draft -or $live.prerelease) { throw 'Latest release verification failed.' }

@@ -46,6 +46,12 @@ func TestDesktopHarness(t *testing.T) {
 	if phase == "episodes" {
 		seedEpisodes(t, p, root, clip)
 	}
+	if phase == "recovery" {
+		p.root = filepath.Join(root, "恢复测试")
+		if err := p.saveRoot(p.root); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if phase == "queue-v14" {
 		p.root = filepath.Join(root, "队列样例")
 		if err := p.saveRoot(p.root); err != nil {
@@ -94,6 +100,17 @@ func TestDesktopHarness(t *testing.T) {
 		}
 	}
 	chooseFolder := pickFolder
+	// Keep the native dialog suite opt-in on hosts without an interactive
+	// shell. Ordinary preference commands still traverse the real pipe.
+	if phase == "first" && os.Getenv("YQ_UI_ISOLATE_SHELL") == "1" {
+		chooseFolder = func(initial string, window uintptr) (string, error) {
+			if initial == "" || window != uintptr(owner) {
+				return "", fmt.Errorf("invalid picker request")
+			}
+			time.Sleep(200 * time.Millisecond)
+			return "", nil
+		}
+	}
 	if phase == "follow-live" || phase == "follow-restart" {
 		p.root = filepath.Join(root, "关注默认")
 		if err := p.saveRoot(p.root); err != nil {
@@ -226,6 +243,30 @@ func TestDesktopHarness(t *testing.T) {
 				}
 			}
 		}
+		if phase == "recovery" && r.URL.Path == "/interrupted.mp4" {
+			w.Header().Set("ETag", `"fixture-video"`)
+			w.Header().Set("Content-Type", "video/mp4")
+			if r.Method == http.MethodGet {
+				if _, err := os.Stat(filepath.Join(root, "online")); os.IsNotExist(err) {
+					if r.Header.Get("Range") == "" {
+						// A real truncated HTTP body leaves a resumable, verified prefix.
+						w.Header().Set("Content-Length", strconv.Itoa(len(clip)))
+						w.Header().Set("Accept-Ranges", "bytes")
+						w.Header().Set("Connection", "close")
+						_, _ = w.Write(clip[:512<<10])
+					} else if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				if log, err := os.OpenFile(filepath.Join(root, "recovery-ranges.txt"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+					fmt.Fprintln(log, r.Header.Get("Range"))
+					log.Close()
+				}
+			}
+			http.ServeContent(w, r, "interrupted.mp4", time.Time{}, bytes.NewReader(clip))
+			return
+		}
 		if phase == "resolution" {
 			switch r.URL.Path {
 			case "/暂时不可用.m3u8":
@@ -243,10 +284,25 @@ func TestDesktopHarness(t *testing.T) {
 				return
 			}
 		}
-		if (phase == "tracks" || phase == "resolution") && strings.HasPrefix(r.URL.Path, "/dash/") {
+		if strings.HasPrefix(phase, "search-") && r.URL.Path == "/practice" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, "<html><head><title>海岸摄影实习</title></head><body><video controls><source src='/dash/tracks.mpd' type='application/dash+xml'></video></body></html>")
+			return
+		}
+		if (phase == "tracks" || phase == "resolution" || strings.HasPrefix(phase, "search-")) && strings.HasPrefix(r.URL.Path, "/dash/") {
 			name := filepath.Base(r.URL.Path)
 			if name == "tracks.mpd" {
 				w.Header().Set("Content-Type", "application/dash+xml")
+				if phase == "search-cleared" {
+					// Same work and menu position, but the previously saved audio changed.
+					mpd, err := os.ReadFile(filepath.Join(root, "dash", name))
+					if err != nil {
+						http.NotFound(w, r)
+						return
+					}
+					_, _ = w.Write(bytes.ReplaceAll(mpd, []byte(`bandwidth="64000"`), []byte(`bandwidth="96000"`)))
+					return
+				}
 			} else if strings.HasSuffix(name, ".m4s") {
 				w.Header().Set("Content-Type", "application/octet-stream")
 			} else {
@@ -296,6 +352,7 @@ func TestDesktopHarness(t *testing.T) {
 				}
 			}
 			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("ETag", `"fixture-video"`)
 			if r.Method == http.MethodGet && (r.URL.Path == "/long.mp4" || r.URL.Path == "/other.mp4" || strings.HasPrefix(r.URL.Path, "/batch-")) {
 				if log, err := os.OpenFile(filepath.Join(root, "requests.txt"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
 					fmt.Fprintln(log, phase, r.URL.Path, r.Header.Get("Range"))

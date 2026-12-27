@@ -44,6 +44,16 @@ func (e historyEntry) fileState() (string, string) {
 	if storagePath(dir) != nil {
 		return "unverified", "无法安全访问保存目录，请检查权限和目录位置。"
 	}
+	state, reason := e.fileStateIn(dir)
+	if state == "missing" {
+		if now, err := diskNumber(dir); err != nil || now != volume {
+			return "unverified", "保存磁盘不可用，请重新连接后刷新。"
+		}
+	}
+	return state, reason
+}
+
+func (e historyEntry) fileStateIn(dir string) (string, string) {
 	if e.Mode == "note" {
 		for _, f := range e.Pictures {
 			got, err := sidecarInfo(dir, "cover", f.Name)
@@ -70,11 +80,6 @@ func (e historyEntry) fileState() (string, string) {
 	}
 	actual, err := outputInfo(dir, e.File.Name)
 	if os.IsNotExist(err) {
-		// Removal between the first volume check and Lstat must not turn
-		// the entire history on an ejected drive into missing files.
-		if now, e := diskNumber(dir); e != nil || now != volume {
-			return "unverified", "保存磁盘不可用，请重新连接后刷新。"
-		}
 		return "missing", "原路径下找不到成品。文件可能已移动、改名或删除。"
 	}
 	if err != nil {
@@ -111,10 +116,17 @@ func copyLocalMedia(ctx context.Context, dst io.Writer, src *os.File) error {
 // Read through a single file handle. Refuse a changing file, reparse
 // point, or a path that no longer names the same file after the read.
 func mediaDigest(ctx context.Context, dir string, file savedOutput) (string, error) {
-	if storagePath(dir) != nil {
+	if !validOutputName(file.Name) {
 		return "", errOutputConflict
 	}
-	before, err := outputInfo(dir, file.Name)
+	return regularDigest(ctx, dir, file)
+}
+
+func regularDigest(ctx context.Context, dir string, file savedOutput) (string, error) {
+	if !singleFileName(file.Name) || storagePath(dir) != nil {
+		return "", errOutputConflict
+	}
+	before, err := regularFileInfo(dir, file.Name)
 	if err != nil || !file.matches(before) {
 		return "", errOutputConflict
 	}
@@ -150,7 +162,7 @@ func (p locations) sealMedia(ctx context.Context, t task, i int, choice formatOp
 		return
 	}
 	f := &files[0]
-	if f.Hash != "" {
+	if f.Staged || (f.Hash != "" && choice.selector == "") {
 		return
 	}
 	path := filepath.Join(p.out(t), f.Name)
@@ -174,7 +186,9 @@ func (p locations) sealMedia(ctx context.Context, t task, i int, choice formatOp
 		}
 		f.Audio = cmp.Or(observedAudio, f.Audio)
 	}
-	f.Hash, err = mediaDigest(ctx, p.out(t), *f)
+	if f.Hash == "" {
+		f.Hash, err = mediaDigest(ctx, p.out(t), *f)
+	}
 	if err == nil && f.validSpec() {
 		_ = saveBoundedJSON(p.receipt(i), files, maxOutputBytes)
 	}

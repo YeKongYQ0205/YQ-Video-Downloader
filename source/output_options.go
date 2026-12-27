@@ -24,10 +24,21 @@ func validOutputOptions(mode, codec string, cover bool, subs []string) bool {
 }
 
 func (t task) validOutputOptions() bool {
-	if !validOutputOptions(t.Mode, t.Codec, t.Cover || t.Caption, t.Subtitles) {
+	if t.OutputVersion < 0 || t.OutputVersion > 1 || !t.MediaOptions.valid(t.Mode) || !validOutputOptions(t.Mode, t.Codec, t.Cover || t.Caption || len(t.Danmaku) > 0 || t.images(t.Mode), t.Subtitles) {
 		return false
 	}
-	if (t.Mode != "" || t.Codec != "" || t.Cover || t.Caption || len(t.Subtitles) > 0) && len(t.Selection) != len(t.URLs) {
+	if (t.ExtraAudio || t.SaveImages != nil) && (t.OutputVersion != 1 || len(t.Selection) != len(t.URLs)) {
+		return false
+	}
+	if t.SaveImages != nil {
+		for i := range t.URLs {
+			item := t.forItem(i)
+			if item.Mode == "extras" && (t.Naming == "" || len(item.extras(i)) == 0) {
+				return false
+			}
+		}
+	}
+	if (t.Mode != "" || t.Codec != "" || t.Cover || t.Caption || len(t.Subtitles) > 0 || len(t.Danmaku) > 0 || t.Chapters || t.VideoFormat != "" || t.embed()) && len(t.Selection) != len(t.URLs) {
 		return false
 	}
 	if t.Mode == "extras" && (len(t.FormatIDs) > 0 || t.Naming == "") {
@@ -63,7 +74,7 @@ func (t task) target(i int) videoTarget {
 }
 
 func (t task) expectedCodec(i int) string {
-	if t.album(i) {
+	if t.Mode != "" || t.details(i).ImageCount > 0 {
 		return ""
 	}
 	if i < len(t.FormatIDs) && t.FormatIDs[i] != "" {
@@ -148,5 +159,5 @@ func outputEstimate(item itemView, choice int, mode string) sizeEstimate {
 
 // 混流提取及明确指定编码时先在本项临时目录内核验，避免将错误格式发布到成品目录。
 func (t task) stageMedia(i int) bool {
-	return t.Naming != "" || t.Mode == "audio" || t.expectedCodec(i) != ""
+	return t.Naming != "" || t.Mode == "audio" || t.expectedCodec(i) != "" || t.processVideo(i)
 }

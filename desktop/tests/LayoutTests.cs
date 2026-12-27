@@ -126,6 +126,8 @@ namespace YQDesktop
             await Script("receive({status:'catalog',id:'no-match',phase:'closed'})");
             CaptureTrayMenu("tray-dark");
             await ClickUI("#settings");
+            await Wait("general settings first", "document.querySelector('#side nav button')===$('generalTab') && !$('generalOptions').hidden");
+            await ClickUI("#downloadTab");
             await Wait("naming always shows a title, fields and an example", @"settingsFit() && $('repeatPolicy').value==='ask' &&
                 !$('contentShortcut') && !$('namePreset') && !$('editName') && !$('settingsActions') && !$('leaveSettings') &&
                 $('nameSequence').innerText==='标题' && $('nameTokens').getClientRects().length && $('namePreview').innerText.includes('示例') &&
@@ -140,6 +142,7 @@ namespace YQDesktop
             await Snapshot("phase1-no-numbers");
             await ClickUI("#closeSide");
             await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await Wait("numbering off survives reopening", "!$('autoNumber').checked && prefs.autoNumber===false");
             await OpenPicker("#repeatPolicy","repeat-policy");
             await Script("changeSetting('repeatPolicy','match')");
@@ -199,6 +202,7 @@ namespace YQDesktop
             await ClickUI("#closeSide");
             await Wait("back returns immediately", "!model.side && !document.querySelector('dialog[open]')",3);
             await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await Wait("reopening retains naming and policy", "$('naming').value==='{标题} [{画质} {编码}]' && $('repeatPolicy').value==='match'");
             await ClickUI("#nameDefault");
             await Wait("default naming restores the numbering switch", @"!prefs.naming && !stored().naming && stored().autoNumber &&
@@ -216,18 +220,49 @@ namespace YQDesktop
         {
             await ClickUI("#settings");
             await ClickUI("#mediaTab");
-            await Script(@"window.mediaLayout=()=>['codec','quality','audioQuality','modeVideo','cover','subAuto','subKo'].map(id=>{
+            await Script(@"window.mediaLayout=()=>['modeVideo','modeAudio','saveImages','cover','withSubtitles','caption','danmaku'].map(id=>{
                     const el=$(id), r=el.getBoundingClientRect();
-                    return el.disabled || !r.width || !r.height ? null : [r.x,r.y,r.width,r.height].join();
+                    return el.type!=='checkbox' || el.disabled || !r.width || !r.height ? null : [r.x,r.width,r.height].join();
                 });
                 window.initialMediaLayout=mediaLayout();
                 window.stableMedia=()=>mediaLayout().every((rect,i)=>rect && rect===initialMediaLayout[i])");
             await Wait("download contents has no presets and aligned selectors", @"!$('mediaPreset') && !$('profileDialog') && !$('saveProfile') &&
-                !$('cover').checked && !$('withSubtitles').checked && $('modeVideo').checked && $('subAuto').checked && stableMedia() &&
+                !$('cover').checked && !$('withSubtitles').checked && $('modeVideo').checked && $('saveImages').checked &&
+                !$('modeAudio').checked && !$('subtitleOptions').hidden && !$('danmakuOptions').hidden && $('subAuto').checked && stableMedia() &&
                 $('audioQuality').value==='best' && $('quality').value==='best' && !$('codec').value &&
                 ['quality','audioQuality'].every(id=>{const a=$(id).getBoundingClientRect(), b=$('codec').getBoundingClientRect();
-                    return Math.abs(a.left-b.left)<1 || Math.abs(a.top-b.top)<1})",3);
+                    return Math.abs(a.left-b.left)<1 && Math.abs(a.width-b.width)<1 && a.top>=b.bottom}) &&
+                $('audioQuality').getBoundingClientRect().top>=$('quality').getBoundingClientRect().bottom",3);
             await Snapshot("phase2-media-default");
+            await Script(@"changeSetting('videoFormat','mp4');changeSetting('saveMode','both');$('danmaku').click()");
+            await Wait("MP4 never silently changes the output", @"$('mp4Conflict').open && prefs.videoFormat==='mp4' &&
+                !prefs.danmaku.length && !$('danmaku').checked && !stored().danmaku.length",3);
+            await Snapshot("media-mp4-conflict");
+            await ClickUI("#keepMp4");
+            await Wait("MP4 can still embed subtitles while saving separate comments", @"!$('mp4Conflict').open &&
+                $('danmaku').checked && $('dmAss').checked && !$('dmTypes').hidden && prefs.saveMode==='both' &&
+                stored().danmakuExternal && stored().videoFormat==='mp4' && stored().danmaku.join()==='ass'",3);
+            await Script(@"$('dmXml').click();$('dmJson').click();$('withSubtitles').click();$('subHans').click();
+                $('subEn').click();$('chapters').click();changeSetting('saveMode','embed')");
+            await Wait("changing the save mode asks again before embedding", "$('mp4Conflict').open",3);
+            await ClickUI("#switchMkv");
+            await Wait("MKV uses independent and combined tracks", @"!$('mp4Conflict').open && stored().videoFormat==='mkv' &&
+                !stored().danmakuExternal && !$('dmTypes').hidden && stored().chapters && $('dmHint').textContent.includes('组合轨道') &&
+                VideoBatch.outputFields(prefs).danmaku.join()==='ass'",3);
+            await Script(@"changeSetting('saveMode','both');$('danmakuOptions').scrollIntoView({block:'end'})");
+            await Wait("all independent comment formats survive a temporary embed selection", @"!$('dmTypes').hidden &&
+                stored().danmaku.join()==='ass,xml,json' && $('danmakuOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1",3);
+            await Snapshot("media-mkv-both");
+            await Script(@"$('modeAudio').click();changeSetting('audioFormat','flac')");
+            await Wait("combined selection preserves both formats", @"stored().extraAudio && stored().videoFormat==='mkv' &&
+                VideoBatch.outputFields(prefs).audioFormat==='flac' && !$('videoFormatRow').hidden && !$('audioFormatRow').hidden",3);
+            await Script(@"$('modeVideo').click();$('saveImages').click()");
+            await Wait("audio controls keep the video preferences out of the download request", @"!$('videoFormatRow').hidden &&
+                !$('audioFormatRow').hidden && $('audioFormat').length===5 && stored().audioFormat==='flac' &&
+                !VideoBatch.outputFields(prefs).saveMode && !VideoBatch.outputFields(prefs).chapters",3);
+            await Script("$('resetOutput').click();document.querySelector('.mediaScroll').scrollTop=0");
+            await Wait("return to safe independent defaults", @"stableMedia() && !prefs.danmaku.length && !prefs.chapters &&
+                prefs.videoFormat==='auto' && prefs.audioFormat==='m4a' && prefs.saveMode==='separate'",3);
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='light']+span");
             await ClickUI("#mediaTab");
@@ -240,31 +275,36 @@ namespace YQDesktop
             await Wait("audio preserves preferences and positions", @"stableMedia() && stored().codec==='H.264' &&
                 $('quality').value==='1080' && $('audioQuality').value==='128' && !prefs.subtitles.length",3);
             await Snapshot("media-audio-light");
-            await ClickUI("#modeExtras+span");
-            await Wait("extras keeps all four groups in place", @"stableMedia() && $('codec').value==='H.264' &&
-                stored().quality==='1080' && stored().audioQuality==='128' && prefs.cover",3);
             await Script("changeSetting('codec','H.265');changeSetting('quality','720');changeSetting('audioQuality','192')");
+            await ClickUI("#modeAudio+span");
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#saveImages+span");
+            await Wait("cover alone retains visible media preferences", @"stableMedia() && $('codec').value==='H.265' &&
+                stored().quality==='720' && stored().audioQuality==='192' && prefs.cover && !$('outputFormats').hidden",3);
+            await ClickUI("#withSubtitles");
             await ClickUI("#subHans");
             await ClickUI("#subEn");
+            await ClickUI("#withSubtitles");
             await ClickUI("#closeSide");
             await ClickUI("#settings");
             await ClickUI("#mediaTab");
-            await Wait("extras reopens with stored preferences and subtitles still off", @"stableMedia() && $('modeExtras').checked &&
+            await Wait("extras reopens with stored preferences and subtitles still off", @"stableMedia() && prefs.mode==='extras' && !prefs.saveImages &&
                 $('codec').value==='H.265' && $('quality').value==='720' && $('audioQuality').value==='192' &&
                 $('subHans').checked && $('subEn').checked && !$('subAuto').checked && !$('withSubtitles').checked && !stored().subtitles.length",3);
             await Snapshot("media-extras-light");
             await ClickUI("#caption");
+            await ClickUI("#danmaku");
             await ClickUI("#withSubtitles");
             await Wait("enabling subtitles uses the selected languages without scrolling", @"stableMedia() &&
-                $('allExtras').checked && stored().caption && stored().subtitles.join()==='zh-Hans,en'",3);
-            await ClickUI("#modeVideo+span");
-            await ClickUI("#allExtras");
-            await Wait("turning off attachments keeps languages and video settings", @"stableMedia() && !prefs.mode && !prefs.cover && !prefs.caption &&
-                !prefs.subtitles.length && $('subHans').checked && $('subEn').checked && stored().codec==='H.265'",3);
-            await ClickUI("#allExtras");
-            await Wait("all attachments reuse selected languages", "stableMedia() && prefs.cover && prefs.caption && stored().subtitles.join()==='zh-Hans,en'",3);
+                $('allContent').indeterminate && stored().caption && stored().subtitles.join()==='zh-Hans,en'",3);
+            await ClickUI("#allContent");
+            await Wait("select all includes every type of content", @"stableMedia() && $('allContent').checked && prefs.extraAudio &&
+                prefs.saveImages && prefs.cover && prefs.caption && prefs.danmaku.length && stored().subtitles.join()==='zh-Hans,en'",3);
+            await ClickUI("#allContent");
+            await Wait("clearing all keeps language and video presets", @"stableMedia() && !VideoBatch.hasContent(prefs) &&
+                $('outputHint').textContent.includes('至少') && $('subHans').checked && $('subEn').checked && stored().codec==='H.265'",3);
             await ClickUI("#resetOutput");
-            await Wait("restore automatic defaults without hiding languages", @"stableMedia() && !prefs.codec &&
+            await Wait("restore automatic defaults with languages still visible", @"stableMedia() && !prefs.codec && !$('subtitleOptions').hidden &&
                 $('subAuto').checked && !$('subEn').checked && !$('withSubtitles').checked && !stored().subtitles.length",3);
             await ClickUI("#generalTab");
             await ClickUI("input[name=theme][value='dark']+span");
@@ -280,13 +320,11 @@ namespace YQDesktop
             await Wait("all scope applies immediately", "prefs.autoResolve && stored().resolveScope==='all' && !$('scopeOption').hidden");
             await Snapshot("phase2-general");
             await ClickUI("#mediaTab");
-            await ClickUI("#modeExtras+span");
-            await Wait("attachments cannot become empty", "prefs.mode==='extras' && prefs.cover && stableMedia()",3);
-            await ClickUI("#cover");
-            await Wait("last attachment stays checked", @"prefs.cover && $('cover').checked && stored().mode==='extras' &&
-                $('outputHint').classList.contains('invalid') && $('outputHint').innerText.includes('已保留封面') && $('note').hidden",3);
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#saveImages+span");
+            await Wait("empty selection has a prompt and no implicit output", @"!prefs.cover && !$('cover').checked &&
+                !VideoBatch.hasContent(prefs) && $('outputHint').classList.contains('invalid') && $('outputHint').innerText.includes('至少')",3);
             await ClickUI("#withSubtitles");
-            await ClickUI("#cover");
             await ClickUI("#subEn");
             await ClickUI("#subEn");
             await Wait("empty language group falls back to automatic", "$('subAuto').checked && stored().subtitles.join()==='auto'",3);
@@ -484,9 +522,26 @@ namespace YQDesktop
                 model.home.recentFolders=['E:\\视频\\摄影基础课','D:\\YQ_Downloads','D:\\学习资料\\剪辑教程','F:\\视频归档\\2026 年']");
             await AskDownloadLocation();
             await Script("destinationPlan()");
-            await Wait("destination shows count, plan and disk, no task created", @"destinationFits() && !batches.size &&
-                $('destinationSummary').textContent.includes('已选 4 项') && $('destinationSpace').textContent.includes('剩余空间 182 GB')");
+            await Wait("destination shows choices directly and only applicable groups", @"destinationFits() && !batches.size &&
+                !$('batchMedia').hidden && !$('batchMedia').querySelector('select') && !$('adjustBatch') &&
+                $('batchSaveImages').disabled && $('batchCaption').disabled && !$('batchDanmaku').disabled &&
+                !$('batchCaption').closest('.contentLine').getClientRects().length && $('destinationSpace').textContent.includes('剩余空间 182 GB')");
             await Snapshot("01-destination");
+            await Script(@"window.beforeBatch=JSON.stringify(stored());window.beforeBatchTicket=planTicket;
+                $('batchAllContent').click();destinationPlan()");
+            await Wait("one batch can adjust media without writing preferences", @"!$('batchMedia').hidden && beforeBatchTicket<planTicket &&
+                $('batchAllContent').checked && selectionOptions().extraAudio && !selectionOptions().saveImages && !selectionOptions().caption &&
+                selectionOptions().danmaku.join()===prefs.danmakuFormats.join() && selectionOptions().chapters===prefs.chapters &&
+                beforeBatch===JSON.stringify(stored()) && !$('confirmDestination').disabled &&
+                $('batchMedia').scrollWidth<=$('batchMedia').clientWidth+1",3);
+            await Snapshot("01-destination-media");
+            await ClickUI("#batchAllContent");
+            await Wait("an empty choice cannot submit", "$('confirmDestination').disabled && $('batchOutputHint').textContent.includes('至少')",3);
+            await ClickUI("#cancelDestination");
+            await AskDownloadLocation();
+            await Script("destinationPlan()");
+            await Wait("reopening restores defaults without changing the selection", @"destinationFits() && beforeBatch===JSON.stringify(stored()) &&
+                $('batchModeVideo').checked && !$('batchModeAudio').checked && !$('batchSaveImages').checked && model.catalog.selected.size===4",3);
             await Script("$('destinationSelect').focus()");
             await ClickUI("#destinationSelect");
             await Wait("default pinned and recent folders listed once", @"listFits() && $('destinationSelect').getAttribute('aria-expanded')==='true' &&
@@ -704,6 +759,8 @@ namespace YQDesktop
             await OpenResultMedia();
             await Snapshot("01-media");
             await ClickUI("#modeAudio+span");
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#saveImages+span");
             await ClickUI("#generalTab");
             await ClickUI("#mediaTab");
             await Wait("output applies immediately across tabs", "$('modeAudio').checked && prefs.mode==='audio' && stored().mode==='audio'");
@@ -788,17 +845,23 @@ namespace YQDesktop
             await ClickUI("#withSubtitles");
             await Wait("narrow media controls fit without jumping", @"stableMedia() && fitsPage() &&
                 $('subtitleOptions').scrollWidth<=$('subtitleOptions').clientWidth+1 &&
-                $('subtitleHint').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top &&
+                $('subtitleHint').getBoundingClientRect().bottom<=$('contentOptions').getBoundingClientRect().top &&
                 $('mediaOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1",3);
             await Snapshot("02-small-media");
             await Script("saveOption('theme','light')");
             await Snapshot("02-small-media-light");
+            await Script("$('danmaku').click();$('danmakuOptions').scrollIntoView({block:'end'})");
+            await Wait("format controls fit the narrow light window", @"['outputFormats','danmakuOptions'].every(id=>{
+                const e=$(id);return e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth})",3);
+            await Snapshot("02-small-formats-light");
+            await Script("document.querySelector('.mediaScroll').scrollTop=0");
             int frame = Height - (int)(int.Parse(await Script("innerHeight")) * DeviceDpi / 96.0);
             foreach (int height in new[] { 480,530,625,675 }) {
                 Height = frame + height * DeviceDpi / 96;
                 await Task.Delay(200);
-                await Wait("all groups fit a narrow window at height " + height, @"fitsPage() &&
-                    $('subtitleOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1 &&
+                await Wait("all groups fit the scroll area at height " + height, @"fitsPage() &&
+                    ['outputFormats','subtitleOptions','danmakuOptions','contentOptions'].every(id=>
+                        $(id).getClientRects().length && $(id).scrollWidth<=$(id).clientWidth+1) &&
                     document.querySelector('.mediaScroll').scrollTop===0",2);
             }
             Size = MinimumSize;
@@ -856,7 +919,7 @@ namespace YQDesktop
             await Wait("empty narrow manager", "managerToolbar() && fitsPage() && !$('emptyQueue').hidden && $('transfers').scrollHeight<=$('transfers').clientHeight+1");
             await Snapshot("02-empty");
             await Script("pressKey(',',true)");
-            await Wait("manager settings keyboard shortcut", "model.side && toolbarButtons()==='' && !$('downloadOptions').hidden");
+            await Wait("manager settings keyboard shortcut", "model.side && toolbarButtons()==='' && !$('generalOptions').hidden");
             await Script("pressKey('Escape')");
             await Wait("manager restores visible focus", "managerToolbar() && document.activeElement===$('pageTitle')");
             await ClickUI("#backHome");
@@ -908,6 +971,19 @@ namespace YQDesktop
                 $('items').lastElementChild.dataset.state==='paused' && !$('retryFailed').disabled &&
                 $('retryFailed').textContent==='仅重试失败' && !$('toggle').disabled");
             await Snapshot("02-page-retry");
+            await Script(@"receive({...pagedBatch,page:2,partial:true,items:[
+                {link:51,status:'failed',partial:true,title:'摄影基础课',message:'部分完成，已保留视频，请重试未保存的字幕。'},
+                {link:52,status:'paused'}]})");
+            await Wait("partial media work stays independently retryable", @"pagingFits() && $('stage').textContent.includes('部分完成') &&
+                $('items').querySelector('.itemIssue').textContent.includes('已保留视频') &&
+                $('items').querySelector('.itemToggle').title.includes('仅重试') && !$('items').querySelector('.itemToggle').disabled",3);
+            await Snapshot("02-partial-media");
+            await Script(@"(()=>{const send=post;try {
+                post=(action,data)=>{window.queueAction={action,...data};};
+                $('items').querySelector('.itemToggle').click();
+            } finally {post=send;}})()");
+            await Wait("retry targets only the partial item", @"queueAction.action==='resumeItem' &&
+                queueAction.id==='demo' && queueAction.link===51 && !model.pending",3);
             await Script("queueClick('retryFailed')");
             await Wait("retry only failed tasks targets the current batch", @"queueAction.action==='retryFailed' &&
                 queueAction.id==='demo' && model.pending==='retryFailed'");

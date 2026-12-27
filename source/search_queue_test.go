@@ -34,6 +34,7 @@ func TestSearchQueueProcess(t *testing.T) {
 }
 
 type searchTestEvent struct {
+	SelectionSaved                                                                                  bool
 	Status, Phase, ID, Reply, Mode, Message, SearchID                                               string
 	SearchBusy, SearchFrozen, SearchFailed, Restored                                                bool
 	SearchQueued, SearchRunning, SearchSaving, SearchCount, SearchTotal, SearchLimit, Ticket, Total int
@@ -142,7 +143,7 @@ func (p *searchTestPipe) wait(status, reply, phase string) searchTestEvent {
 	}
 }
 
-func TestSearchQueueExitPreservesPartialWithoutStartingNext(t *testing.T) {
+func TestSearchQueueExitPersistsPartialAndResumesFIFO(t *testing.T) {
 	root := t.TempDir()
 	p := startSearchTest(t, root)
 	p.send(request{Action: "searchAdd", Ticket: 1, URLs: []string{"https://fixtures.invalid/a.mp4", "https://www.douyin.com/video/986"}, Concurrency: 1})
@@ -180,10 +181,24 @@ func TestSearchQueueExitPreservesPartialWithoutStartingNext(t *testing.T) {
 	}
 	p.close()
 	p = startSearchTest(t, root)
+	v := p.wait("searchQueue", "", "restored")
+	if !v.SearchBusy || len(v.SearchJobs) != 2 || v.SearchJobs[0].ID != a.ID || v.SearchJobs[0].Completed != 1 || v.SearchJobs[0].Count != 1 || v.SearchJobs[1].ID != b.ID || v.SearchQueued != 1 {
+		t.Fatal("restart lost progress or changed order", v)
+	}
+	bridge := p.wait("douyin", "", "")
+	p.send(request{Action: "douyinResult", ID: bridge.ID, Douyin: &douyinResult{State: "unavailable"}})
+	if done := p.wait("searchQueue", "", "saved"); done.ID != a.ID || done.Count != 1 {
+		t.Fatal("first batch not committed", done)
+	}
+	if done := p.wait("searchQueue", "", "saved"); done.ID != b.ID || done.SearchBusy {
+		t.Fatal("second batch not committed", done)
+	}
+	p.close()
+	p = startSearchTest(t, root)
 	p.send(request{Action: "searchList", Page: 1, Ticket: 5})
-	v := p.wait("searchQueue", "searchList", "ok")
-	if v.SearchBusy || len(v.SearchRows) != 1 || v.SearchRows[0].ID != a.ID || v.SearchRows[0].Count != 1 || v.SearchRows[0].Status != "stopped" {
-		t.Fatal("restart lost partial batch or revived the queue", v)
+	list := p.wait("searchQueue", "searchList", "ok")
+	if list.SearchBusy || len(list.SearchRows) != 2 || list.SearchRows[1].ID != a.ID || list.SearchRows[0].ID != b.ID {
+		t.Fatal("completed search replayed or missing", list)
 	}
 }
 
@@ -269,17 +284,17 @@ func TestSearchQueueExitWriteFailure(t *testing.T) {
 			a := p.add("https://fixtures.invalid/one.mp4", blockedURL)
 			p.wait("douyin", "", "")
 			p.add("https://fixtures.invalid/never.mp4")
-			tmp := filepath.Join(root, "DSH-Go", stateDirectory, "search-results", a.ID+".json.tmp")
+			tmp := filepath.Join(root, "DSH-Go", stateDirectory, "search-results", a.ID+".queue.tmp")
 			if err := os.MkdirAll(tmp, 0700); err != nil {
 				t.Fatal(err)
 			}
 			p.send(request{Action: "searchExit", Mode: "freeze", Ticket: 1})
 			p.wait("searchQueue", "searchExit", "frozen")
 			p.send(request{Action: "searchExit", Mode: "confirm", Ticket: 2})
-			if v := p.wait("searchQueue", "", "failed"); v.ID != a.ID || !v.SearchBusy || !v.SearchFailed || v.SearchQueued != 0 || v.Count != 1 {
+			if v := p.wait("searchQueue", "", "failed"); v.ID != a.ID || !v.SearchBusy || !v.SearchFailed || v.SearchQueued != 1 || v.Count != 1 {
 				t.Fatal("failed save discarded a batch", v)
 			}
-			if v := p.wait("searchQueue", "searchExit", "failed"); v.Ticket != 2 || v.Mode != "confirm" || !v.SearchFrozen || v.SearchSaving != 1 || v.SearchQueued != 0 {
+			if v := p.wait("searchQueue", "searchExit", "failed"); v.Ticket != 2 || v.Mode != "confirm" || !v.SearchFrozen || v.SearchSaving != 1 || v.SearchQueued != 1 {
 				t.Fatal("failed save incorrectly acknowledged exit", v)
 			}
 			if err := os.Rename(tmp, tmp+".blocked"); err != nil {
@@ -293,19 +308,30 @@ func TestSearchQueueExitWriteFailure(t *testing.T) {
 				p.send(request{Action: "searchRetry", Mode: "discard", ID: a.ID})
 				p.wait("searchQueue", "searchRetry", "error")
 				p.send(request{Action: "searchRetry", ID: a.ID})
-				if v := p.wait("searchQueue", "", "saved"); v.ID != a.ID || v.SearchBusy || v.Count != 1 {
-					t.Fatal("retry lost original results", v)
+				if v := p.wait("searchQueue", "", "resumed"); v.SearchRunning != 1 || v.SearchQueued != 1 || v.SearchJobs[0].Completed != 1 {
+					t.Fatal("retry lost original progress", v)
 				}
 			} else {
 				if v := p.wait("searchQueue", "searchExit", "ready"); v.Ticket != 3 || v.Mode != mode || v.SearchBusy {
 					t.Fatal("retry did not finish", v)
 				}
+				p.close()
+				p = startSearchTest(t, root)
+				p.wait("searchQueue", "", "restored")
 			}
-			p.close()
-			p = startSearchTest(t, root)
+			if mode != "discard" {
+				bridge := p.wait("douyin", "", "")
+				p.send(request{Action: "douyinResult", ID: bridge.ID, Douyin: &douyinResult{State: "unavailable"}})
+				if v := p.wait("searchQueue", "", "saved"); v.ID != a.ID || v.Count != 1 {
+					t.Fatal("retry lost original results", v)
+				}
+			}
+			if v := p.wait("searchQueue", "", "saved"); v.ID == a.ID || v.SearchBusy {
+				t.Fatal("the queued batch was lost", v)
+			}
 			p.send(request{Action: "searchList"})
 			v := p.wait("searchQueue", "searchList", "ok")
-			if mode == "discard" && v.SearchTotal != 0 || mode != "discard" && (v.SearchTotal != 1 || v.SearchRows[0].ID != a.ID) {
+			if mode == "discard" && v.SearchTotal != 1 || mode != "discard" && (v.SearchTotal != 2 || v.SearchRows[1].ID != a.ID) {
 				t.Fatal("unexpected records after failure", v)
 			}
 		})
@@ -393,6 +419,45 @@ func TestSearchQueueRapidCompletionAndConfirmedRetention(t *testing.T) {
 	p.wait("searchQueue", "searchOpen", "error")
 	p.send(request{Action: "edit", ID: front.ID})
 	p.wait("catalog", "", "closed")
+}
+
+func TestSearchForgetClosesOnlyMatchingOpening(t *testing.T) {
+	for _, tc := range []struct {
+		name, opening, removed string
+		close                  bool
+	}{
+		{"current", "one", "A", true},
+		{"failed current", "one", "B", false},
+		{"reopened", "two", "A", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			front := videoCatalog{id: "one", searchID: "A", phase: "resolving", cancel: cancel}
+			var closed []view
+			q := newSearchQueue(t.Context(), locations{}, &front, nil, func(v view) {
+				if v.Status == "catalog" {
+					closed = append(closed, v)
+				}
+			}, nil)
+			q.ioDone = make(chan searchIOResult)
+			req := request{Action: "searchForget", Records: []string{"A", "B"}, Confirmed: true}
+			q.handle(req, nil)
+			op := q.pending[0]
+			q.pending = nil
+			front.id = tc.opening
+			r := searchReply(req, "ok")
+			r.SearchQueueView = &SearchQueueView{SearchRemoved: []string{tc.removed}}
+			q.finishIO(searchIOResult{searchIO: op, reply: r}, nil)
+			if tc.close {
+				if len(closed) != 1 || closed[0].Phase != "closed" || closed[0].ID != "one" || closed[0].SearchID != "A" || front.id != "" || ctx.Err() == nil {
+					t.Fatal("deletion did not close the matching list and stop resolution", closed)
+				}
+			} else if len(closed) != 0 || front.id != tc.opening || ctx.Err() != nil {
+				t.Fatal("unrelated or stale deletion closed the list", closed)
+			}
+		})
+	}
 }
 
 func TestSearchQueueBoundsFastProgressAndKeepsOrder(t *testing.T) {

@@ -7,7 +7,8 @@ function initLocalHistory() {
   const selected=new Set(), types={audio:'音频',video:'视频',extras:'仅附件',live:'直播录制',note:'图文'};
   const extras=$('historyExtras'), query=$('historyQuery');
   let serial=0, latest=0, page=1, count=0, busy=null, popup=null, attachment=null;
-  let debounce, refresh, pendingScroll=false;
+  let debounce, refresh, pendingScroll=false, previousSearch=null;
+  const localMinute=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
   const active=()=>!pane.hidden;
   const filter=()=>({query:query.value.trim(),platform:$('historyPlatform').value,type:$('historyType').value,
     from:$('historyFrom').value,to:$('historyTo').value});
@@ -38,8 +39,11 @@ function initLocalHistory() {
     const button=row.querySelector('button'), rect=button.getBoundingClientRect();
     button.setAttribute('aria-expanded','true');
     const record=row.entry;
-    menu.querySelector('[data-act="Play"]').hidden=['extras','note'].includes(record.type);
-    menu.querySelector('[data-act="Extras"]').lastChild.textContent=record.platform==='抖音'?'补下封面或文案':'补下字幕或封面';
+    for (const action of ['Play','Once','System','Advice'])
+      menu.querySelector('[data-act="'+action+'"]').hidden=['extras','note'].includes(record.type);
+    if ($('playerReset').hidden) menu.querySelector('[data-act="System"]').hidden=true;
+    menu.querySelector('[data-act="Extras"]').lastChild.textContent=record.platform==='抖音'?'补下封面或文案':
+      VideoBatch.hasBiliMedia(record)?'补下附件和弹幕':'补下字幕或封面';
     menu.querySelector('[data-act="Extras"]').hidden=['extras','live'].includes(record.type);
     menu.querySelector('[data-act="Quality"]').hidden=['extras','live','note'].includes(record.type);
     menu.querySelector('[data-act="Replay"]').lastChild.textContent=record.type==='live'?'录制此直播间':'重新下载';
@@ -62,7 +66,9 @@ function initLocalHistory() {
     list.setAttribute('aria-busy','true');
     // Invalidate old results as soon as the query changes, before debounce.
     if (first) {rows.replaceChildren();count=0;updateSelection();show('historyEmpty',false);show('historyPages',false);}
-    debounce=setTimeout(()=>post('historyList',{filter:filter(),page,ticket}),delay);
+    const send=()=>post('historyList',{filter:filter(),page,ticket});
+    if (delay) debounce=setTimeout(send,delay);
+    else send();
   }
   function changed() {
     if (active() && !refresh) refresh=setTimeout(()=>{
@@ -81,17 +87,26 @@ function initLocalHistory() {
     };
     const title=r.title||'标题未知', state=fileLabels[r.state]||'待核实';
     field('strong',title);
-    field('time',r.date?new Date(r.date).toLocaleString('sv-SE').slice(0,16):'完成时间未知');
+    field('time',r.date?localMinute.format(r.date):'完成时间未知');
     field('.historySource',[r.platform||'平台未知',r.author||'作者未知',r.number||'编号未知'].join(' · '));
     field('.historyState',state);
     const spec=[types[r.type]];
+    if (r.type==='video' && ['mp4','mkv'].includes(r.videoFormat)) spec.push(r.videoFormat.toUpperCase());
+    if (r.type==='audio' && r.audioFormat) spec.push(VideoBatch.audioFormatLabel(r.audioFormat));
     if (['video','live'].includes(r.type)) spec.push(r.height?r.height+'p':'画质未知',r.codec||'编码未知');
     if (!['extras','note'].includes(r.type)) spec.push(r.audio||'音轨未知');
     spec.push(r.size?size(r.size):'大小未知');
-    if (r.extras?.includes('cover')) spec.push('封面');
+    // Keep the original options for replay. Only verified companions of
+    // the current main file and embedded tracks belong in its summary.
+    const embedded=r.saveMode==='embed' || r.saveMode==='both';
+    if (embedded) spec.push(r.saveMode==='both' && r.extras?.length?'内嵌并另存':'内嵌');
+    if (embedded && r.cover || r.extras?.includes('cover')) spec.push('封面');
     if (r.imageCount) spec.push(r.imageCount+' 张');
     if (r.extras?.includes('caption')) spec.push('文案');
-    if (r.extras?.some(k=>!['cover','caption'].includes(k))) spec.push('字幕');
+    if (embedded && r.subtitles?.length || r.extras?.some(k=>!['cover','caption'].includes(k) && !k.startsWith('danmaku-'))) spec.push('字幕');
+    const formats=['ass','xml','json'].filter(k=>r.extras?.includes('danmaku-'+k) || embedded && !r.danmakuExternal && r.danmaku?.includes(k));
+    if (formats.length) spec.push((r.danmakuExternal?'弹幕另存 ':'弹幕 ')+formats.join('/').toUpperCase());
+    if (r.chapters) spec.push('章节');
     field('.historySpec',spec.join(' · '));
     field('.historyPath',r.path?shortPath(r.path):'路径未知');
     row.querySelector('.historyPath').title=r.path||'路径未知';
@@ -161,6 +176,11 @@ function initLocalHistory() {
     clearTimeout(debounce);
     latest=++serial;
     selected.clear();
+    if (previousSearch) {
+      page=previousSearch.page;
+      for (const [id,value] of previousSearch.filters) $(id).value=value;
+      previousSearch=null;
+    }
     show('historyPane',false);
     show('batchPane',true);
     $('historyTab').setAttribute('aria-pressed','false');
@@ -170,6 +190,7 @@ function initLocalHistory() {
     if (busy) return note('正在处理上一项记录，请稍候。');
     const ticket=++serial;
     busy={action,ticket,...params};
+    if (action==='historyPlay') note('正在核对媒体文件…',true);
     if (action==='historyPick') note('将核对文件大小和完整内容。大文件可能需要一些时间。',true);
     updateSelection();
     post(action,{ticket,...params});
@@ -187,7 +208,13 @@ function initLocalHistory() {
     text('extrasPath',(r.type==='note'?'附件保存到原图文目录。':'附件沿用以下文件的目录和主文件名。')+'\n'+shortPath(r.path));
     $('extrasPath').title=r.path;
     const subs=r.platform!=='抖音';
-    text('extrasTitle',subs?'补下字幕或封面':'补下封面或文案');
+    const dm=VideoBatch.hasBiliMedia(r);
+    text('extrasTitle',dm?'补下字幕、封面或弹幕':subs?'补下字幕或封面':'补下封面或文案');
+    show('extrasDmRow',dm);
+    show('extrasDmResult',dm);
+    $('extrasDmFormat').value='ass';
+    $('extrasDmFormat').disabled=$('extrasDanmaku').disabled=$('extrasCover').disabled=false;
+    $('extrasDmFormat').onchange();
     $('extrasLang').hidden=!subs;
     $('extrasLang').previousElementSibling.textContent=subs?'字幕语言':'原文案（UTF-8）';
     $('extrasLang').disabled=!subs;
@@ -198,14 +225,21 @@ function initLocalHistory() {
     text('extrasSubtitle',subs?'补下字幕':'补下文案');
     extras.showModal();
   }
-  function attach(cover) {
+  function attach(cover,dm=false) {
     if (busy || !attachment) return;
-    $('extrasLang').disabled=$('extrasSubtitle').disabled=$('extrasCover').disabled=true;
-    text(cover?'extrasCoverResult':'extrasSubResult','正在核对并下载…');
-    act('historyAttach',{record:attachment.record,...(cover?{cover:true}:attachment.platform==='抖音'?{caption:true}:{subtitles:[$('extrasLang').value]})});
+    $('extrasDmFormat').disabled=$('extrasDanmaku').disabled=$('extrasLang').disabled=$('extrasSubtitle').disabled=$('extrasCover').disabled=true;
+    text(dm?'extrasDmResult':cover?'extrasCoverResult':'extrasSubResult','正在核对并下载…');
+    const file=dm?{danmaku:[$('extrasDmFormat').value]}:cover?{cover:true}:
+      attachment.platform==='抖音'?{caption:true}:{subtitles:[$('extrasLang').value]};
+    act('historyAttach',{record:attachment.record,...file});
   }
   function choose(action,r) {
     if (busy || model.pending) return;
+    if (action==='Once'||action==='System') return act('historyPlay',{record:r.record,mode:action==='Once'?'once':'system'});
+    if (action==='Advice') {
+      text('playbackInfo',DiagnosticModel.advice(r));
+      return $('playbackAdvice').showModal();
+    }
     if (action==='Forget') return forget([r.record]);
     if (['Replay','Quality','Copy','Extras'].includes(action) && !r.canSearch)
       return note('这条记录未保存可复用的原作品链接。请从首页输入作品编号或链接。');
@@ -219,22 +253,26 @@ function initLocalHistory() {
       if (s.ticket===latest && active()) render(s.history,s.message);
       return;
     }
-    if (!busy || s.ticket!==busy.ticket) return;
+    if (!busy || s.ticket!==busy.ticket || s.reply!==(busy.action==='historyPick'?'historyRelink':busy.action)) return;
     const last=busy;
     busy=null;
     updateSelection();
     if (s.cancelled) return note();
     if (s.reply==='historyAttach') {
-      const cover=last.cover;
-      const message=s.message || (cover?'已保存封面。':last.caption?'已保存文案。':'已保存字幕。');
+      const cover=last.cover, dm=last.danmaku;
+      const kind=dm?'弹幕':cover?'封面':last.caption?'文案':'字幕';
+      const message=s.message || '已保存'+(dm?dm[0].toUpperCase()+' ':'')+kind+'。';
       if (extras.open && attachment?.record===last.record) {
-        text(cover?'extrasCoverResult':'extrasSubResult',message);
-        text(cover?'extrasCover':'extrasSubtitle',s.message?'重试'+(cover?'封面':attachment.platform==='抖音'?'文案':'字幕'):'再次核对');
+        if (dm && !s.message) attachment.extras=[...new Set([...(attachment.extras||[]),'danmaku-'+dm[0]])];
+        text(dm?'extrasDmResult':cover?'extrasCoverResult':'extrasSubResult',message);
+        text(dm?'extrasDanmaku':cover?'extrasCover':'extrasSubtitle',s.message?'重试'+kind:'再次核对');
       } else note(message,!s.message);
       $('extrasLang').disabled=attachment?.platform==='抖音';
       $('extrasSubtitle').disabled=false;
       $('extrasCover').disabled=false;
+      $('extrasDmFormat').disabled=$('extrasDanmaku').disabled=false;
     } else if (s.message) note(s.message);
+    else if (s.reply==='historyPlay') note('已请求播放器打开文件。',true);
     else if (s.reply==='historyCopy') note('已复制原作品链接。',true);
     else if (s.reply==='historyForget') {
       for (const id of last.records) selected.delete(id);
@@ -301,14 +339,31 @@ function initLocalHistory() {
   window.addEventListener('resize',()=>closePopup());
   list.addEventListener('scroll',()=>closePopup(),{passive:true});
   $('extrasLang').onchange=()=>{text('extrasSubResult','');text('extrasSubtitle','补下字幕');};
+  $('extrasDmFormat').onchange=()=>{
+    const format=$('extrasDmFormat').value;
+    text('extrasDmResult',attachment?.extras?.includes('danmaku-'+format)?'已保存 '+format.toUpperCase()+' 弹幕，可再次核对。':'');
+    text('extrasDanmaku','补下弹幕');
+  };
+  $('extrasDanmaku').onclick=()=>attach(false,true);
   $('extrasCover').onclick=()=>attach(true);
   $('extrasSubtitle').onclick=()=>attach(false);
   $('extrasClose').onclick=()=>extras.close();
-  return {active,leave,changed,keydown,receive,showLive(){
+  // 仅跳到标题筛选，用户核对原文件后再通过既有菜单补下附件。
+  function showAttachments(title) {
+    if (model.pending || busy || active()) return;
+    const fields=['historyQuery','historyType','historyPlatform','historyFrom','historyTo'];
+    previousSearch={page,filters:fields.map(id=>[id,$(id).value])};
+    for (const id of fields) $(id).value='';
+    query.value=Array.from(title||'').slice(0,240).join('');
+    enter(true);
+  }
+  return {active,leave,changed,keydown,receive,showAttachments,showLive(){
     if(model.pending)return;
     for(const id of ['historyQuery','historyPlatform','historyFrom','historyTo'])$(id).value='';
     $('historyType').value='live';
     enter(true);
+  },get writing(){
+    return ['historyAttach','historyPick','historyForget'].includes(busy?.action);
   },reset(){
     leave();
     busy=null;

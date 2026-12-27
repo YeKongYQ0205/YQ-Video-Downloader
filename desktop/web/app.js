@@ -6,7 +6,7 @@ const text=(id,value)=>{$(id).textContent=value ?? '';};
 const {Catalog,preferences,parse,droppedLinks,shortcutUrl,size,time,formatSize,describe,qualityLabel,formatMenus,canSelect}=VideoBatch;
 const bridge=window.chrome.webview;
 const labels={
-  preparing:'正在准备',downloading:'正在下载',merging:'正在处理文件',retrying:'正在重试',
+  preparing:'正在准备',downloading:'正在下载',merging:'正在处理文件',retrying:'正在重试',reconnecting:'等待网络',
   queued:'排队中',paused:'已暂停',failed:'下载未完成',pausing:'正在暂停',cancelling:'正在取消',
   cleanup:'等待清理',done:'下载已完成'
 };
@@ -172,39 +172,71 @@ function accountChanged() {
   else updateSelection();
 }
 function saveOption(key,value) {
-  saveOptions({[key]:value});
+  return saveOptions({[key]:value});
 }
+const optOutKeys=['biliSession','douyinAccess','autoUpdate'];
+const pendingOff=new Set(),offKey='disabledPreferences';
+let settingsPending=false;
+function showStorageWarning() {
+  const problems=[];
+  if (settingsPending) problems.push('设置未完全保存，重启后可能恢复旧值。');
+  if (space.visitsPending) problems.push('未能清除本机的 bilibili 最近访问记录。');
+  text('storageMessage',problems.join(''));
+  show('storageWarning',!!problems.length);
+  show('retryUpdateSettings',settingsPending);
+}
+function retrySettings() {
+  if (settingsPending) settingsPending=!persistOptions(prefs);
+  showStorageWarning();
+}
+$('retryUpdateSettings').onclick=retrySettings;
+$('storageRetry').onclick=()=>{
+  if (space.visitsPending) space.clearVisits();
+  retrySettings();
+  if (!space.visitsPending && !settingsPending) note('本机记录已更新。',true);
+};
 function persistOptions(value) {
   // 旧版的个人预设仅原样保留在本机，升级不删除它们，也不参与当前选择。
   const stored=legacyProfiles?{...value,profiles:legacyProfiles}:value;
-  try {localStorage.setItem('preferences',JSON.stringify(stored));return true;}
-  catch {note('设置保存失败，请检查本地存储后重试。');return false;}
+  try {
+    localStorage.setItem('preferences',JSON.stringify(stored));
+    if (pendingOff.size) localStorage.removeItem(offKey);
+    pendingOff.clear();
+    return true;
+  } catch {
+    // A small opt-out can still fit when the full settings record cannot.
+    // Never use this fallback to grant access or replace other preferences.
+    for (const key of optOutKeys) if (prefs[key] && !value[key]) pendingOff.add(key);
+    if (pendingOff.size) {
+      try {localStorage.setItem(offKey,[...pendingOff].join(','));} catch {}
+    }
+    return false;
+  }
 }
 function commitOptions(value) {
   const previous=prefs;
   prefs=value;
-  if (model.catalog?.replay && (prefs.mode!==previous.mode || prefs.cover!==previous.cover || prefs.caption!==previous.caption ||
-      prefs.subtitles.join()!==previous.subtitles.join())) {
+  const outputChanged=JSON.stringify(VideoBatch.outputFields(prefs))!==JSON.stringify(VideoBatch.outputFields(previous));
+  if (model.catalog?.replay && outputChanged) {
     if (prefs.mode!==previous.mode) model.catalog.replay.mode=prefs.mode;
     model.catalog.replay.extras=null;
   }
   showPreferences();
   if (prefs.theme!==previous.theme) syncTheme();
   if (prefs.closeAction!==previous.closeAction) post('closeAction',{value:prefs.closeAction});
-  if (prefs.concurrency!==previous.concurrency || prefs.rateKiB!==previous.rateKiB)
-    post('limit',{concurrency:prefs.concurrency,rateKiB:prefs.rateKiB||0});
+  if (prefs.concurrency!==previous.concurrency || prefs.rateKiB!==previous.rateKiB || prefs.performanceMode!==previous.performanceMode)
+    post('limit',{concurrency:prefs.concurrency,rateKiB:prefs.rateKiB||0,performanceMode:prefs.performanceMode});
   if (model.catalog && (prefs.autoResolve!==previous.autoResolve || prefs.resolveScope!==previous.resolveScope))
     model.catalog.resetAutomatic();
-  if (model.catalog && (prefs.mode!==previous.mode || prefs.quality!==previous.quality || prefs.codec!==previous.codec ||
-      prefs.audioQuality!==previous.audioQuality || prefs.cover!==previous.cover || prefs.caption!==previous.caption ||
-      prefs.subtitles.join()!==previous.subtitles.join())) refreshResults();
+  if (model.catalog && (outputChanged || prefs.quality!==previous.quality || prefs.codec!==previous.codec ||
+      prefs.audioQuality!==previous.audioQuality)) refreshResults();
 }
-function saveOptions(changes,strict=false) {
+function saveOptions(changes) {
   const value=preferences({...prefs,...changes});
   const saved=persistOptions(value);
-  if (!saved && strict) return false;
+  settingsPending=!saved;
   commitOptions(value);
-  if (!saved) note('偏好写入失败，本次运行中仍然有效。');
+  showStorageWarning();
   return saved;
 }
 // Engine status and the visible page can differ while the user prepares the next batch.
@@ -261,17 +293,18 @@ function paintPage() {
   scheduleAutomatic();
   schedulePlan();
 }
-const settingsTabs=['download','media','account','douyin','general','about'];
+const settingsTabs=['general','download','media','account','douyin','diagnostic','about'];
 function settingsTab(tab) {
   for (const id of settingsTabs) {
     $(id+'Tab').setAttribute('aria-pressed',String(id===tab));
     show(id+'Options',id===tab);
   }
   $(tab+'Options').scrollTop=0;
+  if (tab==='general') post('playerInfo');
   if (tab==='media') document.querySelector('.mediaScroll').scrollTop=0;
 }
 function side(open,anchor) {
-  if (space.visible || model.login || open && model.screen==='setup' && anchor!==$('offlineAbout') || $('side').inert) return;
+  if (space.visible || model.login || open && model.screen==='setup' && anchor!==$('offlineAbout') && anchor!==$('offlineDiagnostic') || $('side').inert) return;
   closeMenu();
   model.side=open;
   displayFolder();
@@ -282,11 +315,12 @@ function side(open,anchor) {
   }
   paintPage();
   if (open) {
-    settingsTab(anchor===$('offlineAbout')?'about':'download');
+    settingsTab(anchor===$('offlineAbout')?'about':anchor===$('offlineDiagnostic')?'diagnostic':'general');
     $('pageTitle').focus();
   } else {
     model.returnTo?.focus({preventScroll:true});
     model.returnTo=null;
+    diagnostics.restore();
   }
 }
 function navigate(view) {
@@ -315,7 +349,8 @@ function lockControls(refreshPlan=true) {
   const locked=!!model.pending;
   const choosing=['choose','chooseBatch','defaultFolder','liveChoose'].includes(model.pending);
   for (const id of ['paste','links','clear','edit','revise','leaveSearch','again','manager','backHome','clearDone','batchNotice',
-    'homeDouyin','newBatch','resultsManager','historyTab','liveTab','searchTab','searchResume','searchLatest','searchRecords','searchCurrent']) $(id).disabled=locked;
+    'homeDouyin','newBatch','resultsManager','historyTab','liveTab','searchTab','searchResume','searchLatest','searchRecords','searchCurrent',
+    'returnResults','currentRecords']) $(id).disabled=locked;
   $('start').disabled=locked;
   $('dyResume').disabled=$('homeBasket').disabled=locked;
   $('dyPageTab').disabled=locked&&!dyTabs.active;
@@ -513,9 +548,10 @@ function fillPicker(cell,label,value,entries,picked,tip,showFrame) {
   for (const option of entries) select.add(new Option(option.label,option.number,false,option.number===picked));
 }
 function selectionOptions() {
+  if (destination) return destination.media;
   const replay=model.catalog?.replay;
   if (!replay) return prefs;
-  return {...prefs,mode:replay.mode,...replay.extras,repeatPolicy:'copy'};
+  return {...prefs,mode:replay.mode,extraAudio:false,saveImages:null,...replay.extras,repeatPolicy:'copy'};
 }
 function resultDetails(row,item,option,audio,reason) {
   const prefs=selectionOptions();
@@ -529,7 +565,7 @@ function resultDetails(row,item,option,audio,reason) {
   if (item.imageCount) fields.push(['图文',item.imageCount+' 张 · 按原序编号，每部作品单独保存']);
   else if (item.status==='resolved' && !reason) {
     if (!prefs.mode) {
-      fields.push(['格式',option.ext||item.format],['分辨率',option.width && option.height?
+      fields.push(['格式',VideoBatch.videoContainer(prefs,item)||option.ext||item.format],['分辨率',option.width && option.height?
         option.width+' × '+option.height:qualityLabel(option)],['视频编码',VideoBatch.codecLabel(option)],
         ['帧率',option.fps && option.fps+' fps'],['码率',option.bitrate && option.bitrate+' kbps']);
     } else fields.push(['下载内容',VideoBatch.outputLabel(prefs)]);
@@ -544,19 +580,22 @@ function resultDetails(row,item,option,audio,reason) {
     panel.append(field);
   }
 }
-const fileLabels={saved:'已下载',queued:'排队中',downloading:'下载中',new:'未下载',missing:'文件缺失',different:'规格不同',unverified:'待核实',paused:'已暂停'};
+const fileLabels={saved:'已下载',queued:'排队中',downloading:'下载中',reconnecting:'等待网络',new:'未下载',missing:'文件缺失',different:'规格不同',unverified:'待核实',paused:'已暂停'};
 let fileRequest=0,fileTimer,queueTimer;
 function showFileState(row,entry) {
   if (!row || row.classList.contains('liveResult')) return;
   const prefs=selectionOptions();
   const label=row.querySelector('.localState');
   if (!label) return;
-  label.hidden=!!model.catalog?.items[Number(row.dataset.link)-1]?.readOnly;
+  const item=model.catalog?.items[Number(row.dataset.link)-1];
+  label.hidden=!item || item.readOnly || !VideoBatch.applicable(item,prefs);
   if (label.hidden) return;
   const state=entry?.state;
   label.dataset.state=state||'';
   label.textContent=state?fileLabels[state]||'待核实':'核对中';
-  label.title=(prefs.mode==='audio'?'音频':'视频')+' · '+label.textContent+(entry?.reason?'。'+entry.reason:'');
+  const type=item.imageCount?(VideoBatch.contentChoices(prefs).images?'图文':'附件'):
+    prefs.mode==='extras'?'附件':prefs.mode==='audio'?'音频':prefs.extraAudio?'视频和独立音频':'视频';
+  label.title=type+' · '+label.textContent+(entry?.reason?'。'+entry.reason:'');
   label.setAttribute('aria-label',label.title);
 }
 function verifyEpisodes(now=false) {
@@ -616,13 +655,13 @@ function fillResult(row,item) {
   row.toggleAttribute('data-no-codec',!!known);
   let quality=label, codec='', audio='', tip=item.message||'', reason=tip;
   let bytes=item.size?formatSize(item):'';
-  if (item.imageCount && !prefs.mode && canSelect(item)) {
+  if (item.imageCount && VideoBatch.contentChoices(prefs).images && canSelect(item)) {
     quality='图文';
     tip='按原顺序编号，独立目录保存';
-  } else if (prefs.mode && (status==='resolved'||status==='pending')) {
-    const sound=prefs.mode==='audio';
-    quality=sound?'M4A':[prefs.cover?'封面':'',item.source==='抖音'?(prefs.caption?'文案':''):prefs.subtitles.length?'字幕':''].filter(Boolean).join('、');
-    tip=VideoBatch.outputLabel(prefs);
+  } else if ((prefs.mode || item.imageCount) && (status==='resolved'||status==='pending')) {
+    const sound=prefs.mode==='audio' && !item.imageCount;
+    quality=sound?VideoBatch.audioFormatLabel(prefs.audioFormat):VideoBatch.attachmentLabels(item,prefs).join('、')||'不适用';
+    tip=quality==='不适用'?'未勾选适用的内容，可在下载前调整。':VideoBatch.outputLabel(prefs);
     audio=sound?VideoBatch.audioLabel(option):'';
     bytes=sound && option.audioSize?formatSize({size:option.audioSize,estimated:true}):'';
   } else if (mismatch) {
@@ -719,7 +758,7 @@ function refreshResults(changed=null) {
   if (ready && c.restored) {
     const readOnly=c.items.filter(i=>i.readOnly).length;
     text('restoredHint',readOnly===c.items.length?'这批仅保留摘要。请用有效链接重新检索后下载或录制。':
-      '已保存的结果 · 仅在解析或下载时联网核验所选作品。'+(readOnly?'其中 '+readOnly+' 项仅供查看。':''));
+      (c.selectionSaved?'已恢复上次选片，解析或下载时核对画质和音轨。':'已保存的结果 · 仅在解析或下载时联网核验所选作品。')+(readOnly?'其中 '+readOnly+' 项仅供查看。':''));
   }
   show('empty',!searching&&!ready);
   show('filterBox',ready&&model.view==='results'&&!model.side&&!model.login);
@@ -772,16 +811,23 @@ function revealEpisode() {
 function catalogEvent(s) {
   if (destination && (s.id!==destination.catalog.id || s.phase==='closed')) closeDestination();
   if (s.phase==='closed') {
+    searches.closed(model.catalog);
     audioReview=null;
-    const returnToWorks=model.fromSpace;
+    if (model.managerBack==='results') model.managerBack='compose';
     model.fromSpace=false;
     model.catalog=null;model.filter=[];model.reveal=0;
+    $('filter').value='';
+    $('all').checked=$('all').indeterminate=false;
+    text('selectedCount','');
+    clearPlan();
+    verifyEpisodes();
     showCollection(null);
     delete $('videos').dataset.id;
     $('videos').replaceChildren();
-    screen('compose');
     liveUI.state.resetCatalog();
-    if (returnToWorks) space.resume();
+    if (model.view==='results') navigate('compose');
+    else paintPage();
+    lockControls();
     return;
   }
   const first=model.catalog?.id!==s.id;
@@ -801,6 +847,11 @@ function catalogEvent(s) {
   refreshResults(resolving && s.items ? s.items : null);
   if (model.side) settings.update();
   const c=model.catalog;
+  if (s.phase==='resolved' && destination?.confirmingAudio && destination.catalog===c) {
+    destination.confirmingAudio=false;
+    schedulePlan(true);
+    paintDestination();
+  }
   if (s.phase==='results' && s.needDouyin && !c.restored && !prefs.douyinAccess &&
       c.urls?.some(url=>url.startsWith('https://v.douyin.com/')) && canInspect(c)) {
     withDouyinAccess(()=>{
@@ -940,54 +991,78 @@ $('destinationDialog').onpointerdown=e=>{
   if (!destinationSelect.contains(e.target) && !destinationList.contains(e.target)) closeDestinationList();
 };
 $('destinationDialog').querySelector('.destinationBody').onscroll=closeDestinationList;
+function eligibleCount(c) {
+  const p=selectionOptions();
+  return c.items.filter(item=>c.selected.has(item.link) && canSelect(item) && VideoBatch.applicable(item,p)).length;
+}
 function selectionContent(c) {
   const prefs=selectionOptions();
-  const custom=prefs.mode==='extras'?0:[...c.selected].filter(n=>{
-    if (!prefs.mode && c.choices.has(n)) return true;
-    const item=c.items[n-1];
-    return c.audioChoices.has(n) && c.audioChoice(item,c.choice(item,prefs.quality,prefs.codec),prefs.mode,prefs.audioQuality);
+  if (!VideoBatch.hasContent(prefs)) return '未选择下载内容';
+  const selected=c.items.filter(item=>c.selected.has(item.link) && VideoBatch.applicable(item,prefs));
+  const videos=selected.filter(item=>!item.imageCount), albums=selected.filter(item=>item.imageCount);
+  const custom=prefs.mode==='extras'?0:videos.filter(item=>{
+    if (!prefs.mode && c.choices.has(item.link)) return true;
+    return c.audioChoices.has(item.link) && c.audioChoice(item,c.choice(item,prefs.quality,prefs.codec),prefs.mode,prefs.audioQuality);
   }).length;
-  const selected=c.items.filter(i=>c.selected.has(i.link)), albums=selected.filter(i=>i.imageCount);
-  const label=!prefs.mode && albums.length?
-    [albums.length<selected.length?selected.length-albums.length+' 个视频':'',albums.length+' 部图文（'+albums.reduce((n,i)=>n+i.imageCount,0)+' 张）',
-      prefs.cover?'封面':'',prefs.caption?'抖音文案':'',prefs.subtitles.length && selected.some(i=>i.source!=='抖音')?'字幕':''].filter(Boolean).join(' · '):
-    VideoBatch.outputLabel(prefs);
+  const output={...prefs,saveImages:false,caption:prefs.caption && videos.some(i=>i.source==='抖音'),
+    subtitles:videos.some(i=>i.source!=='抖音')?prefs.subtitles:[],
+    danmaku:videos.some(VideoBatch.hasBiliMedia)?prefs.danmaku:[]};
+  const gallery=VideoBatch.contentChoices(prefs).images;
+  const label=[videos.length?(albums.length?videos.length+' 项 · ':'')+VideoBatch.outputLabel(output):'',
+    albums.length?[albums.length+' 部图文'+(gallery?'（'+albums.reduce((n,i)=>n+i.imageCount,0)+' 张原图）':'（仅附件）'),
+      ...VideoBatch.attachmentLabels(albums[0],prefs)].join(' · '):''].filter(Boolean).join('；') || '没有适用的下载内容';
   return label+(custom?'（'+custom+' 项按手选规格保存）':'');
 }
+function updateBatchMedia(value) {
+  if (!destination || model.pending) return;
+  destination.media={...destination.media,...value};
+  destination.warning='';
+  destination.saved=0;
+  schedulePlan(true);
+  paintDestination();
+}
 function paintDestination() {
-  const busy=!!model.pending, submitting=model.pending==='startSelected';
+  const busy=!!model.pending || !!destination.confirmingAudio, submitting=model.pending==='startSelected';
   const path=destination.folder, picked=destination.index!==0;
+  const c=destination.catalog, prefs=destination.media, count=eligibleCount(c), skipped=c.selected.size-count;
+  const checkAudio=prefs.mode!=='extras' && prefs.audioQuality!=='best';
+  const pendingAudio=checkAudio && c.items.some(i=>c.selected.has(i.link) && !i.imageCount && i.status==='pending');
+  const unknown=checkAudio?c.items.filter(i=>c.selected.has(i.link) && !i.imageCount && i.status==='error').length:0;
+  const exceptions=[
+    skipped && count?'将跳过 '+skipped+' 项没有适用内容的作品，处理其余 '+count+' 项。':'',
+    unknown?unknown+' 项未能确认音轨，将尝试使用来源默认音轨。':''
+  ].join('');
+  show('batchExceptions',exceptions);
+  text('batchExceptions',exceptions);
+  $('batchMedia').disabled=busy;
   text('destinationPath',path||'请选择文件夹');
   $('destinationPath').title=path||'';
   show('useDefaultFolder',picked);
-  text('destinationSpace',review?.tempFolder || review?.allSkipped?VideoBatch.describePlan(review).destination:
+  text('destinationSpace',!count?'':review?.tempFolder || review?.allSkipped?VideoBatch.describePlan(review).destination:
     model.home.canPlan && !review?'正在检查剩余空间…':'暂时无法获取剩余空间');
   const warning=destination.warning || review?.block || review?.warning || '';
   text('destinationWarning',warning);
   show('destinationWarning',warning);
   if (review) destination.saved=review.duplicates?.length||0;
   show('batchRepeat',destination.saved>0);
-  text('batchPolicyLabel','已保存 '+destination.saved+' 项 · 本批处理方式');
+  text('batchPolicyLabel',(review?.matches?.some(partlySaved)?'已有部分文件':'已保存 '+destination.saved+' 项')+' · 本批处理方式');
   $('batchPolicy').disabled=busy;
   show('destinationExample',!!review?.example);
   text('destinationExample',review?.example?'首项命名　'+review.example:'');
-  $('closeDestination').disabled=$('cancelDestination').disabled=$('useDefaultFolder').disabled=busy;
+  $('closeDestination').disabled=$('cancelDestination').disabled=!!model.pending;
+  $('useDefaultFolder').disabled=busy;
   destinationSelect.disabled=busy;
   $('browseDestination').disabled=$('rememberFolder').disabled=busy || !model.home.canChooseBatch;
-  $('confirmDestination').disabled=busy || !path;
-  $('confirmDestination').querySelector('span').textContent=submitting?'正在确认…':review?.allSkipped?'全部跳过':
-    review?.skipped?.length?'下载其余 '+(destination.catalog.selected.size-review.skipped.length)+' 项':'开始下载';
+  $('confirmDestination').disabled=busy || !path || !count;
+  $('confirmDestination').querySelector('span').textContent=destination.confirmingAudio?'正在确认音轨…':
+    submitting?'正在确认…':pendingAudio?'先确认音轨':review?.allSkipped?'全部跳过':
+    count && (skipped || review?.skipped?.length)?'下载其余 '+(count-(review?.skipped?.length||0))+' 项':'开始下载';
   if (!destinationList.hidden) positionDestinationList();
 }
 function askDestination() {
   const prefs=selectionOptions();
   const c=model.catalog;
   if (!canInspect(c)) return;
-  const selected=c.items.filter(i=>c.selected.has(i.link));
-  if (prefs.mode==='audio' && selected.some(i=>i.imageCount))
-    return note('图文没有独立音轨，请切换为「视频含声音 / 图文」或取消勾选图文。');
-  if (prefs.mode==='extras' && !prefs.cover && selected.some(i=>i.source==='抖音'?!prefs.caption:!prefs.subtitles.length))
-    return note('部分作品没有适用的附件。抖音支持封面和文案，其他来源支持封面和字幕。');
   if (requestSelectionAccess(c,askDestination)) return;
   // Only an explicit Download click continues on to the destination dialog.
   // A bitrate preference needs real tracks. Preserve every resolved row.
@@ -1005,18 +1080,28 @@ function openDestination() {
   const prefs=selectionOptions();
   const c=model.catalog;
   if (model.pending || destination || !c?.selected.size || !['results','resolved'].includes(c.phase)) return;
+  const changed=c.items.filter(item=>c.selected.has(item.link) && item.pickChanged);
+  if (changed.length && prefs.mode!=='extras') {
+    const names=changed.slice(0,3).map(item=>item.title).join('、');
+    return ask('changedPicks','上次选择的规格已变化',names+(changed.length>3?' 等':'')+
+      '有 '+changed.length+' 项无法匹配原画质或音轨。可以返回重新选择，或使用列表中当前显示的规格。','使用当前规格',()=>{
+      if (c!==model.catalog) return;
+      for (const item of changed) item.pickChanged=false;
+      searches.saveSelection(c,true);
+      openDestination();
+    });
+  }
   note();
-  destination={catalog:c,index:0,warning:'',policy:prefs.repeatPolicy||'ask',saved:review?.duplicates?.length||0,
+  const available=VideoBatch.availableContent(c.items.filter(item=>c.selected.has(item.link)));
+  const media={...prefs,...settings.batchEditor.fill(prefs,available)};
+  destination={catalog:c,media,index:0,warning:'',policy:prefs.repeatPolicy||'ask',saved:review?.duplicates?.length||0,
     options:VideoBatch.destinationOptions(model.home.folder,model.home.recentFolders),
     get folder(){return this.options[this.index].folder;}};
   $('batchPolicy').value=destination.policy;
   $('rememberFolder').checked=false;
-  const unknown=prefs.mode!=='extras' && prefs.audioQuality!=='best'?
-    c.items.filter(i=>c.selected.has(i.link) && i.status==='error').length:0;
-  text('destinationSummary','已选 '+c.selected.size+' 项 · '+selectionContent(c)+
-    (unknown?'。'+unknown+' 项未能确认音轨，将尝试使用来源默认音轨。':''));
   paintDestination();
   $('destinationDialog').showModal();
+  $('destinationDialog').querySelector('.destinationBody').scrollTop=0;
   schedulePlan(true);
 }
 function closeDestination() {
@@ -1109,15 +1194,27 @@ function schedulePlan(immediate=false) {
 }
 function submitSelection(repeat='') {
   const prefs=selectionOptions();
-  if (model.pending || !destination || destination.catalog!==model.catalog) return;
+  if (model.pending || !destination || destination.confirmingAudio || destination.catalog!==model.catalog) return;
+  if (!eligibleCount(model.catalog)) return;
   if (repeat ? !review?.confirm || !$('repeatDialog').open : !$('destinationDialog').open) return;
+  // A batch may enable media for the first time after opening with just
+  // attachments. Resolve its preferred bitrate before final confirmation.
+  if (!repeat) {
+    const req=model.catalog.audioResolution(prefs);
+    if (req) {
+      destination.confirmingAudio=true;
+      clearPlan();
+      run('resolve',req);
+      return;
+    }
+  }
   if (prefs.naming && !model.home.canPlan) {
     destination.warning='请使用配套的下载引擎，再尝试自定义命名。';
     return paintDestination();
   }
-  const batch=model.catalog.submission(prefs,{repeat,duplicates:review?.duplicates,revision:review?.revision,
+  const batch=model.catalog.submission(prefs,{repeat,duplicates:review?.duplicates,matches:review?.matches,revision:review?.revision,
     skip:repeat==='partial'?repeatChoices().skip:undefined,
-    ...destinationRequest(),rememberFolder:$('rememberFolder').checked});
+    ...destinationRequest(),pinDefault:destination.index===0,rememberFolder:$('rememberFolder').checked});
   if (!batch) {
     cancelDestination();
     return note('请检查勾选项目和下载内容。');
@@ -1181,39 +1278,44 @@ function receivePlan(s) {
   text('planExample',p.example);
   for (const id of ['exampleLabel','planExample']) show(id,!!p.example);
   text('spaceHelp',[p.unknown?'有 '+p.unknown+' 项大小未知，未计入估算。'+(prefs.mode?'':'可先解析再检查。'):'',
-    prefs.cover||prefs.caption||prefs.subtitles.length?'附件大小以实际保存的文件为准。':'',
+    prefs.cover||prefs.caption||prefs.subtitles.length||prefs.danmaku?.length?'附件大小以实际保存的文件为准。':'',
     prefs.mode==='audio'?'混合音视频需要先下载再提取音频，可能占用更多临时空间。':'',
     '估算考虑并发、合并和运行中批次的已知用量。下载时实际占用可能变化。'].filter(Boolean).join('\n'));
   if (!submitted) return;
   if (p.confirm && p.duplicates?.length) showDuplicates(p,c);
   else if (p.block) $('spaceDialog').showModal();
 }
+function partlySaved(m) {return m.savedPart==='video' || m.savedPart==='audio';}
 function repeatChoices() {
   const skip=[];
-  let pending=0;
+  let pending=0, supplement=0;
   for (const el of $('repeatList').querySelectorAll('select')) {
-    if (el.value==='skip') skip.push(Number(el.dataset.link));
+    if (el.value==='skip') {
+      skip.push(Number(el.dataset.link));
+      if (el.dataset.partial) supplement++;
+    }
     else if (!el.value) pending++;
   }
-  return {skip,pending};
+  return {skip,pending,supplement,whole:skip.length-supplement};
 }
 function repeatSummary() {
-  const {skip,pending}=repeatChoices(), count=model.catalog.selected.size-skip.length;
+  const {whole,pending,supplement}=repeatChoices(), count=eligibleCount(model.catalog)-whole;
   if (pending) return '还有 '+pending+' 项待确认。另存会保留原文件。';
   if (!count) return '本批全部跳过，保留当前列表和原文件。';
-  return (skip.length?'跳过 '+skip.length+' 项，':'')+'共下载 '+count+' 项，保留原文件。';
+  return (whole?'跳过 '+whole+' 项，':'')+'共下载 '+count+' 项'+(supplement?'，其中 '+supplement+' 项只补缺少的文件':'')+'，保留原文件。';
 }
 function refreshRepeat() {
-  const {skip,pending}=repeatChoices();
+  const {skip,pending,whole}=repeatChoices();
   const ticket=++planTicket;
   clearTimeout(planTimer);
   $('applyRepeat').disabled=!!pending;
-  text('applyRepeat',skip.length===model.catalog.selected.size?'确认跳过':'按选择下载');
+  const allSkipped=whole===eligibleCount(model.catalog);
+  text('applyRepeat',allSkipped?'确认跳过':'按选择下载');
   text('repeatHelp',repeatSummary());
-  if (pending || !review?.revision || skip.length===model.catalog.selected.size) return;
+  if (pending || !review?.revision || allSkipped) return;
   planTimer=setTimeout(()=>{
     if (ticket!==planTicket || !$('repeatDialog').open || !destination) return;
-    const batch=model.catalog.submission(prefs,{...destinationRequest(),action:'plan',repeat:'partial',
+    const batch=model.catalog.submission(selectionOptions(),{...destinationRequest(),action:'plan',repeat:'partial',
       duplicates:review.duplicates,revision:review.revision,skip});
     if (batch) post('plan',{...batch.request,ticket});
   },120);
@@ -1223,7 +1325,8 @@ function showDuplicates(p,c) {
   if ($('destinationDialog').open) $('destinationDialog').close();
   const saved=p.duplicates.length, matches=new Map((p.matches||[]).map(m=>[m.link,m]));
   const spec=(height,codec)=>[height?height+'P':'',codec].filter(Boolean).join(' ')||'规格未知';
-  text('repeatTitle',saved+' 项已保存');
+  const partial=p.matches?.some(partlySaved);
+  text('repeatTitle',partial?saved+' 项存在已保存的文件':saved+' 项已保存');
   $('repeatList').replaceChildren(...p.duplicates.map(n=>{
     const m=matches.get(n)||{};
     const label=String(n).padStart(2,'0')+'　'+(c.items[n-1]?.title||'项目 '+n);
@@ -1234,18 +1337,21 @@ function showDuplicates(p,c) {
     const comparison=m.status==='same'?'规格相同':m.status==='different'?'规格不同':'规格待确认';
     const difference=old!==now?'已保存 '+old+' → 本次 '+now:
       m.status==='different'?'轨道不同':now==='规格未知'?'':now;
-    detail.textContent=[comparison,prefs.mode?VideoBatch.outputLabel(prefs,true):difference].filter(Boolean).join(' · ');
+    const existing={video:'已有视频',audio:'已有独立音频',both:'已有视频和独立音频'}[m.savedPart];
+    detail.textContent=[existing,comparison,prefs.mode?VideoBatch.outputLabel(prefs,true):difference].filter(Boolean).join(' · ');
     info.append(title,detail);
     const choose=document.createElement('select');
     choose.setAttribute('aria-label',label+' 的处理方式');
     choose.dataset.link=n;
-    choose.append(new Option('待确认',''),new Option('跳过','skip'),new Option('另存一份','copy'));
+    if (partlySaved(m)) choose.dataset.partial=m.savedPart;
+    const skipLabel=m.savedPart==='video'?'只补音频':m.savedPart==='audio'?'只补视频':'跳过';
+    choose.append(new Option('待确认',''),new Option(skipLabel,'skip'),new Option('另存一份','copy'));
     if (destination.policy==='match' && m.status==='same') choose.value='skip';
     choose.onchange=refreshRepeat;
     li.append(info,choose);
     return li;
   }));
-  text('skipSaved',c.selected.size===saved?'全部跳过':'跳过已保存项');
+  text('skipSaved',partial?'只补缺少的文件':eligibleCount(c)===saved?'全部跳过':'跳过已保存项');
   $('repeatDialog').showModal();
   $('repeatList').scrollTop=0;
   refreshRepeat();
@@ -1258,33 +1364,52 @@ $('skipSaved').onclick=()=>submitSelection('skip');
 $('downloadAgain').onclick=()=>submitSelection('again');
 $('applyRepeat').onclick=()=>submitSelection('partial');
 
+function partialResult(s) {
+  return s.status==='failed' && (s.partial || s.message?.includes('部分完成') || s.items?.some(partialResult));
+}
+function downloadStage(s) {
+  if (s.status==='reconnecting') return DiagnosticModel.waitLabel(s.issue);
+  return partialResult(s)?'部分完成':labels[s.status]||'正在准备';
+}
 function updateItem(row,raw,stopping,format) {
   const preview=model.submitted[raw.link-1];
   const item={...preview,...raw};
   if (preview?.title && !raw.size && !raw.format) item.title=preview.title;
   if (format) item.format=format;
-  // Progress messages recreate all rows. Include previews, stop state and retry lists in the comparison.
-  const renderKey=JSON.stringify([stopping,item]);
-  if (row.rendered===renderKey) return;
+  // A batch pause changes the controls on every waiting row, but the
+  // title, thumbnail, retry list and progress are still exactly the same.
+  const renderKey=JSON.stringify(item);
+  if (row.rendered===renderKey) {
+    if (row.stopping===stopping) return;
+    if (['paused','failed','queued'].includes(item.status) && !item.speed) {
+      row.stopping=stopping;
+      row.querySelector('.itemToggle').disabled=row.querySelector('.itemMenu').disabled=stopping;
+      const retry=row.querySelector('.imageRetry');
+      if (!retry.hidden) retry.querySelector('select').disabled=retry.querySelector('button').disabled=stopping;
+      return;
+    }
+  }
+  row.stopping=stopping;
   const title=fillVideo(row,item);
   row.dataset.state=item.status;
   row.dataset.priority=String(!!item.priority);
   const toggle=row.querySelector('.itemToggle'), more=row.querySelector('.itemMenu');
   const paused=['paused','failed'].includes(item.status);
+  const partial=partialResult(item);
   const label=paused?(item.status==='failed'?'重试':'恢复'):'暂停';
   button(toggle,label,paused?'play':'pause');
   toggle.disabled=stopping || item.status==='pausing';
   more.disabled=stopping;
   more.setAttribute('aria-label',`下载项 ${item.link} 更多操作`);
-  toggle.setAttribute('aria-label',`${label}下载项 ${item.link}`);
+  toggle.setAttribute('aria-label',partial?'重试下载项 '+item.link+' 未完成的处理':label+'下载项 '+item.link);
   const progress=row.querySelector('progress');
   const album=item.imageCount>0;
-  const known=album || item.size>0 && (item.status==='downloading'||paused);
+  const known=album || item.size>0 && (item.status==='downloading'||item.status==='reconnecting'||paused);
   const pct=album?Math.floor((item.imageDone||0)*100/item.imageCount):known?Math.min(99,Math.floor((item.bytes||0)*100/item.size)):0;
-  if (known || paused || item.status==='queued') progress.value=pct;
+  if (known || paused || item.status==='queued'||item.status==='reconnecting') progress.value=pct;
   else progress.removeAttribute('value');
   progress.setAttribute('aria-label',`下载项 ${item.link} 当前分段传输进度`);
-  const current=item.priority && item.status==='queued'?'已置顶':labels[item.status]||'正在准备';
+  const current=item.priority && item.status==='queued'?'已置顶':downloadStage(item);
   row.querySelector('.percent').textContent=album?(item.imageDone||0)+' / '+item.imageCount+' 张':known?pct+'%':current;
   const eta=album || item.status!=='downloading' || stopping?'':item.eta?'约剩 '+time(item.eta):known?'估算中':'大小未知';
   row.querySelector('.timeLeft').textContent=eta;
@@ -1292,12 +1417,14 @@ function updateItem(row,raw,stopping,format) {
     album?'':known?size(item.bytes)+' / '+size(item.size):item.bytes?size(item.bytes):'',
     item.speed&&!paused&&!stopping?size(item.speed)+'/s':''].filter(Boolean);
   if (stats.length===1) stats.push(item.status==='failed'?'可单独重试此项':paused?'等待继续下载':
-    item.status==='queued'?'等待空闲下载位置':'正在获取媒体信息');
+    item.status==='queued'?'等待空闲下载位置':item.status==='reconnecting'?DiagnosticModel.waitLabel(item.issue)+'后继续':'正在获取媒体信息');
   const meta=row.querySelector('.meta');
   meta.title=meta.textContent=stats.join('  ·  ');
   const issue=row.querySelector('.itemIssue');
-  issue.hidden=!item.message||!['failed','retrying'].includes(item.status);
-  issue.textContent=issue.hidden?'':item.message;
+  issue.hidden=!partial && (!item.message||!['failed','retrying','reconnecting'].includes(item.status));
+  row.querySelector('.itemProblem').hidden=issue.hidden;
+  if (!issue.hidden) row.querySelector('.inspectIssue').setAttribute('aria-label','查看下载项 '+item.link+' 的诊断详情');
+  issue.textContent=issue.hidden?'':item.message||'部分完成，已保留主文件，可单独重试未完成的处理。';
   const retry=row.querySelector('.imageRetry');
   retry.hidden=!(album && item.status==='failed' && (item.missing?.length || item.missingMask));
   if (!retry.hidden) {
@@ -1320,7 +1447,7 @@ function updateItem(row,raw,stopping,format) {
     }
     select.disabled=retry.querySelector('button').disabled=stopping;
     toggle.title='重试此作品的所有缺图';
-  } else toggle.title='';
+  } else toggle.title=partial?'保留主文件，仅重试未完成的处理':'';
   row.querySelector('.itemDetails').textContent=[title,meta.textContent,eta,item.format==='MP4'?'格式　MP4':'',
     item.attempt>1?`第 ${item.attempt} 轮尝试`:'',item.message].filter(Boolean).join('\n');
   row.rendered=renderKey;
@@ -1328,18 +1455,34 @@ function updateItem(row,raw,stopping,format) {
 // Keep focus and open menus on the same link when the queue is reordered.
 function videoRows(list,template,rows,render) {
   const old=new Map([...list.children].map(el=>[Number(el.dataset.link),el]));
+  // Build new rows off-document. Keep existing live rows and their focus.
+  let pending=null,start=0;
+  const insert=()=>{
+    if (!pending) return;
+    list.insertBefore(pending,list.children[start]||null);
+    pending=null;
+  };
   rows.forEach((item,i)=>{
     const link=item.link??item;
-    const existing=old.get(link), row=existing||video(template,link);
+    const existing=old.get(link);
+    if (!existing) {
+      const row=video(template,link);
+      render(row,item,false);
+      if (!pending) {pending=document.createDocumentFragment();start=i;}
+      pending.appendChild(row);
+      return;
+    }
+    insert();
     old.delete(link);
-    if (list.children[i]!==row) list.insertBefore(row,list.children[i]||null);
-    render(row,item,!!existing);
+    if (list.children[i]!==existing) list.insertBefore(existing,list.children[i]||null);
+    render(existing,item,true);
   });
+  insert();
   for (const row of old.values()) row.remove();
 }
 function renderQueue(s) {
   const stopping=['pausing','cancelling','cleanup'].includes(s.status);
-  const format=model.state.mode?VideoBatch.outputLabel(model.state,true):'';
+  const format=model.state.mode || model.state.extraAudio?VideoBatch.outputLabel(model.state,true):'';
   const rows=s.items||[];
   videoRows($('items'),'transferRow',rows,(row,item)=>updateItem(row,item,stopping,format));
   if (model.menu && (!model.menu.isConnected || stopping || (!$('prioritize').hidden && model.menu.closest('.video').dataset.state!=='queued'))) closeMenu();
@@ -1377,17 +1520,35 @@ $('nextPage').onclick=()=>changePage(model.state.page+1);
 $('queuePage').onchange=e=>changePage(Number(e.target.value));
 function renderCompleted(s) {
   const finished=(s.finished||[]).filter(n=>!model.cleared.has(n));
-  const key=(s.id||'done')+':'+finished.join(',');
+  // 结算可能晚于最后一行的完成进度，已有行也要显示本项缺失的附件。
+  const key=(s.id||'done')+':'+finished.join(',')+':'+(s.warning||'');
   if (key!==receiptKey) {
     receiptKey=key;
-    const label=s.mode || s.cover || s.caption || s.subtitles?.length?VideoBatch.outputLabel(s):'';
+    const label=s.mode || s.extraAudio || s.cover || s.caption || s.subtitles?.length || s.danmaku?.length || s.chapters ||
+      s.videoFormat && s.videoFormat!=='auto'?VideoBatch.outputLabel(s):'';
     videoRows($('finishedRows'),'finishedRow',finished,(row,n,existing)=>{
-      if (existing) return;
+      const warning=s.itemWarnings?.[n]||'';
+      if (existing && row.completionWarning===warning) return;
+      row.completionWarning=warning;
       const item=model.submitted[n-1] || {};
-      fillVideo(row,{...item,link:n});
-      row.querySelector('.index').textContent=String(n).padStart(2,'0');
+      if (!existing) {
+        fillVideo(row,{...item,link:n});
+        row.querySelector('.index').textContent=String(n).padStart(2,'0');
+      }
       const details=row.querySelector('.meta');
-      details.title=details.textContent=item.imageCount?'图文 · '+item.imageCount+' 张':label || (item.format==='MP4'?'视频':item.format||'');
+      const summary=item.imageCount?'图文 · '+item.imageCount+' 张':label || (item.format==='MP4'?'视频':item.format||'');
+      details.title=details.textContent=warning||summary;
+      const saved=row.querySelector('.saved');
+      row.querySelector('.supplement')?.remove();
+      if (s.mode!=='extras' && /来源未提供[^。]*(封面|文案|字幕|弹幕)/.test(warning)) {
+        const find=document.createElement('button');
+        find.type='button';
+        find.className='quiet supplement';
+        find.textContent='查找原记录';
+        find.title='在历史记录中核对原文件，打开菜单补下附件';
+        find.onclick=()=>localDownloads.showAttachments(item.title);
+        saved.append(find);
+      }
     });
   }
   return finished.length;
@@ -1401,8 +1562,10 @@ function showBatchIndex(changedID) {
   show('batchCount',remaining+liveCount);
   text('batchCount',remaining+liveCount);
   show('batchNotice',n);
-  const overview=n>1?['共 '+n+' 批', running>queued?'下载中 '+(running-queued):'',
-    queued?'排队 '+queued:'', failed?'待重试 '+failed:'', !running&&!failed&&remaining?'已暂停':'']:[labels[model.state.status]];
+  const reconnecting=[...batches.jobs.values()].filter(job=>job.state.status==='reconnecting').length;
+  const overview=n>1?['共 '+n+' 批', running>queued+reconnecting?'下载中 '+(running-queued-reconnecting):'',
+    reconnecting?'等待恢复 '+reconnecting:'',
+    queued?'排队 '+queued:'', failed?'待重试 '+failed:'', !running&&!failed&&remaining?'已暂停':'']:[downloadStage(model.state)];
   overview.push(remaining?'剩余 '+remaining+' 项':failed?'查看详情':'查看已完成的下载');
   text('batchNotice',overview.filter(Boolean).join(' · '));
   show('batchBrowser',n);
@@ -1426,7 +1589,7 @@ function showBatchIndex(changedID) {
     }
     const {tile,option,state:s}=job;
     const label=batchName(s), count=(s.completed||0)+' / '+Math.max(s.completed||0,(s.links||0)-(s.removed||0));
-    const stage=labels[s.status]||'正在准备';
+    const stage=downloadStage(s);
     const speed=s.speed && s.status==='downloading'?' · '+size(s.speed)+'/s':'';
     const info=stage+speed, active=id===batches.selected && !localDownloads.active() && !liveUI.active() && !searches.active();
     tile.setAttribute('aria-pressed',String(active));
@@ -1491,7 +1654,7 @@ function renderTransfers(s) {
   const k=s.status, done=k==='done', clean=k==='cleanup', waiting=k==='paused'||k==='failed';
   const stopping=k==='cancelling'||k==='pausing';
   const total=Math.max(0,(s.links||0)-(s.removed||0));
-  const active=s.items?.filter(x=>!['paused','queued','pausing','failed'].includes(x.status)).length || 0;
+  const active=s.items?.filter(x=>!['paused','queued','pausing','failed','reconnecting'].includes(x.status)).length || 0;
   const remaining=VideoBatch.remainingItems(s);
   const count=renderCompleted(s);
   const finished=model.finished, idle=k==='idle';
@@ -1515,11 +1678,12 @@ function renderTransfers(s) {
   show('stage',!empty || showBatch);
   show('summary',!empty);
   show('speed',!empty&&!finished);
-  text('stage',(s.id?batchName(s)+' · ':'')+(finished && count && !done?'已完成':labels[k]));
+  text('stage',(s.id?batchName(s)+' · ':'')+(finished && count && !done?'已完成':downloadStage(s)));
   $('stage').classList.toggle('success',done || !!(finished && count));
-  const counts=[`已保存 ${s.completed||0} / ${total}`,s.failed>0?s.failed+' 项失败':'',
+  const counts=[`已保存 ${s.completed||0} / ${total}`,s.failed>0?s.failed+(partialResult(s)?' 项待重试':' 项失败'):'',
     s.paused>0?s.paused+' 项已暂停':'',active>1?active+' 项进行中':''];
-  const mode=s.mode==='audio'?'仅音频':s.mode==='extras'?'仅附件':'';
+  const mode=s.extraAudio?'视频和独立音频':s.mode==='audio'?(s.saveImages?'独立音频和图文':'仅音频'):
+    s.mode==='extras'?(s.saveImages?'图文原图':'仅附件'):'';
   const progress=finished?`已保存 ${s.completed||0} 项`:counts.filter(Boolean).join('  ·  ');
   text('summary',[mode,progress].filter(Boolean).join(' · '));
   $('summary').title=VideoBatch.outputLabel(s)+' · '+progress;
@@ -1531,6 +1695,12 @@ function renderTransfers(s) {
   show('downloadError',!finished&&s.message&&(waiting||clean)&&
     !s.items?.some(item=>item.status==='failed' && item.message===s.message));
   text('downloadError',s.message);
+  const schedule={'slow-storage':'保存盘写入较慢，正在错开写入。','memory-pressure':'可用内存偏低，已减少新任务。',
+    'cpu-pressure':'处理器持续繁忙，已减少新任务。','retry-pressure':'来源反复重试，已减少新任务。',
+    'eco-limit':'低占用模式下，最多同时下载 2 项。'}[s.schedule];
+  show('scheduleHint',!empty && !finished && !stopping && !!schedule);
+  text('scheduleHint',schedule||'');
+  show('inspectBatch',!$('downloadError').hidden && !!s.id);
   show('clearDone',finished&&(count||done));
   text('clearDone',done&&!count?'清除本批记录':'清空已完成列表');
   show('toggle',!finished&&!done);show('cancel',!finished&&!done&&!clean);show('again',done);
@@ -1538,7 +1708,7 @@ function renderTransfers(s) {
   show('retryFailed',!finished && retryOnly);
   $('retryFailed').disabled=!!model.pending;
   $('toggle').disabled=$('cancel').disabled=stopping||!!model.pending;
-  const toggle=clean?'重试清理':waiting?retryOnly?'继续本批':k==='failed'?'重试下载':total>1?'继续本批':'继续下载':
+  const toggle=clean?'重试清理':waiting?retryOnly?'继续本批':partialResult(s)?'重试缺项':k==='failed'?'重试下载':total>1?'继续本批':'继续下载':
     stopping?labels[k]:total>1?'暂停本批':'暂停下载';
   button($('toggle'),toggle,clean?'delete':waiting?'play':'pause');
   $('toggle').classList.toggle('primary',waiting||clean);
@@ -1548,6 +1718,8 @@ function renderTransfers(s) {
   renderQueue(s);
 }
 function receive(s) {
+  if (s.status==='diagnostic' || s.status==='player') {diagnostics.receive(s);return;}
+  if (s.id && model.side) diagnostics.observe(s);
   if (s.status==='searchClosing') {searchExit.receive(s);return;}
   if (s.status==='searchQueue') {searches.receive(s);return;}
   if (dyTabs.receive(s)) return;
@@ -1587,7 +1759,12 @@ function receive(s) {
   if (s.status==='biliLogout') {
     model.loggingOut=false;
     $('biliSession').disabled=$('biliLogout').disabled=$('spaceLogout').disabled=false;
-    if (s.cleared) {space.reset();accountChanged();note('已退出 bilibili 登录',true);}
+    if (s.cleared) {
+      showBiliSession('checking');
+      const cleared=space.clearVisits();
+      accountChanged();
+      note(cleared?'已退出 bilibili 登录':'已退出 bilibili 登录，最近访问记录未能清除。',cleared);
+    }
     else note('暂时无法退出登录，请重试。');
     return;
   }
@@ -1608,6 +1785,7 @@ function receive(s) {
     if ((!s.reply && !s.id && !model.pending) || (s.reply===model.pending && (!s.id || s.id===model.pendingID))) {
       if (model.pending==='resolve' || model.pending==='stopResolve') {
         audioReview=null;
+        if (destination) destination.confirmingAudio=false;
         if (model.catalog) model.catalog.autoRunning=false;
       }
       model.pending='';
@@ -1627,7 +1805,8 @@ function receive(s) {
   if (s.status==='catalog') {
     if (!searches.accepts(s)) return;
     if (model.pending==='searchOpen' && model.pendingID===s.searchID && model.catalog?.id!==s.id ||
-        ['resolve','stopResolve','edit'].includes(model.pending) && model.pendingID===s.id) model.pending='';
+        (['resolve','stopResolve'].includes(model.pending) || model.pending==='edit' && s.phase==='closed') &&
+          model.pendingID===s.id) model.pending='';
     catalogEvent(s);
     return;
   }
@@ -1656,7 +1835,7 @@ function receive(s) {
     clearRows();
     showBatchIndex();
     if (s.status==='idle') {
-      post('limit',{concurrency:prefs.concurrency,rateKiB:prefs.rateKiB||0});
+      post('limit',{concurrency:prefs.concurrency,rateKiB:prefs.rateKiB||0,performanceMode:prefs.performanceMode});
       screen('compose');
       if (s.warning) note(s.warning);
     } else {
@@ -1665,6 +1844,7 @@ function receive(s) {
       text('setupMessage',s.message || '请确保已完整解压桌面版，并保留 runtime 文件夹。');
       show('reconnect',true);$('reconnect').disabled=false;
       show('offlineAbout',true);
+      show('offlineDiagnostic',true);
     }
     if (model.side && s.status!=='idle') note('下载引擎已断开。可继续编辑设置，返回后重新连接。');
     return;
@@ -1714,10 +1894,13 @@ function receive(s) {
     const ownsDraft=model.catalog?.ownsDraft($('links').value,model.draftRevision);
     const keep=model.catalog?.items.some(i=>i.liveID && !i.readOnly);
     if (!keep) {
+      if (ownsDraft) {
+        $('links').value=VideoBatch.remainingDraft($('links').value,model.catalog.urls);
+        model.draftRevision++;
+      }
       model.catalog=null;model.filter=[];model.reveal=0;
       showCollection(null);
       $('videos').replaceChildren();
-      if (ownsDraft) {$('links').value='';model.draftRevision++;}
     } else {
       model.catalog.selected.clear();
       model.catalog.anchor=0;
@@ -1783,6 +1966,17 @@ $('prioritize').onclick=()=>{
   const row=model.menu?.closest('.video');
   closeMenu(true);
   if (row?.dataset.state==='queued') post('prioritize',{id:model.state.id,link:Number(row.dataset.link)});
+};
+function inspectTask(anchor) {
+  const link=Number(anchor.closest('.transfer')?.dataset.link)||model.state.link||1;
+  const item=model.state.items?.find(x=>x.link===link)||{link,message:model.state.message,status:model.state.status};
+  diagnostics.open(anchor,item);
+}
+$('inspectBatch').onclick=e=>inspectTask(e.currentTarget);
+$('itemDiagnose').onclick=()=>{
+  const anchor=model.menu;
+  closeMenu();
+  if (anchor) inspectTask(anchor);
 };
 $('details').onclick=()=>{
   const row=model.menu?.closest('.video');
@@ -1865,6 +2059,8 @@ $('clearDone').onclick=()=>{
 $('items').onclick=e=>{
   const row=e.target.closest('.transfer');
   if (!row) return;
+  const inspect=e.target.closest('.inspectIssue');
+  if (inspect) {inspectTask(inspect);return;}
   const menu=e.target.closest('.itemMenu');
   if (menu) {openMenu(menu);return;}
   const retry=e.target.closest('.retryPicture');
@@ -1918,6 +2114,7 @@ $('videos').onchange=e=>{
     const rows=c.pickRange(model.filter,link,e.target.checked,rangeClicks.delete(e.target));
     for (const item of rows) $('videos').children[item.link-1].querySelector('.pick').checked=c.selected.has(item.link);
     e.target.checked=c.selected.has(link);
+    searches.saveSelection(c);
     updateSelection();
     scheduleAutomatic();
   } else if (e.target.matches('select')) {
@@ -1925,6 +2122,7 @@ $('videos').onchange=e=>{
     if (!choice) return;
     const choices=e.target.closest('.audioTrack')?c.audioChoices:c.choices;
     choices.set(link,choice);
+    searches.saveSelection(c);
     fillResult(row,c.items[link-1]);
     verifyEpisodes();
     schedulePlan();
@@ -1936,6 +2134,7 @@ $('all').onchange=()=>{
   const checked=$('all').checked;
   model.catalog.anchor=0;
   model.catalog.setVisible(model.filter,checked);
+  searches.saveSelection(model.catalog);
   liveUI.state.anchor=0;
   liveUI.state.setVisible(model.filter,checked);
   for (const row of model.filter) $('videos').children[row.link-1].querySelector('.pick').checked=
@@ -2020,8 +2219,7 @@ function searchLinks(urls,initialText) {
 function replayHistory(row,reuseSpec) {
   if (row.type==='live') {liveUI.search(row.platform,row.number);return;}
   const open=()=>{
-    const kinds=row.extras||[];
-    const extras=row.type==='extras'?{cover:kinds.includes('cover'),caption:kinds.includes('caption'),subtitles:kinds.filter(k=>!['cover','caption'].includes(k))}:null;
+    const extras=VideoBatch.replayFields(row,reuseSpec);
     const replay={record:row.record,reuseSpec:reuseSpec && row.type!=='note',mode:['video','note'].includes(row.type)?'':row.type,extras};
     searches.add({record:replay.record,reuseSpec:replay.reuseSpec},{replay});
   };
@@ -2073,7 +2271,7 @@ $('account').onclick=e=>{
   else if (model.biliAccess!=='checking') startLogin(e.currentTarget);
 };
 $('closeSide').onclick=()=>side(false);
-for (const tab of settingsTabs) $(tab+'Tab').onclick=()=>settingsTab(tab);
+for (const tab of settingsTabs) $(tab+'Tab').onclick=e=>tab==='diagnostic'?diagnostics.open(e.currentTarget):settingsTab(tab);
 $('dismiss').onclick=()=>note();
 $('biliSession').onchange=e=>{
   saveOption('biliSession',e.target.checked);
@@ -2143,7 +2341,14 @@ try {
   let saved;
   try {saved=JSON.parse(localStorage.getItem('preferences'));} catch {}
   if (Array.isArray(saved?.profiles)) legacyProfiles=saved.profiles;
+  const disabled=(localStorage.getItem(offKey)||'').split(',');
   prefs=preferences(saved,localStorage.getItem('autoUpdate'));
+  for (const key of optOutKeys) {
+    if (!disabled.includes(key)) continue;
+    prefs[key]=false;
+    pendingOff.add(key);
+  }
+  settingsPending=pendingOff.size>0;
 } catch {}
 const localDownloads=initLocalHistory();
 const liveUI=initLiveRecordings();
@@ -2158,12 +2363,15 @@ const space=initBiliSpace({openWorks:openSpaceWorks,openManager(recordings){
 }});
 const searches=initSearches();
 showPreferences();
+showStorageWarning();
+const diagnostics=initDiagnostics();
 const settings=initSettings();
 initBandwidth();
 const receiveUninstall=initUninstall();
 initUpdates();
 bridge.addEventListener('message',e=>receive(e.data));
 post('ready',{closeAction:prefs.closeAction});
+post('playerInfo');
 post('douyinSession',{enabled:prefs.douyinAccess});
 syncBiliSession();
 syncTheme();

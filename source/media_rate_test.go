@@ -5,57 +5,112 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestBandwidthFixedSharesAcrossSlotsAndFragments(t *testing.T) {
-	p, b := parallelFixture(t)
-	pool := newSlots(8)
-	pool.configure(2, 1024)
-	first, second, queued := pool.reserve("a"), pool.reserve("b"), pool.reserve("c")
-	if first.rateBytes+second.rateBytes != 1024*1024 || queued.granted {
-		t.Fatal("wrong bandwidth budget")
-	}
-	pool.configure(1, 256)
-	first.release()
-	if queued.granted || second.rateBytes != 512*1024 {
-		t.Fatal("reconfigured a live transfer")
-	}
-	second.release()
-	if queued.rateBytes != 256*1024 {
-		t.Fatal("did not capture new limit on grant")
-	}
-	b.rateBytes = queued.rateBytes
-	args := downloadBase(p, b, 0)
-	arg := func(key string) string {
-		i := slices.Index(args, key)
-		if i < 0 || i == len(args)-1 {
-			return ""
+func TestBandwidthServesOnlyReadersAndRebalancesInFlight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := newSlots(8)
+		pool.configure(4, 64)
+		// One idle, two competing, then one remaining. Rates cover every batch.
+		a, b, c := pool.reserve("a"), pool.reserve("b"), pool.reserve("c")
+		defer a.release()
+		defer b.release()
+		defer c.release()
+		start := time.Now()
+		completed := make(chan time.Duration, 2)
+		for _, n := range []int{16 << 10, 48 << 10} {
+			go func() {
+				ctx := context.WithValue(t.Context(), mediaRateKey{}, &pool.bandwidth)
+				data, err := io.ReadAll(pacedMedia(ctx, bytes.NewReader(make([]byte, n))))
+				if err != nil || len(data) != n {
+					t.Errorf("read %d/%d %v", len(data), n, err)
+				}
+				completed <- time.Since(start)
+			}()
 		}
-		return args[i+1]
-	}
-	if arg("--limit-rate") != "262144" || arg("--concurrent-fragments") != "1" {
-		t.Fatal("fragment workers could exceed the limit")
-	}
-	pool.configure(3, -1)
-	pool.configure(4, 1048577)
-	if pool.limit != 1 || pool.rateBytes != 262144 {
-		t.Fatal("accepted invalid rates")
-	}
-	queued.release()
-	pool.configure(2, 0)
-	unrestricted := pool.reserve("d")
-	b.rateBytes = unrestricted.rateBytes
-	if b.rateBytes != 0 || slices.Contains(downloadBase(p, b, 0), "--limit-rate") {
-		t.Fatal("could not disable rate cap")
-	}
-	unrestricted.release()
+		if took := <-completed; took < 420*time.Millisecond || took > 580*time.Millisecond {
+			t.Errorf("unfair initial split: %v", took)
+		}
+		if took := <-completed; took < 990*time.Millisecond || took > 1050*time.Millisecond {
+			t.Fatalf("idle slots reserved bandwidth or exceeded cap: %v", took)
+		}
+	})
+}
+
+func TestBandwidthChangeRepricesPendingBlocksAndWakesWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := newSlots(3)
+		pool.configure(3, 1)
+		start := time.Now()
+		done := make(chan error, 2)
+		go func() { done <- pool.bandwidth.wait(t.Context(), 2048) }()
+		synctest.Wait()
+		time.Sleep(time.Second)
+		pool.configure(2, 4)
+		pool.configure(3, -1)
+		pool.configure(3, 1048577)
+		if err := <-done; err != nil || time.Since(start) < 1240*time.Millisecond || time.Since(start) > 1280*time.Millisecond {
+			t.Fatalf("in-flight: %v %v", time.Since(start), err)
+		}
+		for range 2 {
+			go func() { done <- pool.bandwidth.wait(t.Context(), 1<<20) }()
+		}
+		synctest.Wait()
+		pool.configure(2, 0)
+		start = time.Now()
+		for range 2 {
+			if err := <-done; err != nil || time.Since(start) != 0 {
+				t.Fatal("limit removal stalled", err)
+			}
+		}
+	})
+}
+
+func TestLowerRateWhileLargeBlockIsWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var budget mediaBudget
+		budget.configure(64 << 10)
+		done := make(chan error, 1)
+		start := time.Now()
+		go func() { done <- budget.wait(t.Context(), 64<<10) }()
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		budget.configure(16 << 10)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed < 2450*time.Millisecond || elapsed > 2650*time.Millisecond {
+			t.Fatalf("lowered cap did not take effect in flight: %v", elapsed)
+		}
+	})
+}
+
+func TestBandwidthCancelHeadDoesNotDelayOtherBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var budget mediaBudget
+		budget.configure(1024)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- budget.wait(ctx, 1<<20) }()
+		synctest.Wait()
+		cancel()
+		if !errors.Is(<-done, context.Canceled) {
+			t.Fatal("cancel")
+		}
+		start := time.Now()
+		if err := budget.wait(t.Context(), 256); err != nil || time.Since(start) > 270*time.Millisecond {
+			t.Fatal("inherited cancelled transfer's debt", err)
+		}
+	})
 }
 
 func TestDirectBandwidthPacingAndCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), mediaRateKey{}, int64(12800)))
+	var budget mediaBudget
+	budget.configure(12800)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), mediaRateKey{}, &budget))
 	defer cancel()
 	raw := bytes.Repeat([]byte("x"), 6400)
 	start := time.Now()

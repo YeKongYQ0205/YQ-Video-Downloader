@@ -123,28 +123,31 @@ Source: "{#Payload}\licenses\x-sys-LICENSE.txt"; DestDir: "{app}\licenses"; Flag
 Source: "{#Payload}\licenses\yt-dlp-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{#MenuDir}\{#Title}"; Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"
-Name: "{#MenuDir}\卸载 {#Title}"; Filename: "{uninstallexe}"; WorkingDir: "{app}"
-Name: "{#DesktopDir}\{#Title}"; Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanCreateDesktopLink
+Name: "{#MenuDir}\{#Title}"; Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Check: CanWriteLink(0)
+Name: "{#MenuDir}\卸载 {#Title}"; Filename: "{uninstallexe}"; WorkingDir: "{app}"; Check: CanWriteLink(1)
+Name: "{#DesktopDir}\{#Title}"; Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanWriteLink(2)
 
 [Run]
-Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Description: "启动 {#Title}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#ExeName}"; WorkingDir: "{app}"; Description: "启动 {#Title}"; Flags: nowait postinstall skipifsilent; Check: CanLaunch
 
 [Code]
+var
+  MigrationFailed: Boolean;
+
 #include "wizard.iss"
 #include "uninstall.iss"
-
-function CanCreateDesktopLink(): Boolean;
-begin
-  Result := not FileExists(ExpandConstant('{#DesktopDir}\{#Title}.lnk'));
-end;
+#include "migration.iss"
 
 function FolderHasContents(const Dir: String): Boolean;
 var
   Found: TFindRec;
 begin
   Result := False;
-  if not FindFirst(AddBackslash(Dir) + '*', Found) then Exit;
+  if not FindFirst(AddBackslash(Dir) + '*', Found) then
+  begin
+    Result := DirExists(Dir);
+    Exit;
+  end;
   try
     repeat
       if (Found.Name <> '.') and (Found.Name <> '..') then
@@ -156,26 +159,6 @@ begin
   finally
     FindClose(Found);
   end;
-end;
-
-// Never run a registry command. Only accept the known, local uninstaller
-// inside this product's registered directory, and never run it elevated.
-function PreviousUninstaller(const Dir: String): String;
-var
-  Location, Command, Exe: String;
-begin
-  Result := '';
-  if IsAdmin or (Copy(Dir, 2, 2) <> ':\') or not PathSame(Dir, ExpandFileName(Dir)) then Exit;
-#ifdef TestRoot
-  if not PathStartsWith(Dir, AddBackslash(ExpandConstant('{#TestRoot}')), True) then Exit;
-#endif
-  Exe := AddBackslash(Dir) + 'maintenance\unins000.exe';
-  if RegQueryStringValue(HKCU, '{#UninstallKey}', 'InstallLocation', Location) and
-    PathSame(Dir, RemoveBackslashUnlessRoot(Location)) and
-    RegQueryStringValue(HKCU, '{#UninstallKey}', 'UninstallString', Command) and
-    PathSame(Exe, RemoveQuotes(Command)) and FileExists(Exe) and
-    FileExists(ChangeFileExt(Exe, '.dat')) and FileExists(AddBackslash(Dir) + '{#ExeName}') then
-    Result := Exe;
 end;
 
 function PreviousDirectory(): String;
@@ -200,15 +183,25 @@ begin
   end;
 #endif
   Previous := PreviousDirectory();
+  if not CanAsk and (MoveSource <> '') and
+    (not PathSame(Previous, MoveSource) or not PathSame(RemoveBackslashUnlessRoot(Dir), MoveTarget)) then
+  begin
+    Result := '安装位置已变更，请返回并重新确认。';
+    Exit;
+  end;
   if (Previous = '') or not PathSame(Previous, RemoveBackslashUnlessRoot(Dir)) then
   begin
     if FileExists(Dir) or FolderHasContents(Dir) then
       Result := '此位置已有文件，请选择空文件夹。'
     else if (Previous <> '') and PathStartsWith(AddBackslash(Dir), AddBackslash(Previous), True) then
       Result := '请选择原安装目录以外的文件夹。'
-    else if (Previous <> '') and (not CanAsk or WizardSilent or (PreviousUninstaller(Previous) = '')) then
-      Result := '更换安装位置前，请先卸载旧版。';
+    else if (Previous <> '') and (WizardSilent or IsAdmin or (not CanAsk and (MoveSource = ''))) then
+      Result := '请以普通用户身份打开安装向导，确认更换安装位置。';
     if (Result <> '') or (Previous = '') then Exit;
+  end else if (FileExists(Dir) or FolderHasContents(Dir)) and not KnownInstallation(Previous) then
+  begin
+    Result := '此位置已有文件，无法确认是原安装目录。请选择其他空文件夹，原文件会保留。';
+    Exit;
   end;
   ExePath := AddBackslash(Previous) + '{#ExeName}';
   if FileExists(ExePath) then
@@ -222,17 +215,13 @@ begin
   end;
 end;
 
-// Do this while the location page can still reject the operation. A failure
-// inside a [Files] or [Icons] callback does not reliably abort Setup.
+// Check for locks while the user can still retry from the directory page.
+// Neither this step nor PrepareToInstall removes any part of the old install.
 function ChangeLocation(const Previous, Dir: String): String;
 var
-  Uninstaller, Probe: String;
+  Probe: String;
   FreeBytes, TotalBytes: Int64;
-  Code: Integer;
 begin
-  Result := '无法确认原安装位置，请先卸载旧版。';
-  Uninstaller := PreviousUninstaller(Previous);
-  if WizardSilent or (Uninstaller = '') then Exit;
   Result := '无法写入此位置，请选择其他文件夹。';
   if not DirExists(Dir) and not ForceDirectories(Dir) then Exit;
   if not GetSpaceOnDisk64(Dir, FreeBytes, TotalBytes) then Exit;
@@ -244,30 +233,35 @@ begin
   Probe := GenerateUniqueName(Dir, '.tmp');
   if not SaveStringToFile(Probe, 'YQ', False) then Exit;
   if not DeleteFile(Probe) or FolderHasContents(Dir) then Exit;
-  Result := '无法移除旧版，请关闭占用安装文件的程序后重试。';
-  WizardForm.Enabled := False;
-  try
-    if not Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /YQMIGRATE=1 /YQCLEARLOGINS=0', ExpandConstant('{tmp}'),
-      SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then Exit;
-  finally
-    WizardForm.Enabled := True;
+  if RetirePrevious and not ReadPreviousFiles(Previous) then
+  begin
+    Result := '无法读取旧版文件，请关闭占用安装文件的程序后重试。';
+    Exit;
   end;
-  if not RegKeyExists(HKCU, '{#UninstallKey}') and
-    not FileExists(AddBackslash(Previous) + '{#ExeName}') then Result := '';
+  MoveSource := Previous;
+  MoveTarget := RemoveBackslashUnlessRoot(Dir);
+  Result := '';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  Error, Previous: String;
+  Error, Previous, Prompt: String;
 begin
   Result := True;
   if CurPageID <> wpSelectDir then Exit;
+  MoveSource := '';
+  MoveTarget := '';
+  RetirePrevious := False;
   Error := CheckDestination(WizardDirValue, True);
   Previous := PreviousDirectory();
   if (Error = '') and (Previous <> '') and not PathSame(Previous, RemoveBackslashUnlessRoot(WizardDirValue)) then
   begin
-    Result := SuppressibleMsgBox('要更换安装位置吗？' + #13#10#13#10 +
-      '只移动程序，保留下载文件、未完成的任务和所有个人数据。' + #13#10 +
+    RetirePrevious := KnownInstallation(Previous);
+    if RetirePrevious then
+      Prompt := '只移动程序，保留下载文件、未完成的任务和所有个人数据。'
+    else
+      Prompt := '无法确认旧版文件，将在新位置安装并保留原目录中的全部文件。';
+    Result := SuppressibleMsgBox('要更换安装位置吗？' + #13#10#13#10 + Prompt + #13#10 +
       MinimizePathName(Previous, WizardForm.Font, ScaleX(320)),
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
     if not Result then Exit;
@@ -284,4 +278,6 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := CheckDestination(ExpandConstant('{app}'), False);
+  if (Result = '') and (MoveSource <> '') and not SavePreviousState() then
+    Result := '无法备份原安装信息，请检查原目录和快捷方式后重试。';
 end;

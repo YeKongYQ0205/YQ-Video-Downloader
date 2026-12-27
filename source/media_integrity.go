@@ -15,6 +15,13 @@ import (
 )
 
 var errMediaInvalid = errors.New("文件不完整或未检测到有效的媒体轨道，未保存为成品。请重试或更换画质。")
+var errMediaProbe = errors.New("媒体检查工具无法启动，请检查安装目录中的 FFprobe 后重试。")
+var errMediaRead = errors.New("暂时无法读取或核对媒体，请检查文件权限和磁盘后重试。")
+var errMediaTimeout = errors.New("媒体检查超时，已保留原文件，请重试。")
+
+func mediaProbeError(err error) bool {
+	return errors.Is(err, errMediaProbe) || errors.Is(err, errMediaRead) || errors.Is(err, errMediaTimeout)
+}
 
 type sampledTrack struct {
 	Index                   int
@@ -25,14 +32,16 @@ type sampledTrack struct {
 	Frames                  string `json:"nb_read_frames"`
 	Width, Height, Channels int
 	Duration                string
+	Start                   string `json:"start_time"`
 	Disposition             struct {
 		Picture int `json:"attached_pic"`
 	}
 }
 
 type mediaSample struct {
-	Streams []sampledTrack
-	Format  struct{ Duration string }
+	Streams  []sampledTrack
+	Format   struct{ Duration string }
+	probeErr error
 }
 
 // Even a short packet sample can include large stream tags. Bound the
@@ -53,8 +62,21 @@ func readMediaSample(cmd *exec.Cmd) mediaSample {
 	var out probeReport
 	cmd.Stdout = &out
 	var result mediaSample
-	if cmd.Run() != nil || json.Unmarshal(out, &result) != nil {
-		return mediaSample{}
+	if err := cmd.Run(); err != nil {
+		if cmd.Process == nil {
+			return mediaSample{probeErr: errMediaProbe}
+		}
+		// FFprobe 的 -show_error 明确报告 AVERROR_INVALIDDATA 时才判为坏文件。
+		// 进程异常退出、读盘失败和报告超过上限都不能证明媒体损坏。
+		const invalidData = -1094995529
+		var failure struct{ Error struct{ Code int } }
+		if json.Unmarshal(out, &failure) == nil && failure.Error.Code == invalidData {
+			return mediaSample{probeErr: errMediaInvalid}
+		}
+		return mediaSample{probeErr: errMediaRead}
+	}
+	if json.Unmarshal(out, &result) != nil {
+		return mediaSample{probeErr: errMediaRead}
 	}
 	return result
 }
@@ -64,18 +86,30 @@ func readMediaSample(cmd *exec.Cmd) mediaSample {
 func sampleMedia(ctx context.Context, p locations, path, demuxer string) mediaSample {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if demuxer == "" || demuxer == "mov" && !completeMovie(ctx, path) {
-		return mediaSample{}
+	if demuxer == "" {
+		return mediaSample{probeErr: errMediaRead}
+	}
+	if demuxer == "mov" {
+		if err := checkMovie(ctx, path); err != nil {
+			return mediaSample{probeErr: err}
+		}
 	}
 	read := func(index int) mediaSample {
 		args := []string{"-v", "error", "-protocol_whitelist", "file", "-f", demuxer, "-threads", "2"}
 		if index >= 0 {
 			args = append(args, "-select_streams", strconv.Itoa(index))
 		}
-		args = append(args, "-read_intervals", "%+#96", "-count_frames", "-show_entries",
-			"stream=index,codec_type,codec_name,width,height,channels,duration,nb_read_frames,bit_rate:stream_tags=language:stream_disposition=attached_pic:format=duration",
+		args = append(args, "-read_intervals", "%+#96", "-count_frames", "-show_error", "-show_entries",
+			"stream=index,codec_type,codec_name,width,height,channels,duration,start_time,nb_read_frames,bit_rate:stream_tags=language:stream_disposition=attached_pic:format=duration",
 			"-of", "json", path)
-		return readMediaSample(dyTool(ctx, p, "ffprobe", args...))
+		result := readMediaSample(dyTool(ctx, p, "ffprobe", args...))
+		if err := ctx.Err(); err != nil {
+			if err == context.DeadlineExceeded {
+				err = errMediaTimeout
+			}
+			return mediaSample{probeErr: err}
+		}
+		return result
 	}
 	sample := read(-1)
 	// A long audio lead-in or delayed soundtrack can fill the initial
@@ -94,9 +128,12 @@ func sampleMedia(ctx context.Context, p locations, path, demuxer string) mediaSa
 				missing = i
 			}
 		}
-		if missing >= 0 && ctx.Err() == nil {
+		if missing >= 0 {
 			target := &sample.Streams[missing]
 			extra := read(target.Index)
+			if extra.probeErr != nil {
+				return extra
+			}
 			if len(extra.Streams) == 1 && extra.Streams[0].Index == target.Index && extra.Streams[0].Type == kind {
 				*target = extra.Streams[0]
 			}
@@ -124,8 +161,21 @@ func matchesDuration(raw string, expectedMillis int64) bool {
 	if err != nil || !(sec > 0) || math.IsInf(sec, 0) {
 		return false
 	}
+	return durationClose(sec, expectedMillis)
+}
+
+func durationClose(sec float64, expectedMillis int64) bool {
 	expected := float64(expectedMillis) / 1000
 	return expected == 0 || math.Abs(sec-expected) <= max(0.5, min(2, expected*0.015))
+}
+
+// 延后开始的音轨按实际结束位置核对原片，导出时仍按音轨自身时长核对。
+func (s sampledTrack) matchesTimeline(expectedMillis int64) bool {
+	if s.Duration == "" || s.Duration == "N/A" || matchesDuration(s.Duration, expectedMillis) {
+		return true
+	}
+	start, duration := exportMS(s.Start), exportMS(s.Duration)
+	return s.Type == "audio" && start > 0 && duration > 0 && durationClose(float64(start+duration)/1000, expectedMillis)
 }
 
 // The container may report the longer of two merged tracks. Check each
@@ -138,7 +188,7 @@ func (sample mediaSample) matchesPlayback(expectedMillis int64, wantAudio bool) 
 		if track.Disposition.Picture != 0 || track.Type != "video" && !(wantAudio && track.Type == "audio") {
 			continue
 		}
-		if track.Duration != "" && track.Duration != "N/A" && !matchesDuration(track.Duration, expectedMillis) {
+		if !track.matchesTimeline(expectedMillis) {
 			return false
 		}
 	}
@@ -149,29 +199,46 @@ func (sample mediaSample) matchesPlayback(expectedMillis int64, wantAudio bool) 
 // end of a transfer is truncated. Check top-level boundaries without reading
 // the payload. Fragmented MP4 can contain many moof/mdat pairs.
 func completeMovie(ctx context.Context, path string) bool {
+	return checkMovie(ctx, path) == nil
+}
+
+func checkMovie(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return errMediaRead
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return false
+		return errMediaRead
 	}
-	return completeMediaBoxes(ctx, f, info.Size(), false)
+	return checkMediaBoxes(ctx, f, info.Size(), false)
 }
 
 // MP4 and AVIF share top-level box sizes. Only a still AVIF may use a
 // nonempty meta box instead of moov. Pictures already have a byte limit.
 func completeMediaBoxes(ctx context.Context, f *os.File, end int64, avif bool) bool {
+	return checkMediaBoxes(ctx, f, end, avif) == nil
+}
+
+func checkMediaBoxes(ctx context.Context, f *os.File, end int64, avif bool) error {
 	var header [16]byte
 	var metadata, media bool
 	for pos, boxes := int64(0), 0; pos < end; boxes++ {
-		if ctx.Err() != nil || !avif && boxes >= 1_000_000 {
-			return false
+		if ctx.Err() != nil {
+			if ctx.Err() == context.DeadlineExceeded {
+				return errMediaTimeout
+			}
+			return ctx.Err()
+		}
+		if !avif && boxes >= 1_000_000 {
+			return errMediaRead
+		}
+		if end-pos < 8 {
+			return errMediaInvalid
 		}
 		if _, err := f.ReadAt(header[:8], pos); err != nil {
-			return false
+			return errMediaRead
 		}
 		left := uint64(end - pos)
 		size, minimum := uint64(binary.BigEndian.Uint32(header[:4])), uint64(8)
@@ -179,13 +246,16 @@ func completeMediaBoxes(ctx context.Context, f *os.File, end int64, avif bool) b
 		case 0: // Final box extending to EOF.
 			size = left
 		case 1:
+			if end-pos < 16 {
+				return errMediaInvalid
+			}
 			if _, err := f.ReadAt(header[8:], pos+8); err != nil {
-				return false
+				return errMediaRead
 			}
 			size, minimum = binary.BigEndian.Uint64(header[8:]), 16
 		}
 		if size < minimum || size > left {
-			return false
+			return errMediaInvalid
 		}
 		switch string(header[4:8]) {
 		case "meta":
@@ -197,7 +267,10 @@ func completeMediaBoxes(ctx context.Context, f *os.File, end int64, avif bool) b
 		}
 		pos += int64(size)
 	}
-	return metadata && media
+	if !metadata || !media {
+		return errMediaInvalid
+	}
+	return nil
 }
 
 // Only quarantine this task's failed staging file. Leaving it at its

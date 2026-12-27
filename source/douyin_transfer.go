@@ -48,6 +48,7 @@ func dyFetch(ctx context.Context, rt http.RoundTripper, s dyPiece, path string, 
 		req.Header.Set("Referer", "https://www.douyin.com/")
 		return nil
 	}}
+	var lost bool
 	for _, src := range dySources(s.urls) {
 		// 有些线路会主动缩短开放区间。只有完整收齐当前区间才继续请求下一段，
 		// 保留本轮确认的总长度，并限制异常服务器连续返回极小区间的次数。
@@ -55,14 +56,19 @@ func dyFetch(ctx context.Context, rt http.RoundTripper, s dyPiece, path string, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			err := dyFetchURL(ctx, client, src, &s.size, path, progress)
+			route, watch := watchConnection(ctx)
+			err := dyFetchURL(route, client, src, &s.size, path, progress)
 			if err == dyNetwork {
+				lost = watch.lost()
 				break
 			}
 			if err != dyMoreRanges {
 				return err
 			}
 		}
+	}
+	if lost {
+		noteConnection(ctx, issueNetwork)
 	}
 	return dyNetwork
 }
@@ -129,6 +135,10 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		noteConnection(ctx, err)
+		if ctx.Err() != nil {
+			noteConnection(ctx, issueTimeout)
+		}
 		return dyNetwork
 	}
 	defer resp.Body.Close()
@@ -180,11 +190,15 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 	default:
 		return dyNetwork
 	}
-	input := bufio.NewReaderSize(pacedMedia(ctx, resp.Body), 128<<10)
+	// Idle time is measured at the socket, excluding a deliberate wait for bandwidth.
+	timer.Stop()
+	body := &mediaIdleReader{resp.Body, timer, timeout}
+	input := bufio.NewReaderSize(pacedMedia(ctx, body), 128<<10)
 	flags := os.O_WRONLY | os.O_APPEND
 	if offset == 0 {
 		head, err := input.Peek(12)
 		if err != nil || !dyMP4(head) {
+			noteConnection(ctx, err)
 			return dyNetwork
 		}
 		flags = os.O_WRONLY | os.O_CREATE
@@ -221,10 +235,10 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 	for {
 		n, readErr := input.Read(buf)
 		if ctx.Err() != nil {
+			noteConnection(ctx, issueTimeout)
 			return dyNetwork
 		}
 		if n > 0 {
-			timer.Reset(timeout)
 			offset += int64(n)
 			if offset > dyMaxBytes || end > 0 && offset > end {
 				return dyNetwork
@@ -237,6 +251,7 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 					_, readErr = input.Peek(1)
 				}
 				if readErr != io.EOF {
+					noteConnection(ctx, readErr)
 					return dyNetwork
 				}
 			}
@@ -247,6 +262,10 @@ func dyFetchURL(ctx context.Context, client *http.Client, src string, size *int6
 		}
 		if readErr != nil {
 			if readErr != io.EOF || offset == 0 || end > 0 && offset != end {
+				if readErr == io.EOF && offset < end {
+					readErr = io.ErrUnexpectedEOF
+				}
+				noteConnection(ctx, readErr)
 				return dyNetwork
 			}
 			if offset < restart {
@@ -287,7 +306,14 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		v.Message = err.Error()
+		var path *os.PathError
+		var link *os.LinkError
+		switch {
+		case errors.As(err, &path), errors.As(err, &link):
+			v.storageFailure(err)
+		default:
+			v.Message = err.Error()
+		}
 		return err
 	}
 	v.Total = 1
@@ -299,6 +325,7 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 	}
 	plan, msg := douyinPrepare(ctx, t, i)
 	if msg != "" {
+		noteConnection(ctx, plan.issue)
 		if plan.temporary {
 			v.Message = msg
 			return errTemporaryDownload
@@ -327,8 +354,8 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 	if track.Split {
 		parts = append(parts, dyPiece{track.Audio.Size, track.Audio.FileID, track.Audio.URLs})
 	}
-	if t.rateBytes > 0 {
-		ctx = context.WithValue(ctx, mediaRateKey{}, t.rateBytes)
+	if t.pool != nil {
+		ctx = context.WithValue(ctx, mediaRateKey{}, &t.pool.bandwidth)
 	}
 	var paths []string
 	for j, part := range parts {
@@ -361,7 +388,10 @@ func douyinAttempt(ctx context.Context, p locations, t task, i int, v *view, rep
 			return fail(err)
 		}
 		// 在合并或提取音频前单独检查源轨道，坏轨不能拖累已收齐的配对轨道。
-		if !completeMovie(ctx, path) {
+		if err := checkMovie(ctx, path); err != nil {
+			if err != errMediaInvalid {
+				return fail(err)
+			}
 			if isolateInvalidMedia(ctx, path) != nil {
 				return fail(dyStorage)
 			}

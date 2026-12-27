@@ -70,9 +70,9 @@ namespace YQDesktop
                 CancelUninstall("确认已失效，请重新开始卸载。");
                 return;
             }
-            if (!Visible || busy || liveBusy || SearchBusy || picking || updateOperation != null || exitConfirmed)
+            if (!Visible || busy || liveBusy || HistoryWriting || SearchBusy || picking || updateOperation != null || exitConfirmed)
             {
-                CancelUninstall(SearchBusy ? "请等待检索和结果保存完成后再卸载。" : "请先暂停下载，并等待当前操作完成。");
+                CancelUninstall(HistoryWriting ? HistoryWait : SearchBusy ? "请等待检索和结果保存完成后再卸载。" : "请先暂停下载，并等待当前操作完成。");
                 return;
             }
             string exe = RegisteredUninstaller();
@@ -158,9 +158,9 @@ namespace YQDesktop
                     return true;
                 case "installUpdate":
                     if (!data.TryGetValue("confirmed",out value) || !object.Equals(true,value)) return true;
-                    if (busy || liveBusy || SearchBusy || picking || updateOperation != null || exitConfirmed)
+                    if (busy || liveBusy || HistoryWriting || SearchBusy || picking || updateOperation != null || exitConfirmed)
                     {
-                        MaintenanceWarning(SearchBusy ? "请等待检索和结果保存完成后再安装更新。" : "请先暂停下载或等待当前操作完成。");
+                        MaintenanceWarning(HistoryWriting ? HistoryWait : SearchBusy ? "请等待检索和结果保存完成后再安装更新。" : "请先暂停下载或等待当前操作完成。");
                         return true;
                     }
                     ReleaseInfo version = available;
@@ -193,7 +193,9 @@ namespace YQDesktop
                             if (!closing && updateOperation == operation) Send(new { status="update",phase="downloading",bytes });
                         });
                         var directory = Path.Combine(Path.GetTempPath(), "YQVideoDownloader", "Updates", available.Version.ToString());
-                        package = await releases.Download(available, directory, progress, operation.Token);
+                        var verified = await releases.Download(available, directory, progress, operation.Token);
+                        operation.Token.ThrowIfCancellationRequested();
+                        package = verified;
                         if (!closing) Send(new { status="update",phase="ready" });
                         return;
                     }

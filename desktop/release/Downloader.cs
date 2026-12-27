@@ -305,7 +305,9 @@ namespace YQDesktop
                     else
                     {
                         var progress=new Progress<long>(n=>{if (operation==cancel) ProgressChanged(n);});
-                        package=await client.Download(release,folder,progress,cancel.Token);
+                        var verified=await client.Download(release,folder,progress,cancel.Token);
+                        cancel.Token.ThrowIfCancellationRequested();
+                        package=verified;
                         bytes=release.Size;
                         state.ForeColor=good;
                         state.Text="安装包已通过校验";

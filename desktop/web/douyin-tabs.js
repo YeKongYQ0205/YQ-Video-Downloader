@@ -44,8 +44,8 @@ function initDouyinTabs() {
     for(const id of ['dyWebBasket','homeBasket']) $(id).setAttribute('aria-label','暂存篮，'+count+' 部作品');
     if (!active || !message) return;
     notify(message);
+    clearAdded();
     if (added) {
-      clearTimeout(addTimer);
       $('dyWebAdd').classList.add('added');
       button($('dyWebAdd'),'已加入','check');
       addTimer=setTimeout(clearAdded,1800);
@@ -170,6 +170,12 @@ function initDouyinTabs() {
   function receive(s) {
     if (s.status==='douyinPageClosed') {reset();return true;}
     if (s.status==='douyinParked') {parked(s);return true;}
+    if (s.status==='douyinParkFailed') {
+      if (!leaving) return true;
+      leaving=returnHome=false;
+      notify('返回首页失败，请重试或关闭抖音网页。');
+      return true;
+    }
     if (s.status==='douyinPageState') {
       if(!exists)return true;
       state=s;
@@ -199,5 +205,5 @@ function initDouyinTabs() {
     $(id).onclick=()=>{if(active&&!opening&&!leaving){notify('');command(action);}};
   }
   image.onerror=()=>{image.hidden=true;};
-  return {open,park,reset,receive,basket,controls,readList:()=>command('library'),stopList:()=>command('stopLibrary'),get active(){return active;},get exists(){return exists;}};
+  return {open,park,reset,receive,basket,controls,readList:(action='library')=>command(action),stopList:()=>command('stopLibrary'),get active(){return active;},get exists(){return exists;}};
 }

@@ -1,12 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -18,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -37,21 +37,73 @@ type attachmentSource struct {
 	tracks  []attachmentTrack
 }
 
-// 只向检索组件请求附件信息，限定原视频的条目。媒体地址不写入命令行或任务记录。
-func (s *attachmentSource) generic(ctx context.Context, p locations, target videoTarget, wantSubs bool) string {
-	const failure = "未能读取此视频的附件信息。"
-	fields := "%(.{playlist_index,thumbnail})j"
-	if wantSubs {
-		fields = "%(.{playlist_index,thumbnail,subtitles,automatic_captions})j"
+type genericAttachmentMeta struct {
+	Index     int `json:"playlist_index"`
+	Thumbnail string
+	Subtitles map[string][]attachmentTrack
+	Automatic map[string][]attachmentTrack `json:"automatic_captions"`
+	Chapters  json.RawMessage
+}
+
+type attachmentCacheKey struct{}
+
+type genericAttachmentCache struct {
+	once                  sync.Once
+	target                videoTarget
+	cover, subs, chapters bool
+	meta                  *genericAttachmentMeta
+}
+
+// 缓存仅在当前作品的本轮附件处理中有效，独立文件和封装素材共享同一次探测。
+func withAttachmentCache(ctx context.Context, needed []string) context.Context {
+	cache := &genericAttachmentCache{
+		cover:    slices.Contains(needed, "cover"),
+		subs:     slices.ContainsFunc(needed, func(k string) bool { return subtitleLabels[k] != "" }),
+		chapters: slices.Contains(needed, "chapters"),
 	}
+	return context.WithValue(withBiliAttachmentCache(ctx), attachmentCacheKey{}, cache)
+}
+
+func genericAttachmentInfo(ctx context.Context, p locations, target videoTarget, cover, subs, chapters bool) *genericAttachmentMeta {
+	if ctx.Err() != nil {
+		return nil
+	}
+	cache, ok := ctx.Value(attachmentCacheKey{}).(*genericAttachmentCache)
+	if ok && (!cover || cache.cover) && (!subs || cache.subs) && (!chapters || cache.chapters) {
+		cache.once.Do(func() {
+			cache.target = target
+			cache.meta = probeGenericAttachments(ctx, p, target, cache.cover, cache.subs, cache.chapters)
+		})
+		if cache.target == target {
+			return cache.meta
+		}
+	}
+	return probeGenericAttachments(ctx, p, target, cover, subs, chapters)
+}
+
+// 只向检索组件请求附件信息，限定原视频的条目。媒体地址不写入命令行或任务记录。
+func probeGenericAttachments(ctx context.Context, p locations, target videoTarget, cover, subs, chapters bool) *genericAttachmentMeta {
+	fields := "%(.{playlist_index"
+	if cover {
+		fields += ",thumbnail"
+	}
+	if subs {
+		fields += ",subtitles,automatic_captions"
+	}
+	if chapters {
+		fields += ",chapters"
+	}
+	fields += "})j"
 	args := append(probeArgs(ctx, fields, false), "--color", "never", "--no-warnings")
 	cmd := downloader(p, append(args, entryArgs(target.index)...))
 	cmd.Stdin = strings.NewReader(target.url + "\n")
+	var failureLine extractorFailure
+	cmd.Stderr = &failureLine
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	out, stop, err := p.startDownloader(ctx, cmd, false)
 	if err != nil {
-		return failure
+		return nil
 	}
 	defer stop()
 	data, err := io.ReadAll(io.LimitReader(out, attachmentMetaLimit+1))
@@ -59,20 +111,26 @@ func (s *attachmentSource) generic(ctx context.Context, p locations, target vide
 		stop()
 	}
 	if cmd.Wait() != nil || err != nil || len(data) > attachmentMetaLimit || ctx.Err() != nil {
-		return failure
+		failureLine.observe(ctx)
+		return nil
 	}
-	var meta struct {
-		Index     int `json:"playlist_index"`
-		Thumbnail string
-		Subtitles map[string][]attachmentTrack
-		Automatic map[string][]attachmentTrack `json:"automatic_captions"`
-	}
+	var meta genericAttachmentMeta
 	if json.Unmarshal(data, &meta) != nil || (target.index > 0 && meta.Index != target.index) {
-		return failure
+		return nil
+	}
+	return &meta
+}
+
+func (s *attachmentSource) generic(ctx context.Context, p locations, target videoTarget, cover, subs bool) string {
+	meta := genericAttachmentInfo(ctx, p, target, cover, subs, false)
+	if meta == nil {
+		return "未能读取此视频的附件信息。"
 	}
 	s.cover = meta.Thumbnail
-	s.addTracks(meta.Subtitles, false)
-	s.addTracks(meta.Automatic, true)
+	if subs {
+		s.addTracks(meta.Subtitles, false)
+		s.addTracks(meta.Automatic, true)
+	}
 	return ""
 }
 
@@ -98,10 +156,13 @@ func (s *attachmentSource) inspect(ctx context.Context, p locations, target vide
 		if slices.Contains(wanted, "cover") || slices.Contains(wanted, "caption") {
 			var plan douyinPlan
 			plan, msg = dyResolveWork(ctx, kind, id, "best", "", false, "", "")
+			if msg != "" {
+				noteConnection(ctx, plan.issue)
+			}
 			s.cover, s.caption = plan.cover, plan.caption
 		}
 	} else {
-		msg = s.generic(ctx, p, target, wantSubs)
+		msg = s.generic(ctx, p, target, slices.Contains(wanted, "cover"), wantSubs)
 	}
 	return msg
 }
@@ -202,13 +263,19 @@ func (s attachmentSource) read(ctx context.Context, client *http.Client, raw str
 	s.headers(req)
 	res, err := client.Do(req)
 	if err != nil {
+		noteConnection(ctx, err)
 		return nil
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || res.ContentLength > limit || strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/html") {
+	if res.StatusCode != http.StatusOK {
+		noteConnection(ctx, httpIssue(res.StatusCode))
+		return nil
+	}
+	if res.ContentLength > limit || strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/html") {
 		return nil
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	noteConnection(ctx, err)
 	if err != nil || int64(len(data)) > limit {
 		return nil
 	}
@@ -217,28 +284,7 @@ func (s attachmentSource) read(ctx context.Context, client *http.Client, raw str
 
 // 不依赖网址后缀或服务端 Content-Type，不重新编码封面。
 func attachmentImageExt(data []byte) string {
-	if len(data) < 12 {
-		return ""
-	}
-	if len(data) >= 25 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" &&
-		int64(binary.LittleEndian.Uint32(data[4:8]))+8 == int64(len(data)) &&
-		binary.LittleEndian.Uint32(data[16:20]) > 0 && int64(binary.LittleEndian.Uint32(data[16:20])) <= int64(len(data)-20) &&
-		slices.Contains([]string{"VP8 ", "VP8L", "VP8X"}, string(data[12:16])) {
-		return "webp"
-	}
-	if len(data) >= 24 && string(data[4:8]) == "ftyp" && (string(data[8:12]) == "avif" || string(data[8:12]) == "avis") &&
-		binary.BigEndian.Uint32(data[:4]) >= 16 && int(binary.BigEndian.Uint32(data[:4])) <= len(data) && bytes.Contains(data, []byte("mdat")) {
-		return "avif"
-	}
-	if config, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && config.Width > 0 && config.Height > 0 {
-		switch format {
-		case "jpeg":
-			return "jpg"
-		case "png", "gif":
-			return format
-		}
-	}
-	return ""
+	return dyPictureFormat(bufio.NewReader(bytes.NewReader(data)))
 }
 
 const attachmentWriteFailure = "写入失败，请检查保存位置和磁盘空间。"
@@ -249,6 +295,16 @@ func attachmentDestination(ctx context.Context, p locations, t task, dir, name s
 			return "", "原成品发生变化，请重新核对文件。"
 		}
 		dir = e.dir()
+	}
+	if t.materialDir != "" && dir == t.materialDir && t.attachmentFor == nil {
+		rel, err := filepath.Rel(p.parts(), dir)
+		if err != nil || !filepath.IsLocal(rel) || filepath.Base(dir) != "materials" || p.ownedParts(t.ID) != nil || storagePath(dir) != nil || !singleFileName(name) || strings.ContainsAny(name, invalidFilename+"\x00") || ctx.Err() != nil {
+			return "", attachmentWriteFailure
+		}
+		return dir, ""
+	}
+	if t.attachmentFor == nil && t.Destination != "" && p.checkDestination(t) != nil {
+		return "", attachmentWriteFailure
 	}
 	if !p.owns(t.ID) || !filepath.IsLocal(name) || filepath.Base(name) != name ||
 		strings.ContainsAny(name, invalidFilename+"\x00") || p.prepareRoot(dir) != nil || storagePath(dir) != nil ||
@@ -271,11 +327,18 @@ func saveAttachmentIn(ctx context.Context, p locations, t task, dir, name string
 		return attachmentWriteFailure
 	}
 	defer os.Remove(f.Name())
+	defer f.Close()
 	_, err = f.Write(data)
+	if err == nil && validSidecar("cover", name) && !dyPictureComplete(ctx, f, strings.TrimPrefix(filepath.Ext(name), "."), int64(len(data))) {
+		return "图片不完整或格式不受支持，请重试。"
+	}
 	if err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err != nil || closeErr != nil || ctx.Err() != nil || storagePath(dir) != nil {
+		return attachmentWriteFailure
+	}
+	if t.Destination != "" && dir == p.out(t) && p.checkDestination(t) != nil {
 		return attachmentWriteFailure
 	}
 	return publishAttachment(ctx, f.Name(), filepath.Join(dir, name))
@@ -297,7 +360,7 @@ func fetchAttachments(ctx context.Context, p locations, t task, i int, stem stri
 		return ""
 	}
 	if i < 0 || i >= len(t.URLs) || stem == "" || stem == "." || stem == ".." || strings.ContainsAny(stem, invalidFilename+"\x00") ||
-		!filepath.IsLocal(stem+".srt") || record == nil || len(needed) > 6 ||
+		!filepath.IsLocal(stem+".srt") || record == nil || len(needed) > maxAssets ||
 		slices.ContainsFunc(needed, func(k string) bool { return attachmentLabel(k) == "" }) {
 		return "附件请求或文件名无效。"
 	}
@@ -335,6 +398,10 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 		var name, msg string
 		streamed := false
 		label := attachmentLabel(kind)
+		dir := p.itemDir(t, s.slot)
+		if t.materialDir != "" {
+			dir = t.materialDir
+		}
 		if kind == "caption" {
 			if s.site != "douyin" || strings.TrimSpace(s.caption) == "" {
 				msg = "未提供。"
@@ -348,7 +415,7 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 			if s.cover == "" {
 				msg = "未提供。"
 			} else if s.site == "douyin" {
-				name, msg = s.saveDouyinPicture(ctx, p, t, p.itemDir(t, s.slot), client, stem+".cover", []string{s.cover})
+				name, msg = s.saveDouyinPicture(ctx, p, t, dir, client, stem+".cover", []string{s.cover})
 				streamed = msg == ""
 			} else {
 				data = s.read(ctx, client, s.cover, attachmentImageLimit)
@@ -359,8 +426,35 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 				}
 			}
 		} else {
-			data, msg = s.subtitle(ctx, p, client, kind)
+			lang := kind
+			var pinned string
+			if e := t.attachmentFor; e != nil {
+				pinned = e.AutoLanguage
+			} else if t.autoLang != nil {
+				pinned = *t.autoLang
+			}
+			if kind == "auto" && pinned != "" {
+				if subtitleLabels[pinned] != "" {
+					lang = pinned
+				} else {
+					matched := s
+					matched.tracks = nil
+					for _, tr := range s.tracks {
+						if attachmentLanguage(tr.lang) == pinned {
+							matched.tracks = append(matched.tracks, tr)
+						}
+					}
+					s = matched
+				}
+			}
+			data, msg = s.subtitle(ctx, p, client, lang, t.autoLang)
+			if pinned != "" && kind == "auto" && msg == "未提供。" {
+				msg = "未找到原先选中的字幕语言，请检查来源。"
+			}
 			name = stem + "." + kind + ".srt"
+		}
+		if msg == "未提供。" && t.OutputVersion > 0 && record != nil && record(kind, "") == nil {
+			continue
 		}
 		if !streamed && ctx.Err() != nil {
 			return "附件下载已停止或超时。"
@@ -369,7 +463,7 @@ func (s attachmentSource) save(ctx context.Context, p locations, t task, stem st
 			msg = "文件名无效。"
 		}
 		if msg == "" && !streamed {
-			msg = saveAttachmentIn(ctx, p, t, p.itemDir(t, s.slot), name, data)
+			msg = saveAttachmentIn(ctx, p, t, dir, name, data)
 		}
 		if msg == "" && record(kind, name) != nil {
 			msg = "已保存，但无法写入进度。"

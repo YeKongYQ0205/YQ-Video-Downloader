@@ -1,0 +1,72 @@
+/* Keep the controls in the existing settings rail and the same scroll area. */
+#diagnosticOptions {scroll-padding-top:76px;container-type:inline-size}
+#side .rail {overflow:auto}
+#side .rail>button {flex:none}
+.diagnosticHeader {position:sticky;top:calc(-1 * clamp(16px,4vh,42px));z-index:1;background:var(--bg);
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 0 14px}
+.options .diagnosticHeader h2 {margin:0;outline-offset:4px}
+#diagnosticTitle:focus {outline:2px solid var(--accent);border-radius:3px}
+.diagnosticActions {gap:8px}
+.diagnosticActions button {padding-inline:13px}
+.checkSummary {padding:14px 18px;background:var(--surface);border:1px solid var(--edge);border-radius:10px}
+.checkSummary .row,#diagnosticTarget .row {justify-content:space-between;gap:10px;flex-wrap:wrap}
+#diagnosticTarget {padding-bottom:16px}
+#diagnosticTarget p {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#checkSummary {font-size:16px}
+#checkHint,#checkTime,.checkPrivacy,#diagnosticTarget p,.playerChoice small,#playerName {color:var(--muted);line-height:1.65}
+#checkHint {margin:4px 0 0}
+#checkTime,.playerChoice small {font-size:13px}
+#checkAttention {margin-top:8px;padding-top:6px;border-top:1px solid var(--edge)}
+#checkAttention button {display:block;text-align:left;white-space:normal;min-height:30px;height:auto;padding:4px 8px;line-height:1.55;color:var(--bad)}
+.checkGroup {margin:20px 0}
+.checkGroup h3 {font-size:14px;font-weight:600;color:var(--ink);padding:0 0 6px}
+.checkRow {display:grid;grid-template-columns:66px 1fr 56px;gap:12px;align-items:start;
+  border-top:1px solid var(--edge);padding:5px 0;min-height:48px}
+.checkState {margin-top:7px;line-height:24px;color:var(--muted);text-align:center;background:var(--control);border-radius:6px;font-size:13px}
+.checkRow[data-state=ok] .checkState {background:var(--okbg);color:var(--good)}
+.checkRow[data-state=error] .checkState {background:var(--warn);color:var(--bad)}
+.checkRow[data-state=warn] .checkState,.checkRow[data-state=busy] .checkState {background:var(--tint);color:var(--accent)}
+.checkBody {min-width:0}
+.checkRow .checkExplain {display:flex;width:100%;height:auto;min-height:38px;white-space:normal;
+  justify-content:flex-start;text-align:left;gap:6px 14px;flex-wrap:wrap;padding:5px 8px;line-height:1.5}
+.checkExplain b {font-size:14px;font-weight:500;color:var(--ink)}
+.checkExplain:disabled {opacity:1;cursor:default}
+.checkExplain:not(:disabled)::after {content:"";margin-left:auto;width:6px;height:6px;border:solid var(--muted);
+  border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-right:4px}
+.checkExplain[aria-expanded=true]::after {transform:rotate(225deg)}
+.checkBody p {padding:1px 9px 9px;line-height:1.75;color:var(--body);user-select:text}
+.checkResult {font-size:13px;color:var(--muted)}
+.checkPrivacy {padding-block:4px 16px}
+#diagnosticReport {width:min(630px,93vw);max-height:92vh}
+#diagnosticReport p,#playbackAdvice p {margin:10px 0;color:var(--body);font-size:14px}
+#reportPreview {width:100%;height:clamp(140px,45vh,500px);resize:none;background:var(--inset);color:var(--ink);
+  font:inherit;font-size:13px;line-height:1.7;border:1px solid var(--line);border-radius:8px;padding:12px;user-select:text}
+#reportOutcome:empty {display:none}
+#playbackAdvice {width:min(510px,93vw);max-height:92vh}
+#playbackInfo {white-space:pre-line;overflow:auto;line-height:1.75;user-select:text}
+.playerChoice {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center}
+.playerChoice .row {gap:12px}
+.playerChoice small {grid-column:1/-1}
+#playerName {overflow-wrap:anywhere}
+.itemProblem {display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}
+.itemProblem .itemIssue {flex:auto}
+.itemProblem .inspectIssue {flex:none;height:auto;min-height:26px;padding:1px 0;font-size:13px}
+#inspectBatch {align-self:flex-start;min-height:26px;height:auto;padding:0}
+@container(max-width:550px) {
+  .checkRow {gap:6px;grid-template-columns:58px minmax(0,1fr) 50px}
+  .checkRow .checkExplain {display:grid;grid-template-columns:minmax(0,1fr) 14px;gap:1px 4px}
+  .checkExplain::after {grid-column:2;grid-row:1}
+  .checkResult {grid-column:1}
+  .checkResult:empty {display:none}
+}
+@media(max-width:745px){
+  #side .rail {gap:4px;justify-content:space-between;padding-inline:10px}
+  #side .rail button {padding-inline:5px}
+  #side .rail button svg {display:none}
+}
+@media(max-height:530px){
+  .diagnosticHeader {position:static;padding-top:0}
+  #diagnosticOptions {scroll-padding-top:10px}
+}
+
+#scheduleHint {font-size:13px;line-height:1.55;padding:4px 0;flex:none}

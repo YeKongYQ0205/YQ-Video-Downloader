@@ -95,9 +95,23 @@ namespace YQDesktop
             }
             bool collapsed = await Script("$('side').hidden") == "true";
             if (collapsed) await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await Wait("folder available", "model.state.status==='idle' && model.state.folder && !$('choose').disabled");
-            await CheckFolderPicker();
-            await CheckFolderPicker();
+            if (phase == "first" && Environment.GetEnvironmentVariable("YQ_UI_ISOLATE_SHELL")=="1")
+            {
+                Log("SKIP native shell UI in isolated profile. Checking cancelled engine requests.");
+                for (int n=0;n<2;n++)
+                {
+                    await Script("window.beforePicker=model.home.folder");
+                    await ClickUI("#choose");
+                    await Wait("isolated folder request returned, same destination", "!model.pending && !$('choose').disabled && model.home.folder===beforePicker && !model.home.warning");
+                }
+            }
+            else
+            {
+                await CheckFolderPicker();
+                await CheckFolderPicker();
+            }
             if (phase == "folders") await CheckExplorer("#directory");
             if (collapsed) await ClickUI("#closeSide");
         }

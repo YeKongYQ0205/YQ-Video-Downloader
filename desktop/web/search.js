@@ -14,10 +14,11 @@ class SearchSession {
     this.contexts=new Map();
     this.jobs=[];
     this.rows=[];
+    this.selected=new Map();
     this.total=0;
     this.page=1;
     this.limit=20;
-    this.loaded=this.busy=this.frozen=false;
+    this.loaded=this.busy=this.frozen=this.dismissed=false;
     this.progress=this.opening=this.recent=null;
     this.listTicket=0;
   }
@@ -32,11 +33,12 @@ class SearchSession {
     return false;
   }
   forget(id) {
+    this.selected.delete(id);
     if (this.recent?.id===id) this.recent=null;
     if (this.progress?.done?.id===id)
       this.progress.done={id,phase:'expired',message:'这批结果已从本机检索记录中清理。'};
   }
-  receive(s) {
+  receive(s,catalog) {
     const request=this.requests.get(s.ticket);
     if (s.reply) {
       if (!request || request.action!==s.reply || request.data.id && s.id!==request.data.id) return null;
@@ -49,8 +51,7 @@ class SearchSession {
     this.jobs=s.searchJobs||[];
     this.frozen=!!s.searchFrozen;
     this.busy=!!(s.searchBusy || s.searchCount || this.jobs.length);
-    // Confirming exit drops all waiters together. If a save then fails and
-    // the user stays, the resume frame is the authoritative surviving queue.
+    // Keep waiting batches and their navigation context when the user stays.
     if (!s.reply && s.phase==='resumed') {
       const active=new Set(this.jobs.map(job=>job.id));
       for (const id of this.contexts.keys()) if (!active.has(id)) this.contexts.delete(id);
@@ -66,9 +67,14 @@ class SearchSession {
       this.limit=s.searchLimit||20;
       // Absence on one page does not mean deletion. Only reconcile references
       // with a complete, error-free inventory of this device's saved records.
-      if (!s.warning && this.total===this.rows.length) {
+      const inventory=s.searchIDs || (this.total===this.rows.length?this.rows.map(row=>row.id):null);
+      if (!s.warning && inventory?.length===this.total) {
+        const saved=new Set(inventory);
+        // Retention may expire a record without closing its open list.
+        if (catalog?.searchID) catalog.searchTransient=!saved.has(catalog.searchID);
+        for (const id of this.selected.keys()) if (!saved.has(id)) this.selected.delete(id);
         for (const result of [this.recent,this.progress?.done]) {
-          if (result?.phase==='saved' && !this.rows.some(row=>row.id===result.id)) this.forget(result.id);
+          if (result?.phase==='saved' && !saved.has(result.id)) this.forget(result.id);
         }
       }
     }
@@ -83,7 +89,10 @@ class SearchSession {
       if (this.progress?.id===s.id) this.progress.done=done;
       this.contexts.delete(s.id);
     } else if (s.phase==='ok' && s.reply==='searchForget') {
-      this.forget(s.id);
+      const removed=new Set(s.searchRemoved || (s.id?[s.id]:[]));
+      for (const id of removed) this.forget(id);
+      this.rows=this.rows.filter(row=>!removed.has(row.id));
+      this.total=Math.max(0,this.total-removed.size);
     }
     return request||{};
   }
@@ -107,6 +116,7 @@ function initSearches() {
   const foreground=()=>!model.side && !model.login && !space.visible && !dyTabs.active &&
     !document.querySelector('dialog[open]') && !document.hidden;
   const ready=()=>!model.pending && !state.frozen;
+  const canSelect=()=>ready() && !state.pending('searchForget');
   let rowsReady;
   const current=()=>state.jobs.find(j=>j.id===state.progress?.id);
   const terminal=()=>state.progress?.done;
@@ -129,6 +139,10 @@ function initSearches() {
     }
     if (action==='searchAdd' || action==='searchOpen') run(action,{id:'',...payload});
     else post(action,payload);
+  }
+  function saveSelection(c,confirmed=false) {
+    if (!c.searchID || c!==model.catalog || state.frozen) return;
+    request('searchPick',{...c.selectionRequest(),confirmed,...(c.searchTransient?{transient:true}:{})});
   }
   function add(data,context={}) {
     if (!ready()) return;
@@ -208,10 +222,12 @@ function initSearches() {
     };
     if (c?.edited) {
       const title=c.searchID===id?'重新打开这批检索结果？':'打开另一批检索结果？';
-      ask('searchReplace',title,'当前列表的勾选和规格选择会关闭。已保存的检索记录和下载任务会保留。','打开结果',load);
+      const hint=c.searchTransient?'这批记录已清理，切换后无法恢复当前选集。':'勾选和手动选择的规格会随检索记录保留。重新打开后，解析时会核对可用规格。';
+      ask('searchReplace',title,hint,'打开结果',load);
     } else load();
   }
   function attach(c,s) {
+    state.dismissed=false;
     const opening=state.opening;
     if (opening && opening.id===s.searchID) {
       state.opening=null;
@@ -223,9 +239,14 @@ function initSearches() {
       c.replay=context?.replay;
       model.fromSpace=c.back==='space';
       if (c.back!=='records') model.managerFromSpace=false;
-      if (state.recent?.id===s.searchID && !s.restored) state.recent=null;
+      if (state.recent?.id===s.searchID) state.recent=null;
       if (state.progress?.id===s.searchID) state.progress=null;
     }
+  }
+  function closed(c) {
+    state.dismissed=true;
+    if (state.recent?.id===c.searchID) state.recent=null;
+    if (state.progress?.id===c.searchID) state.progress=null;
   }
   function stop(job,mode) {
     if (!job || !ready() || state.pending('searchStop',job.id)) return;
@@ -243,14 +264,38 @@ function initSearches() {
     else send();
   }
   function forget(id) {
-    if (!ready() || state.pending('searchForget',id)) return;
-    const row=state.rows.find(r=>r.id===id);
-    if (!row) return;
-    const retained=model.catalog?.searchID===id?'已打开的列表仍可继续使用。':'';
-    ask('searchForget','删除这批检索记录？',row.title+'\n\n仅删除本机的这一批检索结果，保留下载历史、文件和现有任务。'+retained,'删除记录',()=>{
-      if (!ready() || !active()) return;
-      request('searchForget',{id,confirmed:true});
+    if (!canSelect()) return;
+    const row=id && state.rows.find(r=>r.id===id);
+    if (id && !row) return;
+    const records=id?[id]:[...state.selected.keys()];
+    if (!records.length) return;
+    const names=id?[row.title]:[...state.selected.values()];
+    const preview=names.slice(0,3).join('\n')+(names.length>3?'\n等 '+names.length+' 批':'');
+    const effect=records.includes(model.catalog?.searchID)?'\n删除当前批次后，将同时关闭结果并清空选集。':'';
+    const title=id?'删除这批检索记录？':'删除选中的 '+records.length+' 批检索记录？';
+    ask('searchForget',title,preview+'\n\n删除本机的检索结果及选集记忆，保留下载历史、文件和现有任务。'+effect,id?'删除记录':'删除所选',()=>{
+      if (!canSelect() || !active()) return;
+      request('searchForget',{...(id?{id}:{records}),confirmed:true});
+      renderRows();
     });
+  }
+  function selectSaved(row,checked) {
+    if (checked) state.selected.set(row.id,row.title||source[row.source]||'检索结果');
+    else state.selected.delete(row.id);
+  }
+  function renderSelection() {
+    const total=state.selected.size, count=state.rows.filter(row=>state.selected.has(row.id)).length;
+    const all=$('searchSelectPage'), locked=!canSelect(), deleting=state.pending('searchForget');
+    show('searchSavedBar',!!state.rows.length || !!total);
+    all.checked=!!count && count===state.rows.length;
+    all.indeterminate=!!count && !all.checked;
+    all.disabled=locked || !state.rows.length;
+    text('searchSelected',total?'已选 '+total+' 批':'');
+    show('searchClearSelection',!!total);
+    $('searchClearSelection').disabled=locked;
+    $('searchDeleteSelected').disabled=locked || !total;
+    text('searchDeleteSelected',deleting?'正在删除…':'删除所选');
+    $('searchRefresh').disabled=deleting;
   }
   function description(job) {
     const phase=phases[job.phase]||'正在检索';
@@ -291,14 +336,18 @@ function initSearches() {
     const hasResults=!!model.catalog && model.catalog.phase!=='searching';
     const summary=job?[batchLabel(job)+description(job),count && job.phase!=='queued'?'排队 '+count+' 批':''].filter(Boolean).join(' · '):
       recent?batchLabel(recent)+(recent.phase==='empty'?'没有有效结果':'已保存 '+(recent.count||0)+' 项'):
-      state.total?'已保存 '+state.total+' 批检索结果':hasResults?'当前检索结果':'';
-    show('searchNotice',!!summary);
+      !hasResults && !state.dismissed && state.total?'已保存 '+state.total+' 批检索结果':'';
+    show('searchNotice',hasResults || !!summary);
+    show('currentSearch',hasResults);
+    show('searchActivity',!!summary);
+    show('searchRecords',!hasResults);
+    $('closeResults').disabled=!canSelect();
     if ($('searchSummary').textContent!==summary) text('searchSummary',summary);
-    show('searchResume',!!(job || recent || hasResults));
+    show('searchResume',!!(job || recent));
     show('searchLatest',!!(job && recent));
     $('searchLatest').title=recent?batchLabel(recent)+'查看最近一次检索结果':'';
     text('searchLatest',recent?.phase==='empty'?'上次检索':'上一批结果');
-    text('searchResume',job?'返回检索':recent?.phase==='empty'?'查看原因':recent?'查看结果':'返回结果');
+    text('searchResume',job?'返回检索':recent?.phase==='empty'?'查看原因':'查看结果');
     text('searchCount',state.jobs.length||'');
     if (model.view==='search') progress();
     if (active()) {
@@ -329,6 +378,15 @@ function initSearches() {
         info.className='searchInfo';
         actions.className='actions';
         info.append(document.createElement('strong'),document.createElement('p'),document.createElement('progress'));
+        if (node===$('searchRows')) {
+          const check=document.createElement('input');
+          check.type='checkbox';
+          check.onchange=()=>{
+            if (canSelect()) selectSaved(state.rows.find(r=>r.id===row.dataset.id)||item,check.checked);
+            renderRows();
+          };
+          info.append(check);
+        }
         row.append(info,actions);
       }
       const [info,actions]=row.children;
@@ -337,6 +395,13 @@ function initSearches() {
       heading.title=heading.textContent=title;
       row.dataset.phase=item.phase||item.status;
       const created=item.created?new Date(item.created*1000).toLocaleString('zh-CN',{hour12:false}):'';
+      const check=info.children[3];
+      if (check) {
+        check.checked=state.selected.has(item.id);
+        check.disabled=!canSelect();
+        check.setAttribute('aria-label','选择检索记录 · '+title+(created?' · '+created:''));
+        row.classList.toggle('selected',check.checked);
+      }
       const saved=[phases[item.status]||'已保存',(item.count||0)+' 项',created];
       const task=item.phase?[description(item),item.phase==='failed' && queued()?'队列暂停':'',item.message]:[source[item.source],...saved];
       detail.textContent=task.filter(Boolean).join(' · ');
@@ -355,7 +420,7 @@ function initSearches() {
         btn.className=action==='open'||action==='retry'?'subtle':'quiet';
         btn.textContent=label;
         btn.setAttribute('aria-label',label+' · '+title+(created?' · '+created:''));
-        btn.disabled=!ready() || state.pending('searchStop',item.id) || state.pending('searchRetry',item.id);
+        btn.disabled=!ready() || !!check && !canSelect() || state.pending('searchStop',item.id) || state.pending('searchRetry',item.id);
         if (!btn.parentNode) actions.append(btn);
       }
       for (const el of existing.values()) el.remove();
@@ -379,12 +444,13 @@ function initSearches() {
     rowsReady=ready();
     renderJobs();
     render(state.rows,$('searchRows'),()=>[['open','打开结果'],['forget','删除记录']]);
+    renderSelection();
     text('searchTotals','已保存 '+state.total+' / '+state.limit+' 批');
     const pages=Math.max(1,Math.ceil(state.total/20));
     show('searchPages',pages>1);
     text('searchPage',state.page+' / '+pages);
-    $('searchPrev').disabled=state.page<=1;
-    $('searchNext').disabled=state.page>=pages;
+    $('searchPrev').disabled=state.page<=1 || state.pending('searchForget');
+    $('searchNext').disabled=state.page>=pages || state.pending('searchForget');
   }
 
   const input=$('searchLimit');
@@ -427,7 +493,7 @@ function initSearches() {
       });
   }
   function receive(s) {
-    const req=state.receive(s);
+    const req=state.receive(s,model.catalog);
     if (!req) return;
     if (model.view==='transfers' && model.managerBack==='search' && retired()) {
       model.managerBack='compose';
@@ -440,8 +506,14 @@ function initSearches() {
         lockControls(false);
       }
     }
-    if (s.phase==='error') {
+    if (s.reply==='searchPick') {
+      if (s.phase==='error' && model.catalog?.id===s.id) note(s.message||'选片未保存，请重试。',true);
+    } else if (!s.reply && s.phase==='restored' && s.message) {
+      feedback(s.message,true);
+      if (editing()) note(s.message,true);
+    } else if (s.phase==='error') {
       const message=s.message||'检索操作未完成，请重试。';
+      if (s.reply==='searchForget' && active()) renderRows();
       if (s.reply==='searchLimit') limitMessage(message,true);
       else if (active()) feedback(message,true);
       else if (s.reply==='searchList' && model.side) limitMessage(message,true);
@@ -462,14 +534,24 @@ function initSearches() {
         if (s.warning) feedback(s.warning,true);
         if (active()) {
           renderRows();
-          if (req.context.scroll && state.rows.length && foreground()) $('searchSavedTitle').scrollIntoView({block:'start'});
+          if (req.context.scroll && state.rows.length && foreground()) $('searchSavedBar').scrollIntoView({block:'start'});
         }
       }
     } else if (s.reply==='searchForget') {
-      feedback('已删除这批检索记录。');
-      list(state.rows.length===1?state.page-1:state.page);
+      const removed=s.searchRemoved || (s.id?[s.id]:[]), failed=s.searchFailedIDs?.length||0;
+      feedback(failed?'已删除 '+removed.length+' 批，'+failed+' 批删除失败，已保留选择供重试。':
+        req.data.records?'已删除 '+removed.length+' 批检索记录。':'已删除这批检索记录。',!!failed);
+      if (active()) renderRows();
+      list();
     } else if (!s.reply && ['saved','empty','cancelled','failed'].includes(s.phase)) {
-      if (s.phase==='saved') list();
+      if (s.phase==='saved') {
+        const c=model.catalog;
+        if (c?.searchID===s.id) {
+          c.searchTransient=false;
+          if (c.edited) saveSelection(c);
+        }
+        list();
+      }
       if (s.phase==='empty') feedback(s.message||s.warning||'本批未取得有效结果。');
       if (s.phase==='cancelled') {
         const message=cancelledSearch(s.searchStatus,s.count);
@@ -513,11 +595,15 @@ function initSearches() {
     const job=running(), recent=state.recent;
     if (job) showProgress(job.id,'compose');
     else if (recent) open(recent.id,'compose',true);
-    else resume('compose');
+  };
+  $('returnResults').onclick=()=>resume('compose');
+  $('closeResults').onclick=()=>{
+    const c=model.catalog;
+    if (c && editing() && canSelect()) run('edit',{id:c.id});
   };
   $('searchLatest').onclick=()=>{if (state.recent) open(state.recent.id,'compose',true);};
   $('searchCurrent').onclick=()=>resume(model.managerBack==='results'?null:'records');
-  $('searchTab').onclick=$('searchRecords').onclick=()=>enter();
+  $('searchTab').onclick=$('currentRecords').onclick=$('searchRecords').onclick=()=>enter();
   $('stopSearch').onclick=()=>{
     const job=current(), done=terminal();
     if (job?.phase==='failed') retry(job.id);
@@ -526,6 +612,16 @@ function initSearches() {
   };
   $('leaveSearch').onclick=()=>current() && running()?.phase==='failed'?enter():back();
   $('searchRefresh').onclick=()=>{feedback();list();};
+  $('searchSelectPage').onchange=()=>{
+    if (canSelect()) for (const row of state.rows) selectSaved(row,$('searchSelectPage').checked);
+    renderRows();
+  };
+  $('searchClearSelection').onclick=()=>{
+    if (!canSelect()) return;
+    state.selected.clear();
+    renderRows();
+  };
+  $('searchDeleteSelected').onclick=()=>forget();
   $('searchPrev').onclick=()=>list(state.page-1,true);
   $('searchNext').onclick=()=>list(state.page+1,true);
   input.oninput=()=>{
@@ -538,8 +634,12 @@ function initSearches() {
     if (e.key==='Enter' && !e.isComposing) {e.preventDefault();applyLimit();}
   };
   $('applySearchLimit').onclick=()=>applyLimit();
-  return {active,leave,enter,add,reset,receive,paint,loadSettings,attach,back,backTarget,managerTarget,duplicate,
-    accepts:s=>state.accepts(s,model.catalog),get busy(){return state.busy||state.frozen||state.pending('searchLimit')||state.pending('searchForget');},
+  return {active,leave,enter,add,reset,receive,paint,loadSettings,attach,closed,back,backTarget,managerTarget,duplicate,saveSelection,
+    accepts:s=>state.accepts(s,model.catalog),
+    get busy(){
+      return state.busy || state.frozen || state.pending('searchAdd') || state.pending('searchPick') ||
+        state.pending('searchLimit') || state.pending('searchForget');
+    },
     get id(){return state.progress?.id;},get available(){return state.busy||!!state.total||!!model.catalog?.searchID;}};
 }
 

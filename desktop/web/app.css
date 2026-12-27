@@ -138,7 +138,47 @@ kbd{white-space:nowrap;font:inherit;font-size:12px;color:var(--dim)}
 .shortcuts button:is(:hover:enabled,:active:enabled){background:none;color:var(--accent)}
 .shortcuts button:hover:enabled>span{background:color-mix(in srgb,var(--accent) 12%,var(--tint));border-color:var(--accent)}
 #batchCount{position:absolute;top:-2px;right:-5px;padding:0 6px;min-width:22px;line-height:20px;font-size:12px;background:var(--primary);color:white;border-radius:14px;border:2px solid var(--bg)}
-#batchNotice{display:flex;width:fit-content;margin:36px auto 0;font-size:15px;font-weight:550}
+/* 首页提示共用续看卡片的宽度。全部隐藏时不占用快捷入口下方的空间。 */
+.homeNotices{display:none;flex-direction:column;width:min(100%,500px);margin:clamp(28px,3.8vh,32px) auto 0;gap:10px}
+.homeNotices:has(> :not([hidden])){display:flex}
+.homeCard{display:flex;align-items:center;min-height:54px;height:auto;padding:9px 12px 9px 18px;
+  border:1px solid var(--edge);border-radius:13px;background:var(--surface)}
+button.homeCard:hover:enabled{background:var(--control);border-color:var(--line)}
+#batchNotice{padding-inline:16px;white-space:normal;overflow-wrap:anywhere;color:var(--accent);font-size:15px;font-weight:550}
+/* 多组提示同时出现时先收紧留白，给换行的文字保留自然高度。 */
+@media(max-height:820px){
+  #compose:has(:is(.homeNotices,#searchNotice) > :not([hidden]) ~ :not([hidden])){
+    padding-block:4px 6px;
+    --home-gap:clamp(8px,20vh - 116px,44px);
+    .wordmark{margin-bottom:var(--home-gap)}
+    .shortcuts{margin-top:var(--home-gap)}
+    .homeNotices{margin-top:min(28px,var(--home-gap))}
+  }
+}
+@media(max-height:670px){
+  .homeNotices{gap:6px}
+  .homeCard{min-height:44px;padding-block:4px}
+}
+@media(max-height:550px){
+  .home:has(.homeCard:not([hidden])) .wordmark{font-size:23px}
+  .homeNotices{gap:4px}
+  .homeCard{min-height:36px;padding-block:2px}
+}
+/* 最矮的窗口同时有多条提示时，续看标题和进度并排，保留所有操作。 */
+@media(max-height:495px){
+  #compose:has(#searchNotice:not([hidden]) ~ :not([hidden])){
+    --home-gap:clamp(3px,10vh - 39px,8px);
+    --card-height:clamp(30px,15vh - 33px,36px);
+    padding-block:2px 4px;
+    .homeNotices{gap:3px}
+    .homeCard{min-height:var(--card-height)}
+    #searchNotice button{height:calc(var(--card-height) - 6px)}
+    #dyResume{padding-block:2px}
+    #dyThumb{width:40px}
+    .dyResumeInfo{flex-direction:row;align-items:baseline;gap:10px}
+    .dyResumeInfo small{flex:none;max-width:65%}
+  }
+}
 .split{display:flex;flex:1;min-width:0;min-height:0}
 .rail{flex:none;width:clamp(148px,16.8vw,195px);display:flex;flex-flow:column;align-items:stretch;gap:4px;padding:14px 9px;background:var(--surface);border-right:1px solid var(--edge)}
 .rail button{height:38px;justify-content:flex-start;gap:9px;padding-inline:10px}
@@ -241,6 +281,9 @@ body[data-page=compose] .signature :is(img,#footerBrand){display:none}
 #note.ok{background:var(--okbg);color:var(--good)}
 #note button{color:inherit;width:30px;height:30px}
 #note span{overflow-wrap:anywhere;user-select:text}
+#storageWarning{flex:none;display:flex;align-items:center;justify-content:center;gap:12px;padding:4px 16px;font-size:13px;background:var(--warn);color:var(--bad)}
+#storageWarning button,#retryUpdateSettings{flex:none;color:var(--bad)}
+body.dyActive #storageWarning{visibility:hidden}
 .center{display:flex;flex:1;flex-flow:column;align-items:center;justify-content:center;text-align:center;gap:12px;padding:24px}
 .center p{max-width:510px;overflow-wrap:anywhere}
 .center button{margin-top:10px}
@@ -425,7 +468,7 @@ body[data-page=compose] .signature :is(img,#footerBrand){display:none}
 .transfer:is([data-state="paused"],[data-state="failed"],[data-state="queued"]) progress::-webkit-progress-value{background:var(--dim)}
 .itemDetails{grid-column:1/-1;background:var(--inset);font-size:13px;line-height:1.8;color:var(--body);padding:10px 14px;border-radius:7px;white-space:pre-line;overflow-wrap:anywhere;user-select:text}
 .itemIssue{color:var(--bad);font-size:13px;line-height:1.5;overflow-wrap:anywhere;user-select:text}
-.transfer[data-state="retrying"] .itemIssue{color:var(--body)}
+.transfer:is([data-state="retrying"],[data-state="reconnecting"]) .itemIssue{color:var(--body)}
 #moreWaiting{padding:12px 20px}
 #queuePages{flex:none;justify-content:flex-end;gap:6px;margin-block:-5px;font-size:13px}
 #queuePages button,#queuePage{height:32px;padding-inline:9px}
@@ -447,7 +490,16 @@ dialog .actions button{height:38px;padding:0 14px}
 #searchExitDialog :is(#searchExitStop,#searchExitDiscard){color:var(--bad)}
 #rateDialog{width:min(450px,94vw)}
 #rateDialog .row{margin:12px 0}
-#rateSlots,.rateField{width:145px}
+#rateSlots,#rateMode,#performanceMode,.rateField{width:145px;flex:none}
+.performanceChoice{gap:18px;justify-content:space-between}
+#rateModeHint{font-size:13px;color:var(--muted);line-height:1.5;margin:0}
+#rateDialog{max-height:94vh;overflow:auto}
+@media(max-height:530px){
+  #rateDialog{padding:14px 18px}
+  #rateDialog .row{margin:7px 0}
+  #rateDialog :is(h2,p,.actions){margin-block:6px}
+  #rateDialog #rateEstimate{min-height:1.5em}
+}
 .rateField{background:var(--inset);display:flex;align-items:center;gap:5px;height:36px;padding:0 10px;border:1px solid var(--line);border-radius:8px}
 #rateInput{border:0;background:none;padding:0;outline:none;flex:1}
 .rateField:focus-within{outline:2px solid var(--ring);outline-offset:2px}
@@ -463,23 +515,49 @@ dialog .actions button{height:38px;padding:0 14px}
   .option:has(#settingsRate)>div:first-child{flex:1;min-width:110px}
 }
 .options #mediaOptions{display:flex;flex-flow:column;padding:0;overflow:hidden}
-.mediaScroll{min-height:0;flex:1;overflow:auto;padding:clamp(16px,4vh,42px) var(--gutter) 16px;scroll-padding-block:12px}
+.mediaScroll{min-height:0;flex:1;overflow:auto;scrollbar-gutter:stable;padding:clamp(16px,4vh,42px) var(--gutter) 16px;scroll-padding-block:12px}
 .mediaBody{width:100%;max-width:860px;margin-inline:auto}
 .mediaHead{margin-bottom:clamp(12px,3vh,24px)}
 #mediaOptions .mediaHead h2{display:block;margin:0}
-.mediaHead .link{margin-right:-4px}
-:where([data-theme=light]) .mediaHead .link{margin-right:0}
-.mediaChoice{display:grid;grid-template-columns:clamp(112px,13vw,140px) clamp(182px,21vw,224px);align-items:center;gap:12px;margin-top:clamp(10px,2vh,18px)}
-.mediaChoice select,#resolveScope{padding-inline:10px;text-overflow:ellipsis}
+.mediaHead .link{margin-left:auto}
+.mediaChoices{display:grid;gap:clamp(10px,1.8vh,16px)}
+.mediaChoice{display:grid;grid-template-columns:clamp(114px,17vw,152px) minmax(0,224px);align-items:center}
+.mediaChoice select,#resolveScope{width:100%;padding-inline:10px;text-overflow:ellipsis}
 #resolveScope{width:clamp(150px,18vw,190px)}
 .mediaGroup{border:1px solid var(--frame,var(--line));border-radius:10px;margin-top:clamp(14px,3vh,28px);padding:6px 16px 12px}
-#mediaOptions legend{padding-inline:6px;margin-left:-6px}
-#mediaOptions fieldset>div{display:flex;flex-wrap:wrap;gap:4px clamp(18px,4vw,44px)}
-#mediaOptions fieldset label{display:inline-flex;align-items:center;gap:8px;min-height:32px;white-space:nowrap;color:var(--body)}
-#mediaOptions fieldset label:hover{color:var(--ink)}
-.mediaGroup input[type=radio]{width:18px;height:18px;accent-color:var(--primary)}
+.mediaGroup legend{padding-inline:6px;margin-left:-6px}
+.mediaGroup>div{display:flex;flex-wrap:wrap;gap:4px clamp(18px,4vw,44px)}
+.mediaGroup label{display:inline-flex;align-items:center;gap:8px;min-height:32px;white-space:nowrap;color:var(--body)}
+.mediaGroup label:hover{color:var(--ink)}
+.mediaGroup .formatControls{gap:10px 18px;align-items:center}
+.formatControls select{height:34px;padding-inline:9px;min-width:108px}
+#saveMode,#audioFormat{min-width:126px}
+.dmTypes{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px 20px}
+.mediaGroup p{font-size:13px}
 #mediaOptions p{color:var(--muted);margin-top:5px}
-#mediaOptions #outputHint.invalid{color:var(--bad)}
+.contentOptions{container-type:inline-size;margin-top:clamp(16px,3vh,28px)}
+.contentHeading{margin-bottom:8px}
+.contentHeading h3{font-size:15px}
+.contentOptions label{display:inline-flex;align-items:center;gap:8px;min-height:30px;width:max-content;white-space:nowrap}
+.contentHeading label{margin-right:4px;color:var(--body);font-size:13px}
+.contentOptions label:hover{color:var(--accent)}
+.contentGroups{border:1px solid var(--frame,var(--line));border-radius:10px;padding:0 16px;background:var(--inset)}
+.contentLine{display:grid;grid-template-columns:96px 1fr;align-items:center;min-height:51px;padding-block:8px;gap:8px}
+.contentLine:not([hidden])~.contentLine{border-top:1px solid var(--edge)}
+.contentLine strong{font-weight:500;color:var(--body)}
+.contentLine>div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px 12px}
+.contentHint,#mediaOptions .contentHint{color:var(--muted);font-size:13px;line-height:20px;margin:9px 1px 0}
+@container (max-width:470px){
+  .contentGroups{padding-inline:12px}
+  .contentLine{grid-template-columns:74px 1fr}
+  .contentLine>div{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:305px){
+  .contentLine{grid-template-columns:54px 1fr}
+  .contentLine>div{column-gap:6px}
+  .contentOptions label{gap:6px;font-size:13px}
+}
+#mediaOptions #outputHint.invalid,#batchMedia #batchOutputHint.invalid{color:var(--bad)}
 #mediaOptions #subtitleOptions>div{column-gap:clamp(14px,2.5vw,28px)}
 #subtitleOptions label{font-size:13px}
 #scopeOption{margin-top:16px;font-size:13px;color:var(--body)}
@@ -506,16 +584,14 @@ dialog .actions button{height:38px;padding:0 14px}
 #guideBody:focus-visible{outline:2px solid var(--ring);outline-offset:3px}
 #guideBody small{font-size:12px;color:var(--muted)}
 #guideBody p{font-size:14px;line-height:1.75;margin:10px 0}
-#destinationDialog{width:min(552px,92vw);max-height:calc(100vh - 28px);padding:0;--gap:24px}
+#destinationDialog{width:min(612px,92vw);max-height:calc(100vh - 28px);padding:0;--gap:24px}
 #destinationDialog[open]{display:flex;flex-direction:column}
 .destinationHead,.destinationFoot{flex:none;padding:14px var(--gap)}
 .destinationHead{padding-block:11px;border-bottom:1px solid var(--edge)}
 #closeDestination{margin-right:-9px;color:var(--muted)}
 #closeDestination svg{width:20px;height:20px}
 .destinationBody{min-height:0;overflow:auto;padding:16px var(--gap) 20px}
-.destinationArt{width:206px;height:42px;margin:2px auto 16px;color:var(--accent);stroke-width:2.4}
-.destinationArt .route{opacity:.45}
-.destinationLabel{min-height:30px}
+.destinationLabel{min-height:30px;flex-wrap:wrap;row-gap:4px}
 #destinationHint{margin-right:auto}
 .destinationLabel .muted,#destinationSpace{font-size:13px;color:var(--muted)}
 #useDefaultFolder{margin-right:-4px}
@@ -537,12 +613,14 @@ dialog .actions button{height:38px;padding:0 14px}
 #destinationList small{flex:none;color:var(--muted);font-size:12px}
 #destinationList .recentLabel{display:block;margin:5px 8px 2px;border-top:1px solid var(--edge);padding:7px 1px 2px}
 #browseDestination{height:auto;min-height:42px;padding-inline:18px;flex:none}
-#destinationSpace{min-height:21px;font-variant-numeric:tabular-nums}
+#destinationSpace{font-variant-numeric:tabular-nums}
 #destinationWarning{margin-top:10px}
-.destinationContent{display:flex;gap:16px;align-items:baseline;margin-top:18px}
-.destinationContent h3{flex:none}
-#destinationSummary{color:var(--body);overflow-wrap:anywhere}
-#destinationExample{color:var(--muted);font-size:13px;line-height:1.5;margin:6px 0 0;user-select:text}
+#batchMedia .contentOptions{margin-top:16px}
+#batchExceptions{margin:6px 0 0;color:var(--accent);font-size:13px}
+#mp4Conflict .actions{flex-wrap:wrap}
+#mp4Conflict{width:min(460px,94vw)}
+#mp4Conflict p{line-height:1.8}
+#destinationExample{color:var(--muted);font-size:13px;line-height:1.5;margin:6px 0 0;user-select:text;overflow-wrap:anywhere}
 #batchRepeat{margin-top:12px;color:var(--body);font-size:13px;flex-wrap:wrap}
 .destinationFoot{flex-wrap:wrap;border-top:1px solid var(--edge);padding-block:16px}
 .destinationFoot label{display:flex;align-items:center;gap:8px;min-height:36px;font-size:13px;color:var(--body)}
@@ -550,10 +628,11 @@ dialog .actions button{height:38px;padding:0 14px}
 #confirmDestination{min-width:112px}
 @media(max-height:470px),(max-width:520px){
   #destinationDialog{--gap:16px}
-  .destinationArt{display:none}
   .destinationHead,.destinationFoot{padding-block:8px}
   .destinationBody{padding-block:10px 14px}
-  .destinationContent{margin-top:10px}
+  #batchMedia .contentOptions{margin-top:10px}
+  #batchMedia .contentLine{min-height:40px;padding-block:4px}
+  .destinationFoot .actions{margin-left:auto}
 }
 #spaceDialog,#repeatDialog{width:min(480px,92vw);max-height:calc(100vh - 28px)}
 #spaceDialog p,#repeatDialog p{margin-block:12px;font-size:13px}
@@ -746,7 +825,8 @@ dialog .actions button{height:38px;padding:0 14px}
   .shortcuts button>span{width:48px;height:48px}
   .shortcuts svg{width:22px;height:22px}
   .inputHelp{margin-top:6px;font-size:12px}
-  #batchNotice{margin-top:18px}
+  .homeNotices{margin-top:13px}
+  #batchNotice{font-size:13px}
   #links{max-height:72px}
   #results,#transfers .pane{padding-block:11px;gap:10px}
   #collectionHeading{margin-bottom:0}
@@ -773,23 +853,18 @@ dialog .actions button{height:38px;padding:0 14px}
   #mediaOptions .mediaHead .link{height:26px}
   #compose{padding-block:8px 12px}
   #links{max-height:48px}
-  .home:has(#batchNotice:not([hidden])) .shortcuts{margin-top:12px}
 }
 /* Keep the download options together at the original two window sizes. */
 @media(min-height:591px){
   #downloadOptions{padding-block:clamp(14px,calc(10vh - 48px),44px)}
   #downloadOptions #namingOptions{padding-bottom:0}
 }
-/* 窄窗口的导航在顶部，多占一行。按剩余高度收紧间距，最矮时将三项首选设置并排。 */
+/* 矮窗口收紧间距，三项首选设置保持逐行对齐。 */
 @media(max-height:672px),(max-width:745px) and (max-height:732px){
   .mediaScroll{padding-block:14px}
   .mediaHead{margin-bottom:12px}
-  .mediaChoice{margin-top:10px}
+  .mediaChoices{gap:9px}
   .mediaGroup{margin-top:12px;padding-block:4px 8px}
-}
-@media(min-width:540px) and (max-height:610px),(min-width:540px) and (max-width:745px) and (max-height:650px){
-  .mediaChoices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-  .mediaChoice{grid-template-columns:minmax(0,1fr);gap:4px;margin-top:0}
 }
 @media(max-height:530px),(max-width:745px) and (max-height:570px){
   .mediaScroll{padding-block:8px}
@@ -801,7 +876,7 @@ dialog .actions button{height:38px;padding:0 14px}
 }
 @media(max-height:460px),(max-width:745px) and (max-height:502px){
   .mediaHead{margin-bottom:4px}
-  .mediaChoice{gap:2px}
+  .mediaChoices{gap:6px}
   #mediaOptions :is(.setting,legend,p){line-height:1.35}
   .mediaGroup{margin-top:5px;padding-block:0 4px}
   #mediaOptions fieldset label{min-height:26px}

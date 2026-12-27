@@ -313,6 +313,13 @@ begin
     else CancelButton.Left := CloseButton.Left;
     if CurPageID = wpFinished then
     begin
+      if MigrationFailed then
+      begin
+        FinishedHeadingLabel.Caption := '安装未完成';
+        FinishedLabel.Caption := '原目录已保留。请检查目标磁盘后重新安装。';
+        RunList.Visible := False;
+        Exit;
+      end;
       if YesRadio.Visible or NoRadio.Visible then
       begin
         WizardBitmapImage2.Visible := False;

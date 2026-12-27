@@ -330,7 +330,7 @@ test('调低上限后不再提供已被自动清理的旧批次进度入口',()=
   assert.equal($('searchResume').hidden,true);
 });
 
-test('手动删除只影响对应存档，保留正在查看的副本及其他检索的队列',()=>{
+test('删除当前记录提示同步关闭，收到对应关闭消息后仍能查看其他检索的进度',()=>{
   const {ui,add,reply,sent,model,click,dialogs,$}=fixture();
   add('A');
   ui.back();
@@ -342,18 +342,44 @@ test('手动删除只影响对应存档，保留正在查看的副本及其他�
   ui.enter();
   click('searchRows','forget');
   assert.equal(dialogs.at(-1).type,'searchForget');
+  assert.match(dialogs.at(-1).message,/同时关闭结果并清空选集/);
   assert.equal(sent.some(m=>m.action==='searchForget'),false);
   dialogs.at(-1).callback();
   const request=sent.at(-1);
   assert.equal(request.id,'A');
   assert.equal(request.confirmed,true);
-  reply(request,{searchJobs:jobs});
+  assert.equal(ui.accepts({id:'old',searchID:'A',phase:'closed'}),false);
+  assert.equal(ui.accepts({id:'front',searchID:'A',phase:'closed'}),true);
+  ui.closed(c);
+  model.catalog=null;
+  reply(request,{searchRemoved:['A'],searchJobs:jobs});
   reply(sent.at(-1),{searchTotal:0,searchJobs:jobs});
-  assert.equal(model.catalog,c);
-  assert.equal(c.selected.has(1),true);
+  assert.equal($('searchCurrent').hidden,true);
+  assert.equal($('currentSearch').hidden,true);
+  assert.equal($('searchActivity').hidden,false);
   assert.equal($('searchJobs').children[0].dataset.id,'B');
   assert.equal($('searchRows').children.length,0);
   assert.equal($('searchLatest').hidden,true);
+});
+
+test('首页关闭当前列表只发出该次打开的关闭请求，不删记录也不显示替代条',()=>{
+  const {ui,reply,sent,model,$}=fixture();
+  ui.reset(true);
+  reply(sent.at(-1),{searchRows:[{id:'A'}],searchTotal:1});
+  const c=model.catalog=new Catalog('front');
+  c.searchID='A';
+  c.phase='resolving';
+  ui.paint();
+  assert.equal($('currentSearch').hidden,false);
+  $('closeResults').onclick();
+  assert.deepEqual(sent.at(-1),{action:'edit',id:'front'});
+  ui.closed(c);
+  model.catalog=null;
+  model.pending='';
+  ui.paint();
+  assert.equal($('searchNotice').hidden,true);
+  assert.equal(ui.available,true);
+  assert.equal(sent.some(req=>req.action==='searchForget'),false);
 });
 
 test('后台 A 完成、失败或需要授权都不会抢 B 的页面、解锁 B 的提交或弹窗',()=>{
@@ -496,4 +522,22 @@ test('上限输入不触发清理，确认只针对显示的数量和版本，�
   const count=sent.length;
   dialogs.at(-1).callback();
   assert.equal(sent.length,count);
+});
+
+test('检索选片保存期间保持写入保护，直到每条回复均已收到',()=>{
+  const {ui,model,sent,reply}=fixture();
+  const c=model.catalog=new Catalog('results');
+  c.searchID='saved';
+  c.selected.add(1);
+  ui.saveSelection(c);
+  const first=sent.at(-1);
+  c.selected.clear();
+  ui.saveSelection(c);
+  const second=sent.at(-1);
+  assert.equal(first.action,'searchPick');
+  assert.equal(ui.busy,true);
+  reply(first);
+  assert.equal(ui.busy,true);
+  reply(second);
+  assert.equal(ui.busy,false);
 });

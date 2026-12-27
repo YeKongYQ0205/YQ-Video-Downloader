@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,22 +28,26 @@ type downloadHistory struct {
 }
 
 type historyEntry struct {
-	Pictures    historyPictures `json:"pictures,omitempty"`
-	Details     mediaDetails    `json:"details,omitzero"`
-	CompletedAt int64           `json:"completedAt,omitempty"`
-	Directory   string          `json:"directory,omitempty"`
-	Volume      uint32          `json:"volume,omitempty"`
-	Receipt     string          `json:"receipt,omitempty"`
-	Track       string          `json:"track,omitempty"`
-	Codec       string          `json:"codec,omitempty"`
-	AudioID     string          `json:"audioID,omitempty"`
-	Extras      sidecarFiles    `json:"extras,omitempty"`
-	Mode        string          `json:"mode,omitempty"`
-	Key         string          `json:"key"`
-	Work        string          `json:"work,omitempty"`
-	Root        string          `json:"root"`
-	ID          string          `json:"id"`
-	File        savedOutput     `json:"file"`
+	MediaOptions
+	Cover        bool            `json:"cover,omitempty"`
+	Subtitles    []string        `json:"subtitles,omitempty"`
+	AutoLanguage string          `json:"autoLanguage,omitempty"`
+	Pictures     historyPictures `json:"pictures,omitempty"`
+	Details      mediaDetails    `json:"details,omitzero"`
+	CompletedAt  int64           `json:"completedAt,omitempty"`
+	Directory    string          `json:"directory,omitempty"`
+	Volume       uint32          `json:"volume,omitempty"`
+	Receipt      string          `json:"receipt,omitempty"`
+	Track        string          `json:"track,omitempty"`
+	Codec        string          `json:"codec,omitempty"`
+	AudioID      string          `json:"audioID,omitempty"`
+	Extras       sidecarFiles    `json:"extras,omitempty"`
+	Mode         string          `json:"mode,omitempty"`
+	Key          string          `json:"key"`
+	Work         string          `json:"work,omitempty"`
+	Root         string          `json:"root"`
+	ID           string          `json:"id"`
+	File         savedOutput     `json:"file"`
 }
 
 func (p locations) history() downloadHistory {
@@ -123,6 +128,9 @@ type historySnapshot struct {
 	// 只为用到的查询建索引。切换模式时替换整张表，已发出的查询仍可使用原表。
 	mode       string
 	index      map[string][]*historyEntry
+	browseOnce sync.Once
+	ordered    []*historyEntry
+	platforms  []string
 	searchOnce sync.Once
 	text       []string
 }
@@ -179,6 +187,7 @@ func (h downloadHistory) readLocked() (*historySnapshot, error) {
 	for i := range entries {
 		d := &entries[i].Details
 		*d = d.forHistory(d.Page)
+		entries[i].checkExport()
 	}
 	s := &historySnapshot{path: h.path, digest: digest, rows: entries}
 	if len(raw) <= historyCacheBytes {
@@ -213,7 +222,7 @@ func (h downloadHistory) validate(entries []historyEntry) error {
 		// Across multiple visits a receipt may include automatic subtitles,
 		// all five explicit languages, and one cover.
 		for kind, side := range e.Extras {
-			if !validSidecar(kind, side.Name) || side.Size <= 0 {
+			if side.Staged || side.Unavailable || kind == "chapters" || !validSidecar(kind, side.Name) || side.Size <= 0 {
 				return errors.New(historyWarning)
 			}
 		}
@@ -221,8 +230,8 @@ func (h downloadHistory) validate(entries []historyEntry) error {
 			(i == 0 || e.Root != entries[i-1].Root) && !h.safeRoot(e.Root) {
 			return errors.New(historyWarning)
 		}
-		if (e.Mode != "" && e.Mode != "audio" && e.Mode != "extras" && e.Mode != "live" && e.Mode != "note") || codecLabel(e.Codec) != e.Codec || len(e.Extras) > 8 ||
-			!e.File.validSpec() || e.Track != "" && !validTrackDigest(e.Track) ||
+		if (e.Mode != "" && e.Mode != "audio" && e.Mode != "extras" && e.Mode != "live" && e.Mode != "note") || codecLabel(e.Codec) != e.Codec || len(e.Extras) > 12 || !e.MediaOptions.valid(e.Mode) || len(e.Subtitles) > 5 || len(e.AutoLanguage) > 48 ||
+			e.File.Staged || e.File.Unavailable || !e.File.validSpec() || e.Track != "" && !validTrackDigest(e.Track) ||
 			e.AudioID != "" && !formatToken.MatchString(e.AudioID) ||
 			e.Mode != "extras" && e.Mode != "note" && (e.File.Size <= 0 || !validOutputName(e.File.Name)) || e.Mode == "extras" && len(e.Extras) == 0 {
 			return errors.New(historyWarning)
@@ -233,6 +242,7 @@ func (h downloadHistory) validate(entries []historyEntry) error {
 
 type duplicateMatch struct {
 	Link        int    `json:"link"`
+	SavedPart   string `json:"savedPart,omitempty"`
 	Status      string `json:"status"`
 	Height      int    `json:"height,omitempty"`
 	SavedHeight int    `json:"savedHeight,omitempty"`
@@ -288,6 +298,13 @@ func (t task) spec(i int) trackSpec {
 	return trackSpec{}
 }
 
+func (t task) audioSpec(i int) trackSpec {
+	if i < len(t.AudioSpecs) {
+		return t.AudioSpecs[i]
+	}
+	return trackSpec{}
+}
+
 // 旧记录可能只包含部分字段，只有两边都明确给出的规格才能判定不同。
 func conflictingSpec(a, b string) bool {
 	return a != "" && b != "" && a != b
@@ -300,6 +317,14 @@ func (e *historyEntry) differs(height int, codec, audio, track string) bool {
 
 func (e *historyEntry) compare(t task, i, n, height int, track string) duplicateMatch {
 	m := duplicateMatch{Link: n, Status: "unknown", Height: height, SavedHeight: e.File.Height, Codec: t.expectedCodec(i), SavedCodec: e.File.Codec}
+	// The page and the format can stay identical while the movie changes.
+	// An older receipt without fingerprints still allows manual comparison.
+	if current, saved := t.details(i).Origin, e.Details.Origin; current != saved {
+		if conflictingSpec(current.Work, saved.Work) || conflictingSpec(current.Player, saved.Player) {
+			m.Status = "different"
+		}
+		return m
+	}
 	switch {
 	case t.album(i):
 		m.Status = "different"
@@ -336,7 +361,7 @@ func (h downloadHistory) byKey(mode string) (map[string][]*historyEntry, error) 
 	index := make(map[string][]*historyEntry, len(s.rows))
 	for i := range s.rows {
 		e := &s.rows[i]
-		if e.Mode == mode || mode == "" && e.Mode == "note" {
+		if mode == "*" || e.Mode == mode || mode == "" && e.Mode == "note" {
 			index[e.Key] = append(index[e.Key], e)
 		}
 	}
@@ -346,57 +371,165 @@ func (h downloadHistory) byKey(mode string) (map[string][]*historyEntry, error) 
 
 // 成品已移走、被修改或经过重解析点时不再提示，也不自动跳过。
 func (h downloadHistory) checkDuplicates(t task, selected []int) (duplicateReport, error) {
+	return h.compareDownloads(t, selected, true)
+}
+
+func (h downloadHistory) compareDownloads(t task, selected []int, verify bool) (duplicateReport, error) {
 	var report duplicateReport
 	if h.path == "" || len(t.Selection) == 0 || len(selected) != len(t.URLs) {
 		return report, nil
 	}
-	byKey, err := h.byKey(t.Mode)
+	mode := t.Mode
+	if t.ExtraAudio || t.SaveImages != nil {
+		mode = "*"
+	}
+	byKey, err := h.byKey(mode)
 	if err != nil || len(byKey) == 0 {
 		return report, err
 	}
 	order := slices.Clone(selected)
+	check := duplicateCheck{verify: verify}
+	defer check.close()
 	slices.Sort(order)
 	revision := sha256.New()
 	encoder := json.NewEncoder(revision)
 	for i, n := range order {
-		var best duplicateMatch
-		var saved *historyEntry
-		spec := t.spec(i)
-		for _, e := range byKey[t.historyKey(i)] {
-			// 明确选用不同的编码或独立音轨时沿用独立下载行为，旧记录缺字段时交给用户确认。
-			if t.album(i) != (e.Mode == "note") || conflictingSpec(e.Codec, t.expectedCodec(i)) || conflictingSpec(e.AudioID, t.audioID(i)) {
-				continue
-			}
-			match := e.compare(t, i, n, spec.Height, spec.Digest)
-			if best.Link != 0 && match.Status != "same" {
-				continue
-			}
-			if state, _ := e.fileState(); state != "saved" {
-				continue
-			}
-			if t.wantsExtras() {
-				if missing, err := e.Extras.missing(e.dir(), t.extras(i)); err != nil || len(missing) > 0 {
-					continue
+		item := t.forItem(i)
+		candidates := byKey[t.historyKey(i)]
+		if len(candidates) == 0 {
+			continue
+		}
+		best, saved := check.findDuplicate(item, i, n, candidates)
+		var audio *historyEntry
+		if item.ExtraAudio {
+			a, found := check.findDuplicate(item.audioOnly(i), i, n, candidates)
+			audio = found
+			switch {
+			case saved != nil && audio != nil:
+				best.SavedPart = "both"
+				if a.Status == "different" || best.Status == "same" {
+					best.Status = a.Status
 				}
-			}
-			best, saved = match, e
-			if match.Status == "same" {
-				break
+			case saved != nil:
+				best.SavedPart = "video"
+			case audio != nil:
+				best = a
+				best.SavedPart = "audio"
 			}
 		}
 		if best.Link != 0 {
 			report.Duplicates = append(report.Duplicates, n)
 			report.Matches = append(report.Matches, best)
-			// 只向界面返回摘要。即使序号不变，文件、音轨或规格变化也会使旧选择失效。
+			// Both receipts and both track choices belong to the confirmed snapshot.
 			_ = encoder.Encode(saved)
 			_ = encoder.Encode(best)
-			_ = encoder.Encode(spec)
+			_ = encoder.Encode(item.details(i).Origin)
+			_ = encoder.Encode(item.spec(i))
+			if item.ExtraAudio {
+				_ = encoder.Encode(audio)
+				_ = encoder.Encode(item.audioSpec(i))
+				_ = encoder.Encode(item.AudioFormat)
+			}
 		}
 	}
 	if len(report.Duplicates) > 0 {
 		report.Revision = hex.EncodeToString(revision.Sum(nil))
 	}
-	return report, nil
+	return report, check.warning
+}
+
+type duplicateCheck struct {
+	verify  bool
+	remote  context.Context
+	cancel  context.CancelFunc
+	warning error
+}
+
+func (c *duplicateCheck) close() {
+	if c.cancel != nil {
+		c.cancel()
+	}
+}
+
+var duplicateProbes probeSet[bool]
+
+func (e *historyEntry) missingExtras(kinds []string) ([]string, error) {
+	files := e.Extras
+	if e.Directory != "" && e.Mode != "note" && e.Mode != "extras" {
+		files = maps.Clone(files)
+		for _, kind := range kinds {
+			if !e.attachmentCurrent(kind, files[kind].Name) {
+				delete(files, kind)
+			}
+		}
+	}
+	return files.missing(e.dir(), kinds)
+}
+
+// One deadline for all network history in a review. Late results cannot
+// authorize a skip, and stalled system calls occupy a bounded set of slots.
+func (c *duplicateCheck) available(e *historyEntry, extras []string) bool {
+	verify := c.verify && e.Mode != "note" && e.Mode != "extras" && e.File.Hash != ""
+	check := func(ctx context.Context) (bool, error) {
+		if state, _ := e.fileState(); state != "saved" {
+			return false, nil
+		}
+		if len(extras) != 0 {
+			if missing, err := e.missingExtras(extras); err != nil || len(missing) > 0 {
+				return false, nil
+			}
+		}
+		if verify {
+			sum, err := mediaDigest(ctx, e.dir(), e.File)
+			return err == nil && sum == e.File.Hash, err
+		}
+		return true, nil
+	}
+	var ok bool
+	var err error
+	if !networkFolder(e.dir()) {
+		ok, err = check(context.Background())
+	} else {
+		if c.remote == nil {
+			c.remote, c.cancel = context.WithTimeout(context.Background(), shareTimeout)
+		}
+		ctx := c.remote
+		key, _ := json.Marshal([]any{e, extras, verify})
+		id := sha256.Sum256(key)
+		ok, err = duplicateProbes.get(ctx, string(id[:]), func() (bool, error) { return check(ctx) })
+	}
+	if err != nil {
+		c.warning = err
+	}
+	return ok
+}
+
+func (c *duplicateCheck) findDuplicate(t task, i, n int, entries []*historyEntry) (duplicateMatch, *historyEntry) {
+	var best duplicateMatch
+	var saved *historyEntry
+	spec := t.spec(i)
+	extras := t.exportedExtras(i)
+	for _, e := range entries {
+		if e.Mode != t.Mode && !(t.Mode == "" && e.Mode == "note") {
+			continue
+		}
+		// 明确选用不同的编码或独立音轨时沿用独立下载行为，旧记录缺字段时交给用户确认。
+		if !e.compatibleOutput(t, i) || t.album(i) != (e.Mode == "note") || conflictingSpec(e.Codec, t.expectedCodec(i)) || conflictingSpec(e.AudioID, t.audioID(i)) {
+			continue
+		}
+		match := e.compare(t, i, n, spec.Height, spec.Digest)
+		if best.Link != 0 && match.Status != "same" {
+			continue
+		}
+		if !c.available(e, extras) {
+			continue
+		}
+		best, saved = match, e
+		if match.Status == "same" {
+			break
+		}
+	}
+	return best, saved
 }
 
 // readLocked has validated the entire snapshot. Each edit returns a new slice
@@ -439,6 +572,7 @@ func (e *historyEntry) recordID() string {
 }
 
 func (h downloadHistory) capture(t task, i int) (historyEntry, bool) {
+	t = t.forItem(i)
 	if t.removed(i) || i < len(t.Recorded) && t.Recorded[i] {
 		return historyEntry{}, false
 	}
@@ -455,6 +589,10 @@ func (h downloadHistory) capture(t task, i int) (historyEntry, bool) {
 			return historyEntry{}, false
 		}
 		e.File = media[0]
+		if e.File.Staged {
+			return historyEntry{}, false
+		}
+		e.MediaOptions = t.MediaOptions
 		if t.Mode == "" {
 			if e.Details.Season != "" {
 				e.Work = workDigest(e.Details.Season)
@@ -468,15 +606,42 @@ func (h downloadHistory) capture(t task, i int) (historyEntry, bool) {
 	}
 	if t.wantsExtras() {
 		e.Extras, _ = h.readSidecars(i)
+		e.captureMediaOptions(t, i)
 	}
+	e.checkExport()
 	if t.Mode == "extras" && len(e.Extras) == 0 {
 		return historyEntry{}, false
+	}
+	e.ExtraAudio, e.SaveImages = false, nil
+	if e.Mode != "audio" {
+		e.AudioFormat = ""
 	}
 	e.CompletedAt = time.Now().UnixMilli()
 	e.Volume, _ = diskNumber(e.dir())
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", t.ID, i, e.Key)))
 	e.Receipt = hex.EncodeToString(sum[:])
 	return e, true
+}
+
+func (h downloadHistory) captureOutputs(t task, i int) []historyEntry {
+	t = t.forItem(i)
+	main, ok := h.capture(t, i)
+	if !ok {
+		return nil
+	}
+	rows := []historyEntry{main}
+	if t.ExtraAudio {
+		if f, err := h.readExtraAudio(t, i); err == nil && f.Name != "" {
+			sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s:audio", t.ID, i, main.Key)))
+			audio := historyEntry{ID: t.ID, Key: main.Key, Root: main.Root, Mode: "audio", Receipt: hex.EncodeToString(sum[:]), File: f,
+				CompletedAt: main.CompletedAt, Volume: main.Volume, AudioID: main.AudioID, MediaOptions: MediaOptions{AudioFormat: t.AudioFormat},
+				Details: t.details(i).forHistory(t.URLs[i])}
+			audio.Details.Audio = f.Audio
+			audio.Track = t.audioSpec(i).Digest
+			rows = append(rows, audio)
+		}
+	}
+	return rows
 }
 
 func (h downloadHistory) add(fresh []historyEntry) error {
@@ -511,14 +676,14 @@ func (h downloadHistory) recordFinished(t *task, i int) error {
 	if h.path == "" || len(t.Selection) == 0 || !t.Finished[i] || i < len(t.Recorded) && t.Recorded[i] {
 		return nil
 	}
-	if h.ownedParts(t.ID) != nil || storagePath(h.out(*t)) != nil {
+	if h.ownedParts(t.ID) != nil || t.Destination != "" && h.checkDestination(*t) != nil || storagePath(h.out(*t)) != nil {
 		return errors.New(historyWarning)
 	}
-	e, ok := h.capture(*t, i)
-	if !ok {
+	entries := h.captureOutputs(*t, i)
+	if len(entries) == 0 {
 		return errors.New(historyWarning)
 	}
-	if err := h.add([]historyEntry{e}); err != nil {
+	if err := h.add(entries); err != nil {
 		return err
 	}
 	if len(t.Recorded) == 0 {
@@ -531,14 +696,51 @@ func (h downloadHistory) recordFinished(t *task, i int) error {
 // Also salvage verified main files when an attachment failed or a batch
 // was cancelled. Old checkpoints may have no per-item history marker.
 func (h downloadHistory) remember(t task) error {
-	if h.path == "" || len(t.Selection) == 0 || h.ownedParts(t.ID) != nil || storagePath(h.out(t)) != nil {
+	// A fully recorded remote batch should not perform a share lookup
+	// on the command loop after all writers have already closed.
+	if len(t.Recorded) == len(t.URLs) {
+		all := true
+		for i, done := range t.Recorded {
+			if !done && !t.removed(i) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return nil
+		}
+	}
+	if h.path == "" || len(t.Selection) == 0 {
+		return nil
+	}
+	if networkFolder(h.taskRoot(t)) {
+		ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
+		defer cancel()
+		fresh, err := salvageProbes.get(ctx, h.work+"\x00"+t.ID, func() ([]historyEntry, error) {
+			return h.unrecorded(ctx, t), nil
+		})
+		if err != nil {
+			return err
+		}
+		return h.add(fresh)
+	}
+	return h.add(h.unrecorded(context.Background(), t))
+}
+
+// Only reads run on the bounded network worker. A late reply must never
+// append history after a user removes it or a new engine takes ownership.
+var salvageProbes probeSet[[]historyEntry]
+
+func (h downloadHistory) unrecorded(ctx context.Context, t task) []historyEntry {
+	if t.Destination != "" && h.checkDestination(t) != nil || h.ownedParts(t.ID) != nil || storagePath(h.out(t)) != nil {
 		return nil
 	}
 	var fresh []historyEntry
 	for i := range t.URLs {
-		if e, ok := h.capture(t, i); ok {
-			fresh = append(fresh, e)
+		if ctx.Err() != nil {
+			return nil
 		}
+		fresh = append(fresh, h.captureOutputs(t, i)...)
 	}
-	return h.add(fresh)
+	return fresh
 }

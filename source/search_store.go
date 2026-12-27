@@ -41,6 +41,10 @@ type searchSummary struct {
 }
 
 type searchSnapshot struct {
+	stopped    *searchRecordFile
+	revision   string
+	stored     bool
+	picks      *searchPicks
 	Summary    searchSummary
 	Rows       []candidate
 	Collection *collectionView
@@ -219,15 +223,27 @@ func (p locations) loadSearchRecord(id string) (searchSnapshot, error) {
 	if err != nil {
 		return searchSnapshot{}, err
 	}
-	return f.restore()
+	s, err := f.restore()
+	if err == nil {
+		s.readPicks(dir, f)
+	}
+	return s, err
 }
 
 // Return the retention limit used by this commit. On incomplete cleanup the
 // queue drops its older in-memory copies and checks disk before opening them.
-func (p locations) commitSearchRecord(s searchSnapshot) (int, error) {
-	f, err := newSearchFile(s)
-	if err != nil {
-		return 0, err
+func (p locations) commitSearchRecord(s *searchSnapshot) (int, error) {
+	var f searchRecordFile
+	if s.stopped != nil {
+		// Keep the original safe cards, including read-only temporary links
+		// which have no URL to serialize a second time.
+		f = *s.stopped
+	} else {
+		var err error
+		f, err = newSearchFile(*s)
+		if err != nil {
+			return 0, err
+		}
 	}
 	searchAccess.Lock()
 	defer searchAccess.Unlock()
@@ -253,6 +269,7 @@ func (p locations) commitSearchRecord(s searchSnapshot) (int, error) {
 	if f.Order <= 0 || saveBoundedJSON(name, f, maxSearchBytes) != nil {
 		return 0, errSearchSave
 	}
+	s.revision = f.Digest
 	limit, err := readSearchLimit(dir)
 	if err != nil || trimSearchRecords(dir, old, limit-1) != nil {
 		return 0, errSearchCleanup
@@ -290,10 +307,10 @@ func removeSearchRecord(dir, id, expected string) error {
 	if err != nil || expected != "" && f.Digest != expected {
 		return errSearchRemove
 	}
-	if os.Remove(filepath.Join(dir, id+".json")) != nil {
+	if retireCompletedInput(dir, id) != nil {
 		return errSearchRemove
 	}
-	return nil
+	return removeSearchFiles(dir, id)
 }
 
 func (p locations) deleteSearchRecord(id string) error {
@@ -304,4 +321,36 @@ func (p locations) deleteSearchRecord(id string) error {
 		return err
 	}
 	return removeSearchRecord(dir, id, "")
+}
+
+// One confirmed operation, with exact IDs even if the list has since moved.
+// Validate the whole request before touching any record. The existing remover
+// also checks each file's identity, integrity and location before unlinking it.
+func (p locations) forgetSearchRecords(req request, reply *view) error {
+	if !req.Confirmed {
+		return errors.New("请先确认删除检索记录。")
+	}
+	ids := req.Records
+	if req.ID != "" && ids == nil {
+		ids = []string{req.ID}
+	} else if req.ID != "" || len(ids) == 0 || len(ids) > maxSearchLimit {
+		return errSearchRemove
+	}
+	for i, id := range ids {
+		if !idPattern.MatchString(id) || slices.Contains(ids[:i], id) {
+			return errSearchRemove
+		}
+	}
+	reply.SearchQueueView = &SearchQueueView{}
+	for _, id := range ids {
+		if err := p.deleteSearchRecord(id); err != nil {
+			if req.ID != "" {
+				return err
+			}
+			reply.SearchFailedIDs = append(reply.SearchFailedIDs, id)
+			continue
+		}
+		reply.SearchRemoved = append(reply.SearchRemoved, id)
+	}
+	return nil
 }

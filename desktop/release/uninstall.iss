@@ -150,7 +150,7 @@ end;
 // WebView2 libraries still exist. Cancellation never enters this step.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Cleaner, Args: String;
+  Cleaner, Args, Error: String;
   Code: Integer;
 begin
   if (CurUninstallStep <> usUninstall) or Relocating then Exit;
@@ -161,15 +161,28 @@ begin
   if ClearSiteLogins then Args := Args + ' --logins';
   CreateMutex('Local\{#ApplicationId}.ClearLogins');
   repeat
+    Error := '未能完全清除任务、临时文件或已选择的数据。' + #13#10#13#10 +
+      '请退出 YQ 并关闭占用文件的程序后重试。如果程序文件缺失，请先覆盖安装以修复。';
     try
       if FileExists(Cleaner) and (CompareText(GetSHA256OfFile(Cleaner), '{#LoginCleanerHash}') = 0) and
-        Exec(Cleaner, Args, ExtractFileDir(Cleaner), SW_HIDE, ewWaitUntilTerminated, Code) and
-        (Code = 0) then Exit;
+        Exec(Cleaner, Args, ExtractFileDir(Cleaner), SW_HIDE, ewWaitUntilTerminated, Code) then
+      begin
+        if Code = 0 then Exit;
+        if Code = 3 then
+        begin
+          Log('WebView2 disk cache cleanup incomplete. Continuing uninstall.');
+          SuppressibleMsgBox('浏览器缓存未能完全清除，将继续卸载。' + #13#10 +
+            '这不影响已选择的数据清理。', mbInformation, MB_OK, IDOK);
+          Exit;
+        end;
+        if Code = 4 then
+          Error := '未能完全清除所选的浏览器设置或登录信息。' + #13#10#13#10 +
+            '请关闭占用程序后重试。如 WebView2 运行时损坏，请先修复，或取消卸载后重新选择要保留的数据。';
+      end;
     except
       Log('Uninstall cleanup unavailable');
     end;
-    if SuppressibleMsgBox('未能完全清除任务、临时文件或已选择的数据。' + #13#10#13#10 +
-      '请退出 YQ 并关闭占用文件的程序后重试。如果程序文件缺失，请先覆盖安装以修复。' + #13#10 +
+    if SuppressibleMsgBox(Error + #13#10 +
       '取消将停止卸载，已经清除的数据无法恢复。',
       mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then Abort;
   until False;

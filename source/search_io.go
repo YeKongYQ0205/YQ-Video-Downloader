@@ -9,9 +9,12 @@ import (
 )
 
 type searchIO struct {
-	req     request
-	save    *searchSnapshot
-	frontID string
+	req             request
+	save            *searchSnapshot
+	progress, pause *pendingSearch
+	frontID         string
+	recordID        string
+	picks           *searchPicks
 }
 
 type searchIOResult struct {
@@ -23,7 +26,7 @@ type searchIOResult struct {
 }
 
 func (op searchIO) mutatesRecords() bool {
-	return op.req.Action == "searchLimit" || op.req.Action == "searchForget"
+	return op.picks != nil || op.req.Action == "searchLimit" || op.req.Action == "searchForget"
 }
 
 // The queue owns at most one pending result. Disk work is serialized off the
@@ -32,6 +35,14 @@ func (q *searchQueue) submitIO(op searchIO) {
 	// List requests carry tickets; only the newest page is displayed.
 	// Do not move a read across a write, a save, or a catalog open.
 	if n := len(q.pending); op.req.Action == "searchList" && n > 0 && q.pending[n-1].req.Action == "searchList" {
+		old := q.pending[n-1].req
+		q.pending[n-1] = op
+		q.emit(searchReply(old, "superseded"))
+		return
+	}
+	// Each edit is a complete snapshot. Replace only a consecutive edit
+	// of the same record, never move it across another operation.
+	if n := len(q.pending); op.picks != nil && n > 0 && q.pending[n-1].picks != nil && q.pending[n-1].recordID == op.recordID {
 		old := q.pending[n-1].req
 		q.pending[n-1] = op
 		q.emit(searchReply(old, "superseded"))
@@ -63,23 +74,72 @@ func (q *searchQueue) finishIO(result searchIOResult, recent []string) {
 	if result.mutatesRecords() {
 		q.writes--
 	}
+	if result.err == nil && result.req.Action == "searchForget" && result.reply.SearchQueueView != nil {
+		removed := result.reply.SearchRemoved
+		q.fresh = slices.DeleteFunc(q.fresh, func(j *searchJob) bool { return slices.Contains(removed, j.ID) })
+		// Only an explicit, successful deletion closes the same opening of
+		// that record. Retention and late replies must not close a new list.
+		if result.frontID != "" && q.front.id == result.frontID && slices.Contains(removed, q.front.searchID) {
+			q.front.dismiss(q.send)
+		}
+		// Discard edits queued while the disk worker was deleting the record.
+		q.pending = slices.DeleteFunc(q.pending, func(op searchIO) bool {
+			if op.picks == nil || !slices.Contains(removed, op.recordID) {
+				return false
+			}
+			q.writes--
+			q.emit(searchReply(op.req, "ok"))
+			return true
+		})
+	}
 	if len(q.pending) > 0 {
 		op := q.pending[0]
 		q.pending[0] = searchIO{}
 		q.pending = q.pending[1:]
 		q.startIO(op)
 	}
+	if result.progress != nil {
+		if result.err != nil && len(q.jobs) > 0 && q.jobs[0].ID == result.progress.ID {
+			q.dirty = true
+		}
+		q.finishExit()
+		return
+	}
 	if result.save != nil {
 		j := q.jobs[0]
 		if result.err != nil && !errors.Is(result.err, errSearchCleanup) {
 			j.Phase, j.Message = "failed", errSearchSave.Error()
+			if result.pause != nil {
+				j.Message = errPendingWrite.Error()
+			}
 			q.terminal(j, "failed", j.Message)
 			q.finishExit()
+			return
+		}
+		if result.pause != nil {
+			// If a failed exit was cancelled, a manual retry of the checkpoint
+			// resumes the same job instead of losing its still pending inputs.
+			if q.exit.Action == "" {
+				resumed, err := result.pause.restore(q.paths)
+				if err != nil {
+					resumed = newSearchJob(j.ID, j.Serial, j.input)
+				}
+				q.jobs[0] = resumed
+				q.startNext()
+				q.emit(view{Phase: "resumed"})
+			} else {
+				j.Phase = "queued"
+				q.finishExit()
+			}
 			return
 		}
 		msg := ""
 		if result.err != nil {
 			msg = errSearchCleanup.Error()
+		}
+		j.result.revision = result.record.revision
+		if c := q.front; c != nil && c.searchID == j.ID && c.revision == "" && len(c.ordinals) == len(c.rows) {
+			c.revision = j.result.revision
 		}
 		q.pruneFresh(result.keep - 1)
 		q.complete(j, "saved", msg)
@@ -97,9 +157,6 @@ func (q *searchQueue) finishIO(result searchIOResult, recent []string) {
 			q.open(req, result.record, nil, recent)
 		}
 	default:
-		if req.Action == "searchForget" {
-			q.fresh = slices.DeleteFunc(q.fresh, func(j *searchJob) bool { return j.ID == req.ID })
-		}
 		if req.Action == "searchLimit" && result.reply.Phase == "ok" {
 			q.pruneFresh(result.reply.SearchLimit)
 		}
@@ -110,21 +167,28 @@ func (q *searchQueue) finishIO(result searchIOResult, recent []string) {
 
 func (p locations) searchIO(op searchIO) searchIOResult {
 	r := searchIOResult{searchIO: op}
+	if op.progress != nil {
+		r.err = p.writePending(op.progress, checkpointSearch)
+		return r
+	}
+	if op.pause != nil {
+		r.err = p.writePending(op.pause, suspendSearch)
+		return r
+	}
 	if op.save != nil {
-		r.keep, r.err = p.commitSearchRecord(*op.save)
+		r.record = *op.save
+		r.keep, r.err = p.commitSearchRecord(&r.record)
 		return r
 	}
 	req := op.req
 	r.reply = searchReply(req, "ok")
 	switch req.Action {
+	case "searchPick":
+		r.err = p.savePicks(op.recordID, op.picks)
 	case "searchOpen":
 		r.record, r.err = p.loadSearchRecord(req.ID)
 	case "searchForget":
-		if !req.Confirmed {
-			r.err = errors.New("请先确认删除这条检索记录。")
-			break
-		}
-		r.err = p.deleteSearchRecord(req.ID)
+		r.err = p.forgetSearchRecords(req, &r.reply)
 	case "searchList", "searchLimit":
 		r.err = p.searchPage(req, &r.reply)
 		if r.err != nil && r.reply.SearchRows != nil {
@@ -174,6 +238,13 @@ func (p locations) searchPage(req request, v *view) error {
 		}
 	}
 	v.SearchTotal, v.SearchLimit = len(all), limit
+	// A small ID inventory reconciles cross-page selections after retention
+	// changes. Never infer deletion from a single page or a partial scan.
+	if warning == nil && len(all) <= maxSearchLimit {
+		for _, entry := range all {
+			v.SearchIDs = append(v.SearchIDs, entry.summary.ID)
+		}
+	}
 	v.SearchPage = max(1, min(req.Page, (len(all)+searchPageSize-1)/searchPageSize))
 	start := (v.SearchPage - 1) * searchPageSize
 	rows := make([]searchSummary, 0, searchPageSize)

@@ -58,7 +58,7 @@ func dyImagePlan(r douyinResult, download bool) (douyinPlan, string) {
 }
 
 func (t task) album(i int) bool {
-	return t.Mode == "" && t.details(i).ImageCount > 0
+	return t.images(t.Mode) && t.details(i).ImageCount > 0
 }
 
 func (p locations) itemDir(t task, i int) string {
@@ -88,7 +88,7 @@ func validPicture(f savedOutput, index int) bool {
 // the actual slots without reading an arbitrarily large file into memory.
 func readPictureReceipt(path string, count int) ([]savedOutput, error) {
 	limit := max(128<<10, count*128)
-	raw, err := readStateBytes(path, int64(limit), nil)
+	raw, err := readAssetReceipt(path, int64(limit))
 	if os.IsNotExist(err) {
 		return make([]savedOutput, count), nil
 	}
@@ -97,7 +97,7 @@ func readPictureReceipt(path string, count int) ([]savedOutput, error) {
 	}
 	files, err := decodeStateList[savedOutput](raw, count)
 	if err != nil || len(files) != count {
-		return nil, errOutputConflict
+		return nil, errAssetReceipt
 	}
 	return files, nil
 }
@@ -108,25 +108,28 @@ func (p locations) albumFiles(t task, i int) ([]savedOutput, []int, error) {
 		return nil, nil, errOutputConflict
 	}
 	dir := p.itemDir(t, i)
-	if storagePath(dir) != nil {
-		return nil, nil, errOutputConflict
+	if err := storagePath(dir); err != nil {
+		return nil, nil, err
 	}
 	files, err := readPictureReceipt(p.receipt(i), d.ImageCount)
 	if err != nil {
-		return nil, nil, errOutputConflict
+		return nil, nil, err
 	}
 	var missing []int
 	for k, f := range files {
 		if f != (savedOutput{}) {
 			if !validPicture(f, k+1) {
-				return nil, nil, errOutputConflict
+				return nil, nil, errAssetReceipt
 			}
 			actual, err := sidecarInfo(dir, "cover", f.Name)
-			if err == nil && f.matches(actual) {
+			if err == nil {
+				if !f.matches(actual) {
+					return nil, nil, errOutputConflict
+				}
 				continue
 			}
 			if !os.IsNotExist(err) {
-				return nil, nil, errOutputConflict
+				return nil, nil, err
 			}
 			files[k] = savedOutput{}
 		}
@@ -151,6 +154,7 @@ func (p locations) albumState(t task, i int, row *itemView) {
 // A per-image result goes through one owner, so even out-of-order network
 // completions cannot race over the receipt, UI counts or the retry set.
 type imageResult struct {
+	offline bool
 	number  int
 	file    savedOutput
 	message string
@@ -158,8 +162,10 @@ type imageResult struct {
 
 func (s attachmentSource) savePicture(ctx context.Context, p locations, t task, dir string, client *http.Client, number int, photo douyinImage) imageResult {
 	r := imageResult{number: number}
-	name, msg := s.saveDouyinPicture(ctx, p, t, dir, client, fmt.Sprintf("%03d", number), photo.URLs)
+	picture, w := watchConnection(ctx)
+	name, msg := s.saveDouyinPicture(picture, p, t, dir, client, fmt.Sprintf("%03d", number), photo.URLs)
 	if msg != "" {
+		r.offline = w.lost() && msg != attachmentWriteFailure
 		r.message = msg
 		return r
 	}
@@ -196,6 +202,7 @@ func downloadAlbum(ctx context.Context, p locations, t task, i int, v *view, rep
 	}
 	plan, msg := dyResolveWork(ctx, "note", id, "best", "", true, "", "")
 	if msg != "" {
+		noteConnection(ctx, plan.issue)
 		if plan.temporary {
 			v.Message = msg
 			return errTemporaryDownload
@@ -206,7 +213,7 @@ func downloadAlbum(ctx context.Context, p locations, t task, i int, v *view, rep
 		return fail("图文数量或顺序已变化，已保留原图，请重新检索。")
 	}
 	dir := p.itemDir(t, i)
-	if storagePath(dir) != nil || os.MkdirAll(dir, 0755) != nil || storagePath(dir) != nil {
+	if p.checkDestination(t) != nil || storagePath(dir) != nil || os.MkdirAll(dir, 0755) != nil || storagePath(dir) != nil {
 		return fail("无法创建图文目录，请检查保存位置。")
 	}
 	v.Status, v.Thumbnail, v.Message = "downloading", plan.item.Thumbnail, ""
@@ -236,8 +243,10 @@ func downloadAlbum(ctx context.Context, p locations, t task, i int, v *view, rep
 	}
 	go func() { wg.Wait(); close(results) }()
 	first := ""
+	onlyNetwork := true
 	for r := range results {
 		if r.message != "" {
+			onlyNetwork = onlyNetwork && r.offline
 			first = cmp.Or(first, r.message)
 			continue
 		}
@@ -246,6 +255,7 @@ func downloadAlbum(ctx context.Context, p locations, t task, i int, v *view, rep
 		}
 		files[r.number-1] = r.file
 		if p.ownedParts(t.ID) != nil || stateFile(p.receipt(i)) != nil || saveJSON(p.receipt(i), files) != nil {
+			onlyNetwork = false
 			first = "图片已保存，但未能写入进度。"
 			continue
 		}
@@ -263,6 +273,9 @@ func downloadAlbum(ctx context.Context, p locations, t task, i int, v *view, rep
 	v.Missing = slices.Clone(missing)
 	v.ImageDone = d.ImageCount - len(missing)
 	if len(missing) > 0 {
+		if first != "" && onlyNetwork {
+			noteConnection(ctx, issueNetwork)
+		}
 		return fail(fmt.Sprintf("已保存 %d/%d 张，缺少 %d 张。%s", v.ImageDone, d.ImageCount, len(missing), first))
 	}
 	return nil

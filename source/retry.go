@@ -54,5 +54,18 @@ func (t *task) resumeOnly(link int) {
 	for i := range t.Paused {
 		resume := link == i+1 || (link == 0 && t.failure(i) != "")
 		t.Paused[i] = t.unfinished(i) && !resume
+		if resume {
+			t.retryMissingAssets(i)
+		}
 	}
+}
+
+func (t *task) retryMissingAssets(i int) {
+	if t.failure(i) == "" || t.forItem(i).Mode != "extras" {
+		return
+	}
+	if t.retryAssets == nil {
+		t.retryAssets = make(map[int]bool)
+	}
+	t.retryAssets[i] = true
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type biliResult struct {
 	Title       string
 	Info        biliInfo
 	Subtitles   []biliSubtitle
+	ViewPoints  json.RawMessage `json:"view_points,omitempty"`
 }
 
 // Public playback responses use booleans, numbers and strings for the same

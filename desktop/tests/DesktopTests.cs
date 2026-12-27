@@ -135,9 +135,28 @@ namespace YQDesktop
                     await InstalledSession();
                     return;
                 }
+                if (phase=="engine-offline"){
+                    await TestOfflineChecks();
+                    Log("PASS");
+                    exitConfirmed=true;
+                    Close();
+                    return;
+                }
                 await Wait("engine connected", "model.screen!=='setup'");
+                if (phase=="renderer-exit"){
+                    Fail("renderer-exit");
+                    return;
+                }
                 await Script("window.testErrors=[]; window.addEventListener('error', e=>testErrors.push(e.message));");
                 testServer = "http://127.0.0.1:" + File.ReadAllText(Path.Combine(Program.Profile, "port.txt"));
+                if (phase=="diagnostics")
+                {
+                    await TestDiagnostics();
+                    Log("PASS");
+                    exitConfirmed=true;
+                    Close();
+                    return;
+                }
                 if (phase=="resolution")
                 {
                     await TestWebsiteRecovery();
@@ -147,15 +166,16 @@ namespace YQDesktop
                     Close();
                     return;
                 }
-                if (phase=="search-queue" || phase=="search-restart" || phase=="search-final")
+                if (phase.StartsWith("search-",StringComparison.Ordinal))
                 {
                     await TestSearchQueue();
                     return;
                 }
-                if (phase == "episodes" || phase == "local-history" || phase == "history-restart" || phase == "queue-v14")
+                if (phase == "episodes" || phase == "local-history" || phase == "history-restart" || phase == "queue-v14" || phase == "recovery")
                 {
                     if (phase == "episodes") await TestEpisodes();
                     else if (phase == "queue-v14") await TestQueueControl();
+                    else if (phase == "recovery") await TestNetworkRecovery();
                     else await TestDownloadHistory();
                     await Wait("no episode renderer errors", "testErrors.length===0");
                     Log("PASS");
@@ -312,7 +332,12 @@ namespace YQDesktop
                 await ClickUI("#all");
                 await OpenResultMedia();
                 await ClickUI("#resetOutput");
-                if (name=="separate" || name=="automatic") await ClickUI("#modeAudio+span");
+                if (name=="separate" || name=="automatic")
+                {
+                    await ClickUI("#modeAudio+span");
+                    await ClickUI("#modeVideo+span");
+                    await ClickUI("#saveImages+span");
+                }
                 await ClickUI("#closeSide");
                 if (name=="automatic")
                     await Wait("unresolved audio-only job uses the automatic track", @"prefs.mode==='audio' && review &&
@@ -345,6 +370,7 @@ namespace YQDesktop
                         document.querySelector('.audioTrack .selectedFormat').innerText==='AAC 64 kbps' &&
                         model.catalog.submission(prefs).request.audioTracks[1]===2",5);
                     await ClickUI("#toolbarSettings");
+            await ClickUI("#downloadTab");
                     await ClickUI("#nameRaw");
                     await Script("$('naming').value='{序号} {标题} {画质} {编码} {音质} {来源}';$('naming').dispatchEvent(new Event('input'))");
                     await Wait("actual selection preview reflects manual audio", @"$('namePreview').textContent.includes('本批首项') &&
@@ -428,16 +454,18 @@ namespace YQDesktop
             await Wait("download content replaces the settings pane without a dialog",
                 "model.side && !$('mediaOptions')?.hidden && $('downloadOptions').hidden && !document.querySelector('dialog[open]')", 3);
             await ClickUI("#resetOutput");
-            await ClickUI("#modeAudio+span");
-            await Wait("audio mode keeps all preferences editable before enabling subtitles", @"prefs.mode==='audio' &&
-                $('outputHint').textContent.includes('M4A') && !$('withSubtitles').checked &&
-                ['codec','quality','audioQuality','subAuto','subEn'].every(id=>!$(id).disabled && $(id).getClientRects().length)",3);
             await Script("$('codec').value='AV1';$('codec').dispatchEvent(new Event('change'))");
-            await ClickUI("#subEn");
-            await Wait("language can be selected without requesting subtitles", @"$('subEn').checked && !$('subAuto').checked &&
-                !$('withSubtitles').checked && !prefs.subtitles.length && prefs.codec==='AV1'",3);
+            await ClickUI("#modeAudio+span");
+            await Wait("audio can accompany a video", @"prefs.extraAudio && !prefs.mode &&
+                !$('videoFormatRow').hidden && !$('audioFormatRow').hidden && !$('subtitleOptions').hidden",3);
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#saveImages+span");
+            await Wait("audio alone leaves video preferences visible but unused", @"prefs.mode==='audio' && !prefs.extraAudio && !prefs.saveImages &&
+                !$('videoFormatRow').hidden && !$('audioFormatRow').hidden && $('audioQuality').getClientRects().length &&
+                $('codec').getClientRects().length && prefs.codec==='AV1' && !VideoBatch.outputFields(prefs).codec",3);
             await ClickUI("#cover");
             await ClickUI("#withSubtitles");
+            await ClickUI("#subEn");
             await Wait("audio options persist","prefs.mode==='audio' && prefs.cover && JSON.parse(localStorage.preferences).subtitles[0]==='en'");
             await ClickUI("#closeSide");
             await Search("/media180",1);
@@ -465,8 +493,10 @@ namespace YQDesktop
             await ClickUI("#all");
             await OpenResultMedia();
             await ClickUI("#resetOutput");
-            await ClickUI("#modeExtras+span");
-            await Wait("attachments start with the cover when nothing was selected","prefs.mode==='extras' && prefs.cover && $('cover').checked");
+            await ClickUI("#modeVideo+span");
+            await ClickUI("#saveImages+span");
+            await ClickUI("#cover");
+            await Wait("only the selected attachment is requested","prefs.mode==='extras' && !prefs.saveImages && prefs.cover && $('cover').checked");
             await ClickUI("#withSubtitles");
             await Wait("first subtitle selection uses automatic language", "$('subAuto').checked && prefs.subtitles[0]==='auto'");
             await ClickUI("#subHans");
@@ -479,10 +509,10 @@ namespace YQDesktop
             await Wait("narrow settings keep attachments and navigation visible", @"[$('side'),$('side').querySelector('.rail'),
                 $('mediaOptions'),$('closeSide'),$('subtitleOptions')].every(el=>el.scrollWidth<=el.clientWidth+1 &&
                 el.getBoundingClientRect().right<=innerWidth+1) && $('mediaOptions').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top+1");
-            await Wait("narrow extras show all preferences, the subtitle note and title", @"$('outputTitle').getClientRects().length &&
-                ['codec','quality','audioQuality'].every(id=>!$(id).disabled && $(id).getClientRects().length) &&
-                $('outputTitle').getBoundingClientRect().top>=document.querySelector('.mediaScroll').getBoundingClientRect().top &&
-                $('subtitleHint').getBoundingClientRect().bottom<=$('statusBar').getBoundingClientRect().top", 2);
+            await Wait("narrow settings retain every preset above the choices", @"$('outputTitle').getClientRects().length &&
+                ['codec','quality','audioQuality','outputFormats','subtitleOptions','danmakuOptions'].every(id=>
+                    $(id).getClientRects().length && $(id).getBoundingClientRect().bottom<=$('contentOptions').getBoundingClientRect().top) &&
+                !$('subtitleOptions').hidden && $('subtitleHint').getClientRects().length", 2);
             await Snapshot("23-extras");
             Size=normal;
             await Task.Delay(300);
@@ -520,6 +550,7 @@ namespace YQDesktop
         {
             await Wait("plan support advertised", "model.home.canPlan && editing()");
             await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await ClickUI("#nameRaw");
             await Script("$('naming').value='样例 - {序号} - {标题}';$('naming').dispatchEvent(new Event('input'))");
             await Wait("naming persisted", "prefs.naming && JSON.parse(localStorage.preferences).naming===prefs.naming && $('namePreview').textContent.includes('样例')");
@@ -637,6 +668,7 @@ namespace YQDesktop
                 model.submitted.length===1 && model.submitted[0].original===2",45);
             await ClickUI("#backHome");
             await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await ClickUI("#nameDefault");
             await ClickUI("#autoNumber");
             await Wait("no automatic prefix for the next batch", "prefs.autoNumber===false && !prefs.naming");
@@ -918,6 +950,7 @@ namespace YQDesktop
             await Snapshot("02-small");
             await Wait("small editor fits", "$('start').getBoundingClientRect().bottom<=document.querySelector('footer').getBoundingClientRect().top+1");
             if (await Script("$('side').hidden") == "true") await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await Snapshot("02-small-download-settings");
             await Wait("small settings fit", "fitsPage() && document.querySelector('.options').scrollHeight<=document.querySelector('.options').clientHeight+1");
             await ClickUI("#generalTab");
@@ -928,6 +961,7 @@ namespace YQDesktop
             Size = big;
             await Task.Delay(450);
             if (await Script("$('side').hidden") == "true") await ClickUI("#settings");
+            await ClickUI("#downloadTab");
             await ClickUI("#less");
             await ClickUI("#mediaTab");
             await Script("$('quality').value='720';$('quality').dispatchEvent(new Event('change'))");
@@ -1097,10 +1131,10 @@ namespace YQDesktop
         {
             var parts = Path.Combine(await SelectedCheckpoint(), "parts");
             var first = Path.Combine(parts, "01");
-            // Single-item transfers keep their original partial at the root.
-            // Their separate publication directory also creates 01/ready.
+            // Generic and pre-2.4 downloads keep their original layout.
+            // Confirmed files place their partial in the per-item ready directory.
             var files = new System.Collections.Generic.List<string>(Directory.GetFiles(parts, "*.part"));
-            if (Directory.Exists(first)) files.AddRange(Directory.GetFiles(first, "*.part"));
+            if (Directory.Exists(first)) files.AddRange(Directory.GetFiles(first, "*.part", SearchOption.AllDirectories));
             if (files.Count != 1) throw new Exception("Expected exactly one partial for the first item, found " + files.Count);
             long n = new FileInfo(files[0]).Length;
             if (n <= 0 || n >= new FileInfo(Path.Combine(Program.Profile, "fixture.mp4")).Length)

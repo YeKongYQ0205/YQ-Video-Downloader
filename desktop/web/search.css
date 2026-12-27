@@ -1,9 +1,21 @@
 /* 沿用首页原有的四个快捷入口，检索和下载各自显示摘要。 */
-#searchNotice{width:fit-content;max-width:100%;margin:clamp(14px,3.2vh,30px) auto 0;
-  justify-content:center;gap:9px;flex-wrap:wrap;color:var(--body);font-variant-numeric:tabular-nums}
-#searchNotice>svg{color:var(--muted)}
-#searchNotice:not([hidden])~:is(#dyResume,#batchNotice){margin-top:10px}
-#searchSummary{overflow-wrap:anywhere}
+#searchNotice{display:flex;flex-direction:column;gap:inherit;color:var(--body);font-variant-numeric:tabular-nums}
+#currentSearch{gap:10px}
+#searchStrip{flex:1;min-width:0;flex-wrap:wrap;gap:6px 12px}
+#searchStrip>span{gap:10px;font-weight:500;letter-spacing:.2px;white-space:nowrap;color:var(--ink)}
+#searchStrip>div{gap:6px}
+#searchStrip button{height:34px;gap:6px}
+#returnResults{padding-inline:13px}
+#returnResults svg{width:14px;height:14px}
+#currentRecords{border-color:transparent}
+#currentRecords svg{width:17px;height:17px}
+#closeResults{height:34px;width:auto;aspect-ratio:1;border-radius:50%;color:var(--muted);border-color:transparent}
+#closeResults:hover:enabled{background:var(--hover);color:var(--ink)}
+#closeResults svg{width:20px;height:20px}
+#searchActivity{flex-wrap:wrap;gap:4px 10px}
+#searchActivity button{flex:none}
+#searchStrip>span svg,#searchActivity>svg{color:var(--muted)}
+#searchSummary{flex:1;min-width:9em;overflow-wrap:anywhere}
 #search{overflow:auto}
 #searchStatus,#searchHint{max-width:min(100%,540px);overflow-wrap:anywhere}
 #searching .row{gap:10px;flex-wrap:wrap;justify-content:center}
@@ -16,7 +28,18 @@
 #searchList:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 #searchList>h3{background:var(--inset);color:var(--body);font-size:13px;padding:8px 16px}
 #searchList>h3:not([hidden]){border-bottom:1px solid var(--edge)}
-#searchJobs:not(:empty)+h3{border-top:1px solid var(--edge)}
+#searchJobs:not(:empty)+#searchSavedBar{border-top:1px solid var(--edge)}
+#searchSavedBar{position:sticky;top:0;z-index:1;padding:6px 16px;min-height:44px;gap:12px;flex-wrap:wrap;
+  background:var(--inset);border-bottom:1px solid var(--edge);font-size:13px;color:var(--body)}
+#searchSavedBar label{display:flex;align-items:center;gap:10px;min-height:30px}
+#searchSavedTitle{font-size:13px;font-weight:550;color:var(--muted)}
+#searchSelected{margin-right:auto;color:var(--accent);font-variant-numeric:tabular-nums}
+#searchSavedBar button{height:30px;font-size:13px;padding-inline:10px}
+#searchRows .searchInfo{position:relative;padding-left:28px}
+#searchRows .searchInfo input{position:absolute;left:0;top:50%;transform:translateY(-50%)}
+#searchRows .searchRow.selected{background:var(--tint)}
+#searchRows .searchRow:focus-within{outline-offset:-2px}
+#searchRows .searchRow{scroll-margin-top:48px}
 #searchEmpty{padding:clamp(18px,5vh,50px) 16px;text-align:center}
 .searchRow{padding:12px 16px;display:flex;align-items:center;gap:12px}
 .searchRow+.searchRow{border-top:1px solid var(--edge)}
@@ -48,40 +71,33 @@
   #transfers .rail button[aria-pressed] span{margin-left:1px}
 }
 @media(max-width:590px){
+  #searchSavedBar{padding-inline:12px;gap:6px}
+  #searchSavedTitle{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #searchSavedBar button{padding-inline:6px}
   #transfers .rail:has(#batchBrowser:not([hidden])) :is(#searchCount,#liveCount){display:none}
   #searchPane>.row{gap:6px;flex-wrap:wrap}
   #searchHeading{font-size:16px}
   .searchRow{padding:10px 12px;gap:6px;flex-wrap:wrap}
   .searchInfo{flex-basis:100%}
   #searchRetention{flex-wrap:wrap}
-  #searchNotice{column-gap:7px;row-gap:4px;font-size:13px}
 }
 @media(max-width:520px){
   #transfers .rail:has(#batchBrowser:not([hidden])) button[aria-pressed] span{display:none}
+  #currentSearch,#searchActivity{gap:6px;padding-inline:8px}
+  #searchStrip button{padding-inline:8px}
 }
 @media(max-height:660px){
-  #searchNotice{margin-top:9px}
-  #searchNotice:not([hidden])~:is(#dyResume,#batchNotice){margin-top:5px}
-  .home:has(#searchNotice:not([hidden])) .shortcuts{margin-top:12px}
   #searchList>h3{padding-block:5px}
   .searchRow{padding-block:9px}
 }
-@media(max-height:525px){
-  #compose:has(#searchNotice:not([hidden])){padding-block:6px 10px}
-  .home:has(#searchNotice:not([hidden])) .wordmark{font-size:25px;margin-bottom:10px}
-  #searchNotice{margin-top:5px}
-}
-@media(max-height:490px){
-  #compose:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])){padding-block:4px 6px}
-  .home:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])) .wordmark{font-size:23px;margin-bottom:7px}
-  .home:has(#searchNotice:not([hidden])):has(#dyResume:not([hidden])) .shortcuts{margin-top:8px}
-  #searchNotice:not([hidden])~#dyResume{padding-block:5px;margin-top:4px}
-  #searchNotice:not([hidden])~#dyResume #dyThumb{width:60px}
+@media(max-height:550px){
+  #searchNotice button{height:30px}
+  #searchNotice button:focus-visible{outline-offset:0}
 }
 @media(max-width:660px){
-  #searchNotice{gap:5px;font-size:13px}
+  #searchNotice{font-size:13px}
   #searchNotice button.link{padding-inline:6px}
-  #searchNotice:has(#searchLatest:not([hidden]))>svg{display:none}
+  #searchActivity:has(#searchLatest:not([hidden]))>svg{display:none}
 }
 @media(prefers-reduced-motion:reduce){
   #searching .spinner,#searchNotice button,.searchRow button{animation:none;transition:none}

@@ -151,6 +151,21 @@ test('subtitle metadata route accepts only the selected CID and minimal trusted 
   }
 });
 
+test('chapter projection is bound to the selected part and carries only timing and title',async()=>{
+  const query={...part,subtitles:true};
+  const data={...part,view_points:[
+    {from:0,to:10,content:'开篇',extra:'ignored'},
+    {from:10,content:'正文'},null,{from:-1,content:'bad'}, {from:5,content:{}}
+  ]};
+  const app=session({code:0,data});
+  assert.deepEqual(await app.request(query),{access:'login',subtitles:[],view_points:[
+    {from:0,to:10,content:'开篇'},{from:10,content:'正文'}
+  ]});
+  for (const change of [{cid:1234},{is_drm:1},{is_preview:true}]) {
+    assert.equal((await session({code:0,data:{...data,...change}}).request(query)).view_points,undefined);
+  }
+});
+
 test('malformed correlation IDs are ignored and unusable queries cannot initiate requests',async()=>{
   const app=session({});
   for (const id of [1,'x','z'.repeat(32),'a'.repeat(31),'a'.repeat(33)]) await app.send(id,download);

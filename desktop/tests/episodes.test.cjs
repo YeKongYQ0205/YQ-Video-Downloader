@@ -19,6 +19,7 @@ test('only complete known works get a checkmark and active downloads take preced
   assert.equal(coverLabel({count:8}).complete,false);
   assert.equal(coverLabel({count:12,total:12}).complete,true);
   assert.equal(coverLabel({count:12,total:12,active:'downloading'}).label,'下载中');
+  assert.equal(coverLabel({count:12,total:12,active:'reconnecting'}).label,'等待网络');
   assert.equal(coverLabel({count:12,total:12,pending:1}).complete,false);
   assert.equal(coverLabel({pending:2}).label,'待核实');
 });

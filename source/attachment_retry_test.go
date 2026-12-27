@@ -16,7 +16,7 @@ import (
 // 离线模拟真实页面，使用正式的检索、传输、字幕转换、队列调度与恢复记录。
 type attachmentFixture struct {
 	video, cover, sub atomic.Int32
-	broken            atomic.Bool
+	broken, interrupt atomic.Bool
 	media, poster     []byte
 }
 
@@ -56,6 +56,11 @@ func newAttachmentFixture(t *testing.T, extras bool) (locations, task, *attachme
 			w.Write(f.poster)
 		case "/text.vtt":
 			f.sub.Add(1)
+			if f.interrupt.Swap(false) {
+				w.Header().Set("Content-Length", "200")
+				fmt.Fprint(w, "WEBVTT")
+				return
+			}
 			if f.broken.Load() {
 				http.Error(w, "temporary", http.StatusServiceUnavailable)
 				return

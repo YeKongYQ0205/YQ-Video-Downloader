@@ -39,15 +39,18 @@ async function biliGet(path) {
   return response.json();
 }
 
-// Coalesce concurrent status checks. A status is only a UI hint: each play
-// request is fresh, including retries, and uses the browser's current session.
+// Ordinary status checks may share work. A fresh identity check starts its
+// own request even when the previous account's response is still in flight.
 let checkingBili;
-function biliNavigation() {
-  if (!checkingBili) {
-    checkingBili=biliGet('/x/web-interface/nav').then(({data,code})=>({
+function biliNavigation(fresh=false) {
+  if (fresh || !checkingBili) {
+    const pending=biliGet('/x/web-interface/nav').then(({data,code})=>({
       access:code===-101 || data?.isLogin===false ? 'guest' : data?.isLogin===true ? 'login' : 'unknown',
       data
-    })).catch(()=>({access:'unknown'})).finally(()=>{checkingBili=null;});
+    })).catch(()=>({access:'unknown'})).finally(()=>{
+      if (checkingBili===pending) checkingBili=null;
+    });
+    checkingBili=pending;
   }
   return checkingBili;
 }
@@ -89,7 +92,7 @@ function biliTracks(tracks,download) {
   }
   return result;
 }
-// 已核验播放权限后才单独请求字幕目录。只把语言和可信 HTTPS 地址交给下载引擎。
+// 复用已核验分集的播放器响应，章节只传起止秒数和标题。
 async function biliSubtitles(bvid,cid) {
   const {code,data}=await biliGet('/x/player/wbi/v2?bvid='+bvid+'&cid='+cid);
   const access=await biliStatus();
@@ -111,7 +114,18 @@ async function biliSubtitles(bvid,cid) {
       if (subtitles.length===48) break;
     } catch {}
   }
-  return {access,subtitles};
+  const result={access,subtitles};
+  if (Array.isArray(data.view_points)) {
+    const points=[];
+    for (const point of data.view_points.slice(0,1024)) {
+      if (!point || typeof point.content!=='string' || !Number.isFinite(point.from) || point.from<0) continue;
+      const row={from:point.from,content:point.content.slice(0,256)};
+      if (Number.isFinite(point.to)) row.to=point.to;
+      points.push(row);
+    }
+    if (points.length) result.view_points=points;
+  }
+  return result;
 }
 
 async function biliPlayback({ep,bvid,cid,download,subtitles,audioOnly}={}) {

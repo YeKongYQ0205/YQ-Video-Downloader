@@ -43,6 +43,24 @@ type searchIdentity struct {
 	Player string `json:"player,omitempty"`
 }
 
+func (s searchIdentity) valid() bool {
+	return (s.Work == "" || validTrackDigest(s.Work)) && (s.Player == "" || validTrackDigest(s.Player))
+}
+
+// Preserve the extractor's fingerprints only for pages which can change
+// the featured work. A direct file or a site-specific ID is its own key.
+func (c candidate) origin() searchIdentity {
+	id := c.item.sourceID
+	if id == (searchIdentity{}) || !id.valid() {
+		return searchIdentity{}
+	}
+	u := webURL(c.target.url)
+	if kind, _ := douyinURLTarget(u); u == nil || kind != "" || biliURLTarget(u) != "" || c.target.index == 0 && mediaLink(u) {
+		return searchIdentity{}
+	}
+	return id
+}
+
 func searchSourceID(id string, target videoTarget, media string) searchIdentity {
 	if id == "" || len(id) > 1024 || strings.ContainsAny(id, "/?#=&") || sensitiveMediaText(id) {
 		return searchIdentity{}
@@ -127,6 +145,10 @@ func (c *searchCard) clearTarget() {
 	c.SourceID = searchIdentity{}
 }
 
+func storedSearchRow(row candidate) bool {
+	return row.item.Status != "error" && webURL(row.target.url) != nil
+}
+
 func newSearchFile(s searchSnapshot) (searchRecordFile, error) {
 	if len(s.Rows) == 0 || len(s.Rows) > maxExpandedLinks {
 		return searchRecordFile{}, errSearchSave
@@ -140,11 +162,10 @@ func newSearchFile(s searchSnapshot) (searchRecordFile, error) {
 	}
 	players := make(map[[2]string]int)
 	for _, row := range s.Rows {
-		u := webURL(row.target.url)
-		if u == nil || row.item.Status == "error" {
+		if !storedSearchRow(row) {
 			continue
 		}
-		card := newSearchCard(row, u)
+		card := newSearchCard(row, webURL(row.target.url))
 		if card.Index > 0 {
 			key := [2]string{card.Page, card.SourceID.Player}
 			if first, ok := players[key]; ok {
@@ -190,8 +211,7 @@ func (c searchCard) checkedPage() (*url.URL, bool) {
 	if u == nil {
 		return nil, c.SourceID == (searchIdentity{}) && c.CID == 0 && c.Index == 0
 	}
-	return u, c.reusable(u) && (c.SourceID.Work == "" || validTrackDigest(c.SourceID.Work)) &&
-		(c.SourceID.Player == "" || validTrackDigest(c.SourceID.Player))
+	return u, c.reusable(u) && c.SourceID.valid()
 }
 
 func (f searchRecordFile) restore() (searchSnapshot, error) {

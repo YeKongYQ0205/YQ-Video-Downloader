@@ -133,7 +133,7 @@ func (row candidate) needsTitle() bool {
 	return row.item.Title == fallbackItem(row.target).Title || strings.HasPrefix(row.item.Title, "视频 ")
 }
 
-// metadataRow 分开读取条目、备用封面和格式列表。忽略列表容器、无效索引和明确的纯音频条目。
+// metadataRow 分开读取条目、备用封面和格式列表。仅在直接输入音频文件时接受纯音频条目。
 func metadataRow(line string, source videoTarget, flat bool) (candidate, bool) {
 	raw, lastThumb, _ := strings.Cut(line, "\t")
 	lastThumb, formats, _ := strings.Cut(lastThumb, "\t")
@@ -141,8 +141,11 @@ func metadataRow(line string, source videoTarget, flat bool) (candidate, bool) {
 	if json.Unmarshal([]byte(raw), &data) != nil || data.Type == "playlist" || data.Type == "multi_video" || data.Index < 0 || data.Index > maxExpandedLinks {
 		return candidate{}, false
 	}
-	if data.VideoCodec == "none" && (data.Ext == "mp3" || data.Ext == "m4a" || data.Ext == "wav" || data.Ext == "ogg") {
-		return candidate{}, false
+	if data.VideoCodec == "none" && audioFile("."+strings.ToLower(data.Ext)) {
+		u := webURL(source.url)
+		if source.index != 0 || u == nil || !audioFile(strings.ToLower(path.Ext(u.Path))) {
+			return candidate{}, false
+		}
 	}
 	target := source
 	if flat && data.Index > 0 {
@@ -244,9 +247,9 @@ func mediaHeaders(ctx context.Context, raw, source string) (int64, bool, resolve
 	if u == nil || raw == source {
 		return 0, false, ""
 	}
-	// 直接输入的 MP3 / M4A 和视频一样可以按响应头预估。页面发现仍限定视频。
+	// 直接输入的音频文件和视频一样可以按响应头预估。页面发现仍限定视频。
 	ext := strings.ToLower(path.Ext(u.Path))
-	audio := source == "" && (ext == ".mp3" || ext == ".m4a")
+	audio := source == "" && audioFile(ext)
 	if !audio && !videoFile(ext) {
 		return 0, false, ""
 	}

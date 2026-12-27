@@ -3,7 +3,7 @@
 // The desktop view owns the selection. It only sends one-based catalog
 // positions and option numbers to the engine, never downloader arguments.
 const VideoBatch = (() => {
-  const defaults = {concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,
+  const defaults = {concurrency:5,performanceMode:'balanced',quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,
     audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true};
   const subtitleNames={auto:'自动', 'zh-Hans':'简体中文', 'zh-Hant':'繁体中文', en:'英语',ja:'日语',ko:'韩语'};
   const rates=['192','128','64'];
@@ -24,6 +24,57 @@ const VideoBatch = (() => {
     if (!Array.isArray(values)) return [];
     return values.includes('auto')?['auto']:Object.keys(subtitleNames).filter(k=>values.includes(k));
   }
+  const dmFormats=['ass','xml','json'];
+  const dmSelection=values=>Array.isArray(values)?dmFormats.filter(k=>values.includes(k)):[];
+  const audioFormats={m4a:'M4A',mp3:'MP3',flac:'FLAC',wav:'WAV',original:'保留原音轨'};
+  const audioFormatLabel=value=>Object.hasOwn(audioFormats,value)?audioFormats[value]:'M4A';
+  const hasBiliMedia=item=>!!item.biliAccess || /^(?:bilibili|(?:[\w-]+\.)*bilibili\.com|b23\.tv|哔哩哔哩)$/i.test(item.source||item.platform||'');
+  function attachmentLabels(item,p) {
+    const dy=item.source==='抖音';
+    return [p.cover?'封面':'',dy && p.caption?'文案':'',!dy && p.subtitles?.length?'字幕':'',
+      hasBiliMedia(item) && p.danmaku?.length?'弹幕':''].filter(Boolean);
+  }
+  // Old preferences and unfinished tasks use the primary media type. An
+  // explicit image choice overrides its old "video / gallery" default.
+  function contentChoices(p) {
+    return {video:!p.mode,audio:p.mode==='audio' || !p.mode && p.extraAudio===true,
+      images:typeof p.saveImages==='boolean'?p.saveImages:!p.mode};
+  }
+  // Availability is the union of the selected works, even before resolution.
+  // Submission still checks each individual work with applicable().
+  function availableContent(items) {
+    const works=items.filter(canSelect);
+    const video=works.some(i=>!i.imageCount);
+    return {video,audio:video,cover:works.length>0,subtitles:works.some(i=>i.source!=='抖音'),
+      images:works.some(i=>i.imageCount>0),caption:works.some(i=>i.source==='抖音'),danmaku:works.some(hasBiliMedia)};
+  }
+  function checkedContent(p) {
+    return {...contentChoices(p),cover:p.cover,subtitles:!!p.subtitles?.length,caption:p.caption,danmaku:!!p.danmaku?.length};
+  }
+  // Retain the language and format presets even with the corresponding box off.
+  function withContent(p,checked) {
+    const {video,audio,images,cover,subtitles,caption,danmaku}=checked;
+    return {...p,mode:video?'':audio?'audio':'extras',extraAudio:video && audio,saveImages:images,
+      cover,caption,subtitles:subtitles?p.subtitleLanguages:[],danmaku:danmaku?p.danmakuFormats:[],
+      danmakuExternal:danmaku && p.danmakuExternal};
+  }
+  function applicable(item,p) {
+    const main=contentChoices(p);
+    return (item.imageCount?main.images:main.video || main.audio) || attachmentLabels(item,p).length>0;
+  }
+  function hasContent(p) {
+    const {video,audio,images}=contentChoices(p);
+    return !!(video || audio || images || p.cover || p.caption || p.subtitles?.length || p.danmaku?.length);
+  }
+  function mp4Conflict(p) {
+    return !p.mode && p.videoFormat==='mp4' && ['embed','both'].includes(p.saveMode) &&
+      !!p.danmaku?.length && !p.danmakuExternal;
+  }
+  function videoContainer(p,item) {
+    if (p.videoFormat==='mkv' || p.videoFormat==='mp4') return p.videoFormat.toUpperCase();
+    if (p.danmaku?.length && (p.saveMode==='embed' || p.saveMode==='both') && (!item || hasBiliMedia(item))) return 'MKV';
+    return '';
+  }
   function mediaConfig(value={}) {
     const mode=['audio','extras'].includes(value.mode)?value.mode:'';
     const cover=value.cover===true;
@@ -33,19 +84,55 @@ const VideoBatch = (() => {
     // 旧版只保存实际下载的字幕。关闭下载时仍记住语言，不把预选当作启用。
     const subtitles=subtitleSelection(value.subtitles);
     const languages=subtitles.length?subtitles:subtitleSelection(value.subtitleLanguages);
-    return {mode,cover,caption:value.caption===true,codec,subtitles,quality,audioQuality,subtitleLanguages:languages.length?languages:['auto']};
+    const videoFormat=['mp4','mkv'].includes(value.videoFormat)?value.videoFormat:'auto';
+    const audioFormat=typeof value.audioFormat==='string' && Object.hasOwn(audioFormats,value.audioFormat)?value.audioFormat:'m4a';
+    const saveMode=['embed','both'].includes(value.saveMode)?value.saveMode:'separate';
+    const danmaku=dmSelection(value.danmaku);
+    const formats=danmaku.length?danmaku:dmSelection(value.danmakuFormats);
+    const danmakuExternal=value.danmakuExternal===true && videoFormat==='mp4' && saveMode!=='separate' && danmaku.length>0;
+    return {mode,extraAudio:!mode && value.extraAudio===true,saveImages:typeof value.saveImages==='boolean'?value.saveImages:null,
+      cover,caption:value.caption===true,codec,subtitles,quality,audioQuality,subtitleLanguages:languages.length?languages:['auto'],
+      videoFormat,audioFormat,saveMode,danmaku,danmakuFormats:formats.length?formats:['ass'],danmakuExternal,chapters:value.chapters===true};
   }
   function outputFields(value) {
-    const {mode,cover,caption,codec,subtitles}=mediaConfig(value);
-    return {mode,cover,...(caption?{caption}:{}),codec:mode?'':codec,subtitles};
+    const {mode,extraAudio,saveImages,cover,caption,codec,subtitles,videoFormat,audioFormat,saveMode,danmaku,danmakuExternal,chapters}=mediaConfig(value);
+    const output={mode,cover,...(caption?{caption}:{}),codec:mode?'':codec,subtitles};
+    if (saveImages!==null) output.saveImages=saveImages;
+    if (extraAudio) output.extraAudio=true;
+    if (danmaku.length) output.danmaku=!mode && saveMode==='embed' && !danmakuExternal?['ass']:danmaku;
+    if (mode==='audio' || extraAudio) output.audioFormat=audioFormat;
+    if (!mode) {
+      Object.assign(output,{videoFormat,saveMode});
+      if (danmakuExternal) output.danmakuExternal=true;
+      if (chapters) output.chapters=true;
+    }
+    return output;
+  }
+  function replayFields(row,reuseSpec) {
+    if (row.type!=='extras' && (!reuseSpec || (!row.saveMode && !row.audioFormat && !row.videoFormat))) return null;
+    const kinds=row.extras||[];
+    const subtitles=subtitleSelection(row.subtitles||kinds);
+    const danmaku=dmSelection(row.danmaku||kinds.map(k=>k.startsWith('danmaku-')?k.slice(8):''));
+    return {cover:row.cover || kinds.includes('cover'),caption:row.caption || kinds.includes('caption'),subtitles,
+      danmaku,danmakuExternal:!!row.danmakuExternal,videoFormat:row.videoFormat||'auto',saveMode:row.saveMode||'separate',
+      audioFormat:row.audioFormat||'m4a',chapters:!!row.chapters};
   }
   function outputLabel(value,compact=false) {
-    const {mode,cover,caption,codec,subtitles}=outputFields(value);
-    const main=mode==='audio'?(compact?'仅音频':'仅音频 M4A'):mode==='extras'?'仅附件':compact?'视频':'视频含声音';
+    const {mode,extraAudio,saveImages,cover,caption,codec,subtitles,audioFormat,saveMode,danmaku,danmakuExternal,chapters}=outputFields(value);
+    if (!hasContent(value)) return '未选择下载内容';
+    const main=mode==='audio'?(saveImages?'独立音频 ':'仅音频 ')+audioFormatLabel(audioFormat):
+      mode==='extras'?(saveImages?'图文原图':'仅附件'):compact?'视频':'视频含声音';
     const video=mode?'':codec||(compact?'':'自动编码');
     const captions=compact?'字幕':'字幕 '+subtitles.map(k=>subtitleNames[k]).join('、');
     const audio=mode!=='extras' && rates.includes(value.audioQuality)?'优先 '+value.audioQuality+' kbps':'';
-    return [main,video,audio,cover?'封面':'',caption?'抖音文案':'',subtitles.length?captions:''].filter(Boolean).join(' · ');
+    const container=mode?'':videoContainer(value);
+    const storage=!mode && (cover || subtitles.length || danmaku?.length && !danmakuExternal)?
+      saveMode==='embed'?'内嵌':saveMode==='both'?'内嵌并另存':'独立保存':'';
+    const comments=danmaku?.length?(danmakuExternal?'弹幕另存':'弹幕')+
+      (compact || saveMode==='embed' && !danmakuExternal?'':' '+danmaku.join('/').toUpperCase()):'';
+    return [main,container,video,audio,extraAudio?'独立音频 '+audioFormatLabel(audioFormat):'',
+      saveImages && mode!=='extras'?'图文原图':'',storage,cover?'封面':'',subtitles.length?captions:'',comments,chapters?'章节':'',
+      caption?'抖音文案':''].filter(Boolean).join(' · ');
   }
   const namingExamples={剧名:'星河',集号:'12',标题:'夏日',画质:'1080P',编码:'H.264',序号:'01',
     作者:'小林',发布日期:'2026-06-12',来源:'bilibili',音质:'AAC 192 kbps'};
@@ -66,21 +153,27 @@ const VideoBatch = (() => {
   function namingPreview(value,settings={},batch=false) {
     const {mode,quality,codec,audioQuality}=typeof settings==='string'?{mode:settings}:settings;
     const prefix=batch && settings.autoNumber && !value.includes('{序号}')?'01 - ':'';
-    const ext=mode==='audio'?'.m4a':mode==='extras'?'':'.mp4';
-    const samples=mode==='audio'?{...namingExamples,画质:'音频',编码:'AAC'}:
+    const audio=audioFormatLabel(settings.audioFormat);
+    const ext=mode==='audio'?audio==='保留原音轨'?'.m4a':'.'+audio.toLowerCase():mode==='extras'?'':'.'+(videoContainer(settings)||'MP4').toLowerCase();
+    const samples=mode==='audio'?{...namingExamples,画质:'音频',编码:['M4A','保留原音轨'].includes(audio)?'AAC':audio==='WAV'?'PCM':audio}:
       mode==='extras'?{...namingExamples,画质:'附件',编码:'附件',音质:'附件'}:
       {...namingExamples,画质:quality && quality!=='best'?quality+'P':namingExamples.画质,编码:codec||namingExamples.编码};
     if (mode!=='extras' && rates.includes(audioQuality)) samples.音质='AAC '+audioQuality+' kbps';
+    if (mode==='extras' && !hasContent(settings)) return '请选择下载内容';
+    if (mode==='extras' && settings.saveImages) return prefix+'夏日 / 001.jpg';
     if (!value && mode==='extras') {
       const language=settings.subtitles?.[0];
-      return prefix+samples.标题+(settings.cover?'.cover.jpg':settings.caption?'.txt':'.'+(language && language!=='auto'?language:'zh-Hans')+'.srt');
+      return prefix+samples.标题+(settings.cover?'.cover.jpg':settings.caption?'.txt':!language && settings.danmaku?.length?
+        '.danmaku.'+settings.danmaku[0]:'.'+(language && language!=='auto'?language:'zh-Hans')+'.srt');
     }
-    return prefix+(value||'{标题}').replace(nameField,(_,key)=>samples[key])+ext;
+    const stem=prefix+(value||'{标题}').replace(nameField,(_,key)=>samples[key]);
+    return stem+ext+(!mode && settings.extraAudio?'、'+stem+(settings.audioFormat==='original'?'（原音轨）':'.'+audio.toLowerCase()):'');
   }
   function preferences(value,legacyUpdate) {
     if (!value || typeof value!=='object') value={};
     const p={...defaults,...mediaConfig(value)};
-    if (p.mode==='extras' && !p.cover && !p.caption && !p.subtitles.length) p.mode='';
+    if (p.saveImages===null && !hasContent(p)) p.mode='';
+    if (['balanced','performance','eco'].includes(value.performanceMode)) p.performanceMode=value.performanceMode;
     if (Number.isInteger(value.concurrency) && value.concurrency>=1 && value.concurrency<=8) p.concurrency=value.concurrency;
     if (Number.isInteger(value.rateKiB) && value.rateKiB>=1 && value.rateKiB<=1048576) p.rateKiB=value.rateKiB;
     p.autoResolve=value.autoResolve===true;
@@ -161,10 +254,10 @@ const VideoBatch = (() => {
     const prefix=id[0].toLowerCase()==='b'?'BV':'av';
     return new URL('https://www.bilibili.com/video/'+prefix+id.slice(2)+(parts.length?'?p='+parts[0]:''));
   }
-  function parse(input) {
+  function parse(input,onLink) {
     if (input.length>100000) return {error:'输入过长，请分批添加链接。'};
     const invalidLines=[], lines=input.split(/\r\n?|\n/);
-    const urls=new Set(),works=new Set();
+    const urls=new Set(),works=new Map();
     let duplicates=0, lists=0, hasBili=false, hasDouyin=false, hasLive=false;
     for (const [index,line] of lines.entries()) {
       // Consume whole web addresses first so IDs in a URL never produce
@@ -214,10 +307,11 @@ const VideoBatch = (() => {
         if (dy) {
           hasDouyin=true;u=new URL(dy.url);
           if (dy.room) hasLive=true;
-          if (dy.id && works.has(dy.id)) {duplicates++;continue;}
-          if (dy.id) works.add(dy.id);
+          if (dy.id && !works.has(dy.id)) works.set(dy.id,u.href);
         }
-        if (urls.has(u.href)) {duplicates++; continue;}
+        const href=works.get(dy?.id)||u.href;
+        onLink?.(index,match,href);
+        if (urls.has(href)) {duplicates++; continue;}
         urls.add(u.href);
         if (urls.size>50) return {error:'一次最多检索 50 个链接，请分批添加。'};
         if (biliPage(u)) hasBili=true;
@@ -231,6 +325,31 @@ const VideoBatch = (() => {
     const hint=`已识别 ${urls.size} 个链接` +
       (duplicates ? `，已合并 ${duplicates} 个重复链接` : /^[1-9]\d{0,6}$/.test(page) ? `，将检索第 ${page} 页` : '');
     return {urls:[...urls], duplicates, hasBili, hasDouyin, hasLive, warning, invalidLines, hint:lists ? hint+' · 含 '+lists+' 个列表' : hint};
+  }
+  // The catalog holds normalized URLs. Match them with the original tokens,
+  // including duplicates, without rewriting a skipped share or invalid ID.
+  function remainingDraft(input,submitted) {
+    if (!submitted?.length) return input;
+    const urls=new Set(submitted),keep=new Set(),cuts=new Map();
+    const parsed=parse(input,(i,match,href)=>{
+      if (!urls.has(href)) {keep.add(i);return;}
+      if (!cuts.has(i)) cuts.set(i,[]);
+      cuts.get(i).push([match.index,match.index+match[0].length]);
+    });
+    if (parsed.error) return input;
+    for (const n of parsed.invalidLines) keep.add(n-1);
+    const remaining=[];
+    for (const [i,line] of input.split(/\r\n?|\n/).entries()) {
+      if (!keep.has(i)) continue;
+      if (!cuts.has(i)) {remaining.push(line);continue;}
+      let offset=0,rest='';
+      for (const [start,end] of cuts.get(i)) {
+        rest+=line.slice(offset,start);
+        offset=end;
+      }
+      remaining.push((rest+line.slice(offset)).trim());
+    }
+    return remaining.join('\n');
   }
   function size(n) {
     if (!Number.isFinite(n) || n<=0) return '0 B';
@@ -292,7 +411,8 @@ const VideoBatch = (() => {
     const free=p.same?Math.min(p.outputFree,p.tempFree):p.outputFree;
     const need=p.same?p.sharedNeed:p.outputNeed;
     const estimate=(bytes,label)=>p.unknown && !bytes?'占用未知':(p.unknown?'已知项':'')+label+size(bytes);
-    const duplicates=p.skipped?.length?'将跳过 '+p.skipped.length+' 项':saved?'已保存 '+saved+' 项':'';
+    const partial=p.matches?.some(m=>m.savedPart==='video'||m.savedPart==='audio');
+    const duplicates=p.skipped?.length?'将跳过 '+p.skipped.length+' 项':saved?(partial?'有 '+saved+' 项存在已保存的文件':'已保存 '+saved+' 项'):'';
     if (p.allSkipped) return {brief:duplicates,summary:duplicates+'，本次无需下载',destination:'本次无需下载',
       total:'所选项目均已保存',output:'无需新增空间',temp:'无需新增空间'};
     const unknown=p.unknown?p.unknown+' 项大小未知':'';
@@ -380,7 +500,7 @@ const VideoBatch = (() => {
   }
   const canSelect=item=>!item.readOnly && item.status!=='preview' && item.status!=='protected' && item.status!=='live' && !item.liveID;
   function coverLabel({count=0,total=0,pending=0,active=''}={}) {
-    const running={queued:'排队中',downloading:'下载中',paused:'已暂停'}[active];
+    const running={queued:'排队中',downloading:'下载中',paused:'已暂停',reconnecting:'等待网络'}[active];
     const progress=count?'已下载 '+count+(total>=count?'/'+total:''):'';
     const complete=!!(count && count===total && !pending && !running);
     const label=running || (complete?'已下载':progress) || (pending?'待核实':'');
@@ -396,7 +516,8 @@ const VideoBatch = (() => {
       seen.add(path.toLowerCase());
       options.push({folder:path,recentFolder:index+1});
     });
-    if (picked && !seen.has(picked.toLowerCase())) options.splice(1,0,{folder:picked,usePickedFolder:true});
+    if (picked && picked.toLowerCase()===folder?.toLowerCase()) options[0].usePickedFolder=true;
+    else if (picked && !seen.has(picked.toLowerCase())) options.splice(1,0,{folder:picked,usePickedFolder:true});
     return options;
   }
 
@@ -413,6 +534,7 @@ const VideoBatch = (() => {
       this.phase='';
       this.searchID='';
       this.restored=false;
+      this.selectionSaved=false;
       this.edited=false;
       this.stale=new Set();
       this.sessionChanged=false;
@@ -450,7 +572,7 @@ const VideoBatch = (() => {
     }
     audioResolution(prefs) {
       if (prefs.mode==='extras' || !rates.includes(prefs.audioQuality)) return null;
-      return this.resolution(prefs,false,item=>item.status==='pending');
+      return this.resolution(prefs,false,item=>!item.imageCount && item.status==='pending');
     }
     downloadResolution(prefs) {
       if (!this.restored) return this.audioResolution(prefs);
@@ -479,11 +601,12 @@ const VideoBatch = (() => {
       if (s.id!==this.id) return false;
       if (s.searchID) this.searchID=s.searchID;
       if (s.restored) this.restored=true;
+      if (s.selectionSaved) this.selectionSaved=true;
       const starting=s.phase==='resolving' && this.phase!==s.phase;
       const initial=s.phase==='results' && (!this.phase || this.phase==='searching');
       if (starting) {
         this.sessionChanged=false;
-        const fields=['biliAccess','options','audioTracks','preferred','resolvedQuality'];
+        const fields=['biliAccess','options','audioTracks','preferred','resolvedQuality','pickChanged','originalFormat','originalAudio'];
         for (const link of this.resolving) {
           this.stale.delete(link);
           const item=this.items[link-1];
@@ -527,7 +650,7 @@ const VideoBatch = (() => {
         const first=this.items[0]?.source;
         this.commonSource=first && (this.collection || this.items.length>1) &&
           this.items.every(item=>item.source===first)?first:'';
-        if (!this.restored) this.setVisible(this.items.filter(item=>item.preselected),true);
+        if (!this.restored || this.selectionSaved) this.setVisible(this.items.filter(item=>item.preselected),true);
       }
       return true;
     }
@@ -607,18 +730,24 @@ const VideoBatch = (() => {
         bitrate:video.bitrate && track.audioRate?video.bitrate+track.audioRate:0,
         estimated:!!(video.estimated || track.estimated)};
     }
+    selectionRequest() {
+      // Filters never limit what is saved. An empty array explicitly clears all.
+      return {id:this.id,selected:[...this.selected],formats:Object.fromEntries(this.choices),
+        audioTracks:Object.fromEntries(this.audioChoices)};
+    }
     setVisible(rows,checked) {
       for (const item of rows) {
         if (checked && canSelect(item)) this.selected.add(item.link);
         else this.selected.delete(item.link);
       }
     }
-    statusRequest({quality,mode,codec,audioQuality},ticket) {
-      const audio=mode==='audio';
-      const request={id:this.id,ticket,quality,mode:audio?'audio':'',codec:audio?'':codec,formats:{},audioTracks:{}};
+    statusRequest(prefs,ticket) {
+      const {quality,audioQuality}=prefs;
+      const request={...outputFields(prefs),id:this.id,ticket,quality,formats:{},audioTracks:{}};
+      if (request.mode==='extras') return request;
       for (const item of this.items) {
-        if (!canSelect(item) || item.status!=='resolved') continue;
-        const n=audio?0:this.choice(item,quality,codec);
+        if (!canSelect(item) || item.status!=='resolved' || item.imageCount) continue;
+        const n=request.mode?0:this.choice(item,quality,request.codec);
         if (n) request.formats[item.link]=n;
         const track=this.audioChoice(item,n,request.mode,audioQuality);
         if (track) request.audioTracks[item.link]=track;
@@ -645,27 +774,35 @@ const VideoBatch = (() => {
       }
       return term ? this.items.filter(item=>[item.title,item.author,item.series,item.source,item.format,item.liveID].some(s=>s?.toLowerCase().includes(term))) : this.items;
     }
-    submission(options,{action='startSelected',repeat,duplicates,revision,skip,repeatPolicy=options.repeatPolicy,usePickedFolder,recentFolder,rememberFolder}={}) {
+    submission(options,{action='startSelected',repeat,duplicates,matches,revision,skip,repeatPolicy=options.repeatPolicy,usePickedFolder,recentFolder,rememberFolder,pinDefault}={}) {
       if (!this.selected.size || !['results','resolved'].includes(this.phase) || this.needsVerification()) return null;
       const {quality,concurrency,notify,naming}=options;
       const output=outputFields(options);
-      if (output.mode==='extras' && !output.cover && !output.caption && !output.subtitles.length) return null;
+      if (mp4Conflict(output)) return null;
       const selected=[], formats={}, audioTracks={}, previews=[];
       // Only reindex the previews. The engine must see every original row and
       // check the current receipt before applying the user's skip decision.
       if (repeat==='partial' && (!revision || !Array.isArray(skip))) return null;
       const skipped=repeat==='skip'?new Set(duplicates):repeat==='partial'?new Set(skip):null;
+      const partial=new Map();
+      for (const m of matches||[]) {
+        if ((skipped?.has(m.link) || !repeat && repeatPolicy==='match' && m.status==='same') &&
+            (m.savedPart==='video' || m.savedPart==='audio')) partial.set(m.link,m.savedPart);
+      }
       for (const item of this.items) {
         const {link,title,thumbnail,duration,format}=item;
         if (!canSelect(item) || !this.selected.has(link)) continue;
+        if (!applicable(item,output)) continue;
         const chosen=output.mode || item.imageCount?0:this.choice(item,quality,output.codec);
         if (chosen) formats[link]=chosen;
         const audio=item.imageCount?0:this.audioChoice(item,chosen,output.mode,options.audioQuality);
         if (audio) audioTracks[link]=audio;
         selected.push(link);
-        if (action==='startSelected' && !skipped?.has(link)) {
-          const media=output.mode==='audio'?'M4A':output.mode==='extras'?'附件':chosen?item.options[chosen-1].ext:format;
-          previews.push({original:link,title,thumbnail,duration,format:media,...(!output.mode && item.imageCount?{imageCount:item.imageCount}:{})});
+        if (action==='startSelected' && (!skipped?.has(link) || partial.has(link))) {
+          const album=item.imageCount && contentChoices(output).images;
+          const media=item.imageCount?(album?'图文':'附件'):output.mode==='audio'||partial.get(link)==='video'?audioFormatLabel(output.audioFormat):output.mode==='extras'?'附件':
+            videoContainer(output,item)||(chosen?item.options[chosen-1].ext:format);
+          previews.push({original:link,title,thumbnail,duration,format:media,...(album?{imageCount:item.imageCount}:{})});
         }
       }
       if (!selected.length) return null;
@@ -674,7 +811,7 @@ const VideoBatch = (() => {
         if (!Number.isSafeInteger(recentFolder) || recentFolder<1 || usePickedFolder) return null;
         request.recentFolder=recentFolder;
       } else if (usePickedFolder) request.usePickedFolder=true;
-      if (action==='startSelected' && rememberFolder && (usePickedFolder || recentFolder)) request.rememberFolder=true;
+      if (action==='startSelected' && rememberFolder && (usePickedFolder || recentFolder || pinDefault)) request.rememberFolder=true;
       if (!output.mode) request.formats=formats;
       if (Object.keys(audioTracks).length) request.audioTracks=audioTracks;
       if (naming) request.naming=naming;
@@ -686,7 +823,7 @@ const VideoBatch = (() => {
       return {request,previews};
     }
   }
-  const runningBatch=state=>['queued','preparing','downloading','merging','retrying','pausing','cancelling'].includes(state.status);
+  const runningBatch=state=>['queued','preparing','downloading','merging','retrying','reconnecting','pausing','cancelling'].includes(state.status);
   const remainingItems=state=>state.status==='done'?0:Math.max(0,(state.links||0)-(state.removed||0)-(state.finished?.length??state.completed??0));
 
   // The selected batch controls only the details view. Other batches keep
@@ -744,6 +881,7 @@ const VideoBatch = (() => {
     }
     clear() { this.jobs.clear();this.selected=''; }
   }
-  return {preferences,mediaConfig,preferredAudio,outputLabel,audioLabel,audioMenu,validNaming,namingPreview,nameParts,nameKeys,describePlan,parse,droppedLinks,shortcutUrl,size,time,formatSize,describe,qualityLabel,codecLabel,qualityNumbers,formatMenus,canSelect,coverLabel,destinationOptions,Catalog,Batches,runningBatch,remainingItems,missingPictures};
+  return {preferences,mediaConfig,contentChoices,availableContent,checkedContent,withContent,hasContent,applicable,outputFields,mp4Conflict,hasBiliMedia,attachmentLabels,audioFormatLabel,videoContainer,replayFields,
+    preferredAudio,outputLabel,audioLabel,audioMenu,validNaming,namingPreview,nameParts,nameKeys,describePlan,parse,remainingDraft,droppedLinks,shortcutUrl,size,time,formatSize,describe,qualityLabel,codecLabel,qualityNumbers,formatMenus,canSelect,coverLabel,destinationOptions,Catalog,Batches,runningBatch,remainingItems,missingPictures};
 })();
 if (typeof module!=='undefined') module.exports=VideoBatch;

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -33,31 +32,38 @@ type searchJobView struct {
 // Embedded only in searchQueue frames. The host also consumes these counts
 // when the main page is hidden or a different catalog is being edited.
 type SearchQueueView struct {
-	Action        string           `json:"action,omitempty"`
-	Serial        int              `json:"serial,omitempty"`
-	SearchJobs    []searchJobView  `json:"searchJobs"`
-	SearchCount   int              `json:"searchCount"`
-	SearchRunning int              `json:"searchRunning"`
-	SearchQueued  int              `json:"searchQueued"`
-	SearchSaving  int              `json:"searchSaving"`
-	SearchBusy    bool             `json:"searchBusy"`
-	SearchFailed  bool             `json:"searchFailed"`
-	SearchFrozen  bool             `json:"searchFrozen"`
-	SearchStatus  string           `json:"searchStatus,omitempty"`
-	Count         int              `json:"count"`
-	SearchRows    *[]searchSummary `json:"searchRows,omitempty"`
-	SearchTotal   int              `json:"searchTotal"`
-	SearchLimit   int              `json:"searchLimit,omitempty"`
-	SearchPage    int              `json:"searchPage,omitempty"`
-	SearchRemove  int              `json:"searchRemove,omitempty"`
-	Revision      string           `json:"revision,omitempty"`
+	Action          string           `json:"action,omitempty"`
+	Serial          int              `json:"serial,omitempty"`
+	SearchJobs      []searchJobView  `json:"searchJobs"`
+	SearchCount     int              `json:"searchCount"`
+	SearchRunning   int              `json:"searchRunning"`
+	SearchQueued    int              `json:"searchQueued"`
+	SearchSaving    int              `json:"searchSaving"`
+	SearchBusy      bool             `json:"searchBusy"`
+	SearchFailed    bool             `json:"searchFailed"`
+	SearchFrozen    bool             `json:"searchFrozen"`
+	SearchStatus    string           `json:"searchStatus,omitempty"`
+	Count           int              `json:"count"`
+	SearchRows      *[]searchSummary `json:"searchRows,omitempty"`
+	SearchIDs       []string         `json:"searchIDs,omitempty"`
+	SearchRemoved   []string         `json:"searchRemoved,omitempty"`
+	SearchFailedIDs []string         `json:"searchFailedIDs,omitempty"`
+	SearchTotal     int              `json:"searchTotal"`
+	SearchLimit     int              `json:"searchLimit,omitempty"`
+	SearchPage      int              `json:"searchPage,omitempty"`
+	SearchRemove    int              `json:"searchRemove,omitempty"`
+	Revision        string           `json:"revision,omitempty"`
 }
 
 type searchJob struct {
 	searchJobView
-	retryDouyin *douyinQuery
-	input       searchInput
-	result      searchSnapshot
+	retryDouyin           *douyinQuery
+	input                 searchInput
+	result                searchSnapshot
+	resume                map[int]inspection
+	recovered, suspending bool
+	sealed                bool
+	pause                 *pendingSearch
 }
 
 type searchQueue struct {
@@ -78,6 +84,8 @@ type searchQueue struct {
 	seen            map[videoTarget]bool
 	lastProgress    time.Time
 	progressPending bool
+	lastCheckpoint  time.Time
+	dirty           bool
 
 	ioDone  <-chan searchIOResult
 	pending []searchIO
@@ -142,7 +150,7 @@ func (q *searchQueue) handle(req request, recent []string) bool {
 	case "searchQueue":
 		q.emit(searchReply(req, "ok"))
 		return true
-	case "searchAdd", "searchOpen", "searchList", "searchStop", "searchRetry", "searchLimit", "searchForget":
+	case "searchAdd", "searchOpen", "searchPick", "searchList", "searchStop", "searchRetry", "searchLimit", "searchForget":
 	default:
 		return false
 	}
@@ -161,11 +169,13 @@ func (q *searchQueue) handle(req request, recent []string) bool {
 			q.reject(req, msg)
 			break
 		}
-		title := map[string]string{"home": "链接检索", "space": "个人空间", "basket": "抖音暂存篮", "history": "历史作品"}[s.source]
 		req.ID = newTask(nil).ID
+		j := newSearchJob(req.ID, q.serial+1, s)
+		if err := q.paths.writePending(j.checkpoint(nil), enqueueSearch); err != nil {
+			q.reject(req, err.Error())
+			break
+		}
 		q.serial++
-		j := &searchJob{input: s, searchJobView: searchJobView{ID: req.ID, Serial: q.serial, Source: s.source,
-			Phase: "queued", Title: fmt.Sprintf("%s · %d 个链接", title, len(s.urls)), Total: len(s.urls)}}
 		q.jobs = append(q.jobs, j)
 		q.startNext()
 		q.emit(searchReply(req, "accepted"))
@@ -180,6 +190,17 @@ func (q *searchQueue) handle(req request, recent []string) bool {
 			req.Mode == "stop" && (j.Phase == "searching" || j.Phase == "stopping")) {
 			q.reject(req, "检索状态已变化，请重新确认。")
 			break
+		}
+		if j.Phase == "queued" {
+			if err := q.paths.retirePending(j.ID); err != nil {
+				q.reject(req, err.Error())
+				break
+			}
+		} else if j.Phase == "searching" {
+			if err := q.sealStop(j); err != nil {
+				q.reject(req, err.Error())
+				break
+			}
 		}
 		switch j.Phase {
 		case "queued":
@@ -200,6 +221,10 @@ func (q *searchQueue) handle(req request, recent []string) bool {
 		j := q.jobs[0]
 		switch {
 		case req.Mode == "discard" && req.Confirmed:
+			if err := q.paths.retirePending(j.ID); err != nil {
+				q.reject(req, err.Error())
+				break
+			}
 			q.emit(searchReply(req, "ok"))
 			q.complete(j, "cancelled", "")
 		case req.Mode == "" || req.Mode == "retry":
@@ -208,6 +233,28 @@ func (q *searchQueue) handle(req request, recent []string) bool {
 		default:
 			q.reject(req, "请先确认放弃未保存的检索结果。")
 		}
+	case "searchPick":
+		picks, err := q.front.capturePicks(req)
+		if err != nil {
+			q.reject(req, err.Error())
+			break
+		}
+		// Automatic retention may expire a record the user is still viewing.
+		// Keep track choices in memory without recreating the expired file.
+		if req.Transient {
+			q.emit(searchReply(req, "ok"))
+			break
+		}
+		id := q.front.searchID
+		// Future opens must see the saved choices instead of a stale fresh handoff.
+		q.fresh = slices.DeleteFunc(q.fresh, func(j *searchJob) bool { return j.ID == id })
+		q.submitIO(searchIO{req: req, picks: picks, recordID: id})
+	case "searchForget":
+		op := searchIO{req: req}
+		if q.front != nil {
+			op.frontID = q.front.id
+		}
+		q.submitIO(op)
 	case "searchOpen":
 		if i := slices.IndexFunc(q.fresh, func(j *searchJob) bool { return req.ID == j.ID }); req.Fresh && i >= 0 {
 			q.open(req, q.fresh[i].result, q.fresh[i], recent)
@@ -227,8 +274,33 @@ func (q *searchQueue) startNext() {
 		return
 	}
 	j := q.jobs[0]
+	if j.result.stopped != nil {
+		// Only the disk commit remained when the previous engine exited.
+		q.save(j)
+		return
+	}
 	j.Phase = "searching"
 	targets := q.scan.beginSearch(j.ID, j.input)
+	q.lastCheckpoint = time.Now()
+	q.dirty = false
+	if len(j.resume) > 0 {
+		j.recovered = true
+		q.seen = make(map[videoTarget]bool)
+		targets = slices.DeleteFunc(targets, func(target inspectionTarget) bool {
+			group, ok := j.resume[target.number]
+			if !ok {
+				return false
+			}
+			q.scan.collect(inspectionUpdate{target.number, group})
+			for _, row := range group.rows {
+				q.seen[row.target.identity()] = true
+			}
+			j.Completed++
+			return true
+		})
+		j.Count = len(q.seen)
+		j.resume = nil
+	}
 	ctx, stop := context.WithCancelCause(q.ctx)
 	q.stop = stop
 	updates := make(chan inspectionUpdate, maxConcurrency)
@@ -246,6 +318,26 @@ func (q *searchQueue) startNext() {
 	}()
 }
 
+// Preserve already delivered rows before acknowledging a manual stop.
+// The normal drain may add more rows, but a crash must not restart the
+// original queries or drop a half-read playlist.
+func (q *searchQueue) sealStop(j *searchJob) error {
+	scan := q.scan
+	scan.rows = nil
+	collection, need := scan.finishSearch()
+	if !slices.ContainsFunc(scan.rows, storedSearchRow) {
+		return q.paths.retirePending(j.ID)
+	}
+	f, err := newSearchFile(searchSnapshot{Summary: searchSummary{ID: j.ID, Source: j.Source, Title: j.Title,
+		Count: len(scan.rows), Total: j.Total, Completed: j.Completed, Status: "stopped", Created: time.Now().Unix()},
+		Rows: scan.rows, Collection: collection, NeedDouyin: need})
+	if err != nil {
+		return errPendingWrite
+	}
+	return q.paths.writePending(&pendingSearch{Version: 1, ID: j.ID, Serial: j.Serial, Source: j.Source,
+		Stopped: &f, sealed: &j.sealed}, suspendSearch)
+}
+
 func (q *searchQueue) stopCurrent() {
 	if q.stop != nil && q.jobs[0].Phase == "searching" {
 		q.jobs[0].Phase = "stopping"
@@ -256,6 +348,11 @@ func (q *searchQueue) stopCurrent() {
 // Send the first and last target immediately. For a burst, ship only the
 // newest snapshot. The session pulse flushes it even if the next URL stalls.
 func (q *searchQueue) flushProgress() {
+	if q.dirty && q.ioDone == nil && len(q.jobs) > 0 && q.jobs[0].Phase == "searching" && time.Since(q.lastCheckpoint) >= time.Second {
+		q.submitIO(searchIO{progress: q.jobs[0].checkpoint(q.scan.groups)})
+		q.lastCheckpoint = time.Now()
+		q.dirty = false
+	}
 	if !q.progressPending || len(q.jobs) == 0 || q.jobs[0].Phase != "searching" {
 		return
 	}
@@ -269,6 +366,7 @@ func (q *searchQueue) receive(u inspectionUpdate, ok bool) {
 	if ok {
 		q.scan.collect(u)
 		if !u.result.partial {
+			q.dirty = true
 			j.Completed++
 		}
 		if q.seen == nil {
@@ -292,6 +390,10 @@ func (q *searchQueue) receive(u inspectionUpdate, ok bool) {
 	q.stop(nil)
 	q.stop, q.updates = nil, nil
 	q.seen, q.lastProgress, q.progressPending = nil, time.Time{}, false
+	q.dirty = false
+	if j.suspending && j.Completed < j.Total {
+		j.pause = j.checkpoint(q.scan.groups)
+	}
 	collection, need := q.scan.finishSearch()
 	j.retryDouyin = q.scan.retryDouyin
 	j.Count = len(q.scan.rows)
@@ -305,6 +407,11 @@ func (q *searchQueue) receive(u inspectionUpdate, ok bool) {
 		Count: j.Count, Total: j.Total, Completed: j.Completed, Status: status, Created: time.Now().Unix()},
 		Rows: q.scan.rows, Collection: collection, Warning: q.scan.warning, NeedDouyin: need}
 	q.scan = videoCatalog{}
+	if j.pause != nil {
+		q.save(j)
+		q.emit(view{ID: j.ID, Phase: "saving"})
+		return
+	}
 	j.input.urls = nil
 	if j.Count == 0 {
 		phase := "empty"
@@ -321,7 +428,7 @@ func (q *searchQueue) receive(u inspectionUpdate, ok bool) {
 
 func (q *searchQueue) save(j *searchJob) {
 	j.Phase, j.Message = "saving", ""
-	q.submitIO(searchIO{save: &j.result})
+	q.submitIO(searchIO{save: &j.result, pause: j.pause})
 }
 
 func (q *searchQueue) terminal(j *searchJob, phase, message string) {
@@ -344,6 +451,9 @@ func (q *searchQueue) pruneFresh(keep int) {
 }
 
 func (q *searchQueue) complete(j *searchJob, phase, message string) {
+	if err := q.paths.retirePending(j.ID); err != nil {
+		message = err.Error()
+	}
 	if phase == "saved" || phase == "empty" {
 		if len(q.fresh) == maxFreshJobs {
 			q.fresh = slices.Delete(q.fresh, 0, 1)
@@ -372,8 +482,9 @@ func (q *searchQueue) open(req request, s searchSnapshot, fresh *searchJob, rece
 	q.front.close()
 	c := q.front
 	*c = videoCatalog{id: newTask(nil).ID, searchID: req.ID, searchSource: s.Summary.Source,
-		restored: fresh == nil, phase: "searching", rows: slices.Clone(s.Rows), warning: s.Warning,
+		restored: fresh == nil || fresh.recovered, phase: "searching", rows: slices.Clone(s.Rows), warning: s.Warning,
 		total: s.Summary.Total, completed: s.Summary.Completed, recentFolders: slices.Clone(recent)}
+	c.preparePicks(s)
 	if fresh != nil {
 		c.reopen, c.reuseSpec = fresh.input.reopen, fresh.input.reuseSpec
 		c.retryDouyin = fresh.retryDouyin
@@ -384,19 +495,36 @@ func (q *searchQueue) open(req request, s searchSnapshot, fresh *searchJob, rece
 
 func (q *searchQueue) close() {
 	if q.stop != nil {
+		manual := len(q.jobs) > 0 && q.jobs[0].Phase == "stopping" && !q.jobs[0].suspending
+		q.frozen = true
+		q.send = func(view) {}
 		q.stop(context.Canceled)
-		for range q.updates {
+		for u := range q.updates {
+			if manual {
+				q.receive(u, true)
+			}
+		}
+		if manual {
+			q.receive(inspectionUpdate{}, false)
+		}
+	}
+	retire := func(r searchIOResult) {
+		if r.save != nil && r.pause == nil && (r.err == nil || errors.Is(r.err, errSearchCleanup)) {
+			_ = q.paths.retirePending(r.save.Summary.ID)
 		}
 	}
 	if q.ioDone != nil {
-		<-q.ioDone
+		retire(<-q.ioDone)
 	}
 	// EOF can arrive during maintenance before the host sees our busy frame.
 	// Finish already accepted writes in order, without starting more scans.
 	for _, op := range q.pending {
 		if op.save != nil || op.mutatesRecords() {
-			q.paths.searchIO(op)
+			retire(q.paths.searchIO(op))
 		}
+	}
+	if len(q.jobs) > 0 && q.jobs[0].Phase == "searching" && q.dirty {
+		_ = q.paths.writePending(q.jobs[0].checkpoint(q.scan.groups), suspendSearch)
 	}
 }
 
@@ -434,9 +562,11 @@ func (q *searchQueue) exitCommand(req request) {
 	case "confirm":
 		if q.frozen && q.exit.Action == "" {
 			q.exit = req
-			// This is deliberately not searchStop: a normal stop advances
-			// the FIFO once saved, while a confirmed exit discards all waiters.
-			q.jobs = slices.DeleteFunc(q.jobs, func(j *searchJob) bool { return j.Phase == "queued" })
+			// A manual stop is terminal. Confirmed exit parks the running
+			// job and leaves every accepted waiter durable, in its original order.
+			if len(q.jobs) > 0 && q.jobs[0].Phase == "searching" {
+				q.jobs[0].suspending = true
+			}
 			q.stopCurrent()
 			q.reportExit()
 			return
@@ -445,6 +575,10 @@ func (q *searchQueue) exitCommand(req request) {
 		if q.frozen && q.exit.Action != "" && failed {
 			q.exit = req
 			if req.Mode == "discard" {
+				if err := q.paths.retirePending(q.jobs[0].ID); err != nil {
+					q.reject(req, err.Error())
+					return
+				}
 				q.complete(q.jobs[0], "cancelled", "")
 			} else {
 				q.save(q.jobs[0])
@@ -473,7 +607,10 @@ func (q *searchQueue) finishExit() {
 			v.ID, v.Message = j.ID, j.Message
 			q.emit(v)
 		}
-		return
+		if q.jobs[0].Phase != "queued" {
+			return
+		}
+		q.jobs = nil // already persisted, never dispatch during shutdown
 	}
 	// Host keeps the pipe open until both the durable save and the live
 	// recorder's last segment have been acknowledged.

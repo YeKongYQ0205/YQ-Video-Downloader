@@ -9,8 +9,10 @@ namespace YQDesktop
     // Never read a destination out of a task, history entry or folder preference.
     internal sealed class UninstallFiles
     {
+        private const string BatchId = @"[0-9]{8}-[0-9]{6}-[0-9a-f]{8}";
         private readonly List<string> files = new List<string>();
         private readonly List<string> folders = new List<string>();
+        private readonly HashSet<string> taskMarkers = new HashSet<string>(StringComparer.Ordinal);
 
         internal static bool Exists(string path, bool directory = true)
         {
@@ -44,13 +46,49 @@ namespace YQDesktop
             AddParts(Path.Combine(path, "parts"));
             AddFile(Path.Combine(path, "task.json.tmp"));
             AddFile(Path.Combine(path, "task.json"));
+            foreach (string file in Directory.EnumerateFiles(path))
+                if (IsTaskMarker(file))
+                {
+                    taskMarkers.Add(file);
+                    files.Add(file);
+                }
             folders.Add(path);
+        }
+
+        // Interrupted cleanup can leave just the marker, without task.json.
+        // Accept only the exact format written by storage_windows.go. Never
+        // open a checkpoint or use any saved destination as a path.
+        private static bool IsTaskMarker(string file)
+        {
+            Match name = Regex.Match(Path.GetFileName(file), @"\A(" + BatchId + @")\.(cancelled|completed\.json(?:\.tmp)?)\z");
+            if (!name.Success) return false;
+            string id = name.Groups[1].Value;
+            string folder = Path.GetFileName(Path.GetDirectoryName(file));
+            if ((folder != "active" && folder != id) || !Exists(file, false)) return false;
+            using (var stream = File.OpenRead(file))
+            {
+                if (name.Groups[2].Value == "cancelled") return stream.Length == 0;
+                if (stream.Length == 0 || stream.Length > 8192) return false;
+                using (var reader = new StreamReader(stream, System.Text.Encoding.ASCII, false))
+                {
+                    Match record = Regex.Match(reader.ReadToEnd(), @"\A\{""id"":""(" + BatchId +
+                        @")"",(?:""destination"":""[0-9a-fA-F]{64}"",)?""links"":[1-9][0-9]{0,3}," +
+                        @"""finished"":\[[1-9][0-9]{0,3}(?:,[1-9][0-9]{0,3})*\],""completed"":[1-9][0-9]*\}\z");
+                    return record.Success && record.Groups[1].Value == id;
+                }
+            }
         }
 
         internal void Collect(string root, bool settings, bool history)
         {
             AddTask(Path.Combine(root, "active"));
-            if (settings) AddFile(Path.Combine(root, ProfilePaths.StartupTheme));
+            if (settings)
+            {
+                AddFile(Path.Combine(root, ProfilePaths.StartupTheme));
+                AddFile(Path.Combine(root, ProfilePaths.Player));
+                foreach (var candidate in Directory.EnumerateFiles(root, ProfilePaths.Player + ".*.tmp"))
+                    if (Regex.IsMatch(Path.GetFileName(candidate),@"\Alocal-player\.txt\.[0-9a-f]{32}\.tmp\z")) AddFile(candidate);
+            }
             // The retention preference belongs to the saved lists. Clearing
             // general preferences alone must not prune lists on the next run.
             string searches = Path.Combine(root, "search-results");
@@ -59,8 +97,9 @@ namespace YQDesktop
                 foreach (string file in Directory.EnumerateFiles(searches))
                 {
                     string name = Path.GetFileName(file);
-                    if (Regex.IsMatch(name, @"\A(?:settings|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})\.json(?:\.tmp)?\z") &&
-                        (history || name.EndsWith(".tmp", StringComparison.Ordinal))) AddFile(file);
+                    if (Regex.IsMatch(name, @"\A(?:settings\.json|" + BatchId + @"\.(?:json|picks|queue))(?:\.tmp)?\z") &&
+                        (history || name.EndsWith(".tmp", StringComparison.Ordinal) ||
+                         name.EndsWith(".queue", StringComparison.Ordinal))) AddFile(file);
                 }
                 folders.Add(searches);
             }
@@ -68,7 +107,7 @@ namespace YQDesktop
             if (Exists(batches))
             {
                 foreach (string batch in Directory.EnumerateDirectories(batches))
-                    if (Regex.IsMatch(Path.GetFileName(batch), @"\A[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\z"))
+                    if (Regex.IsMatch(Path.GetFileName(batch), @"\A" + BatchId + @"\z"))
                         AddTask(batch);
                 folders.Add(batches);
             }
@@ -111,7 +150,7 @@ namespace YQDesktop
             foreach (string file in files)
             {
                 CheckParents(Path.GetDirectoryName(file));
-                if (Exists(file, false)) File.Delete(file);
+                if (Exists(file, false) && (!taskMarkers.Contains(file) || IsTaskMarker(file))) File.Delete(file);
             }
             foreach (string folder in folders)
             {

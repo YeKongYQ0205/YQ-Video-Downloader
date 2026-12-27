@@ -61,6 +61,9 @@ func sharedCollection(groups []inspection) *collectionView {
 type videoCatalog struct {
 	retryDouyin  *douyinQuery
 	searchID     string
+	revision     string
+	ordinals     []int
+	picks        *searchPicks
 	searchSource string
 	restored     bool
 	id           string
@@ -95,9 +98,15 @@ func (c *videoCatalog) close() {
 	*c = videoCatalog{}
 }
 
+func (c *videoCatalog) dismiss(send func(view)) {
+	c.phase = "closed"
+	send(c.snapshot())
+	c.close()
+}
+
 func (c *videoCatalog) snapshot(items ...itemView) view {
 	return view{Status: "catalog", ID: c.id, Phase: c.phase, Attempt: c.attempt, Completed: c.completed, Total: c.total,
-		SearchID: c.searchID, SearchSource: c.searchSource, Restored: c.restored,
+		SearchID: c.searchID, SearchSource: c.searchSource, Restored: c.restored, SelectionSaved: c.picks != nil,
 		Quality: c.quality, Warning: c.warning, RetryDouyin: c.retryDouyin, Items: items}
 }
 
@@ -157,6 +166,15 @@ type searchInput struct {
 	reuseSpec   bool
 }
 
+func replayInput(e historyEntry, concurrency int, reuse bool) searchInput {
+	target := e.Details.Page
+	// The old page number may identify different content. Match by CID.
+	if id := biliTarget(target); biliBV.MatchString(id) {
+		target = biliHome + "video/" + id
+	}
+	return searchInput{source: "history", urls: []string{target}, concurrency: concurrency, reopen: &e, reuseSpec: reuse}
+}
+
 // Freeze the validated targets at submission, including the concrete history
 // record. No later navigation or draft edit can change a waiting job.
 func prepareSearch(p locations, req request) (searchInput, string) {
@@ -176,12 +194,7 @@ func prepareSearch(p locations, req request) (searchInput, string) {
 		if e.Details.Page == "" {
 			return s, errNoPage.Error()
 		}
-		target := e.Details.Page
-		// The old page number may identify different content. Match by CID.
-		if id := biliTarget(target); biliBV.MatchString(id) {
-			target = biliHome + "video/" + id
-		}
-		s.source, s.urls, s.reopen, s.reuseSpec = "history", []string{target}, &e, req.ReuseSpec
+		s = replayInput(e, req.Concurrency, req.ReuseSpec)
 	case req.FromBasket:
 		if req.FromSpace || !validQueue(req.URLs) || slices.ContainsFunc(req.URLs, func(raw string) bool {
 			kind, id := douyinTarget(raw)
@@ -232,9 +245,7 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 			return true
 		}
 		if req.Action == "edit" {
-			c.phase = "closed"
-			send(c.snapshot())
-			c.close()
+			c.dismiss(send)
 			return true
 		}
 		if req.Action == "stopResolve" {
@@ -266,6 +277,7 @@ func (c *videoCatalog) handle(ctx context.Context, p locations, req request, sen
 			item.Attempt = 0
 			item.Size, item.Height, item.Estimated = 0, 0, false
 			item.Options, item.Preferred, item.AudioTracks = nil, 0, nil
+			item.OriginalFormat, item.OriginalAudio, item.PickChanged = 0, 0, false
 			item.direct, item.Codec = false, ""
 		}
 	default:
@@ -358,6 +370,7 @@ func (c *videoCatalog) receive(update inspectionUpdate, send func(view)) {
 		if c.reuseSpec && c.reopen != nil && c.reopen.Key == row.target.historyKey() {
 			c.reopen.restoreVariant(&row.item)
 		}
+		c.applyPicks(&row.item)
 	}
 	if c.attempt > 1 {
 		row.item.Attempt = c.attempt
@@ -423,7 +436,9 @@ func (c *videoCatalog) combine() {
 				}
 			}
 		}
-		if len(requested) == 0 {
+		if c.reopen.Key == "" {
+			c.warning = "原下载历史已删除，已按队列中的公开链接重新检索。请核对后选择分集和规格。"
+		} else if len(requested) == 0 {
 			c.warning = "原分集未在当前列表中找到，未自动勾选。请核对后选择。"
 		}
 	}
@@ -492,13 +507,20 @@ func (c *videoCatalog) selectedFormats(req request) map[int]*formatOption {
 	picked := make(map[int]*formatOption, len(req.Selected))
 	automatic := &formatOption{}
 	for _, n := range req.Selected {
-		if n < 1 || n > len(c.rows) || picked[n] != nil || !c.rows[n-1].item.selectable(req.Mode) {
+		if n < 1 || n > len(c.rows) || picked[n] != nil {
+			return nil
+		}
+		mode := req.Mode
+		if c.rows[n-1].item.ImageCount > 0 && req.SaveImages != nil {
+			mode = "" // Gallery or gallery attachments. Never select its audio.
+		}
+		if !c.rows[n-1].item.selectable(mode) {
 			return nil
 		}
 		picked[n] = automatic
 	}
 	for n, opt := range req.Formats {
-		if picked[n] == nil || opt < 1 || opt > len(c.rows[n-1].item.Options) {
+		if picked[n] == nil || c.rows[n-1].item.ImageCount > 0 || opt < 1 || opt > len(c.rows[n-1].item.Options) {
 			return nil
 		}
 		f := &c.rows[n-1].item.Options[opt-1]
@@ -513,7 +535,7 @@ func (c *videoCatalog) selectedFormats(req request) map[int]*formatOption {
 			return nil
 		}
 		item := &c.rows[n-1].item
-		if item.Status != "resolved" || index < 1 || index > len(item.AudioTracks) {
+		if item.ImageCount > 0 || item.Status != "resolved" || index < 1 || index > len(item.AudioTracks) {
 			return nil
 		}
 		track := item.AudioTracks[index-1]
@@ -535,16 +557,23 @@ func (c *videoCatalog) selectedFormats(req request) map[int]*formatOption {
 }
 
 func (c *videoCatalog) selection(req request) (task, bool) {
+	return c.selectionWithSkips(req, nil)
+}
+
+func (c *videoCatalog) selectionWithSkips(req request, skipParts map[int]string) (task, bool) {
 	if c.cancel != nil || c.id == "" || c.id != req.ID {
 		return task{}, false
 	}
-	if !validOutputOptions(req.Mode, req.Codec, req.Cover || req.Caption, req.Subtitles) || req.Mode != "" && len(req.Formats) > 0 {
+	if !req.MediaOptions.valid(req.Mode) || !validOutputOptions(req.Mode, req.Codec, req.Cover || req.Caption || len(req.Danmaku) > 0 || req.images(req.Mode), req.Subtitles) || req.Mode != "" && len(req.Formats) > 0 {
 		return task{}, false
 	}
 	// 旧请求不带开关，沿用原命名。跳过重复项后以真正下载的数量判断是否为批量。
 	batch := len(req.Selected) > 1
 	unnumbered := batch && req.AutoNumber != nil && !*req.AutoNumber
-	if req.Naming == "" && (unnumbered || req.Mode == "extras") {
+	galleryExtras := !req.images(req.Mode) && slices.ContainsFunc(req.Selected, func(n int) bool {
+		return n > 0 && n <= len(c.rows) && c.rows[n-1].item.ImageCount > 0
+	})
+	if req.Naming == "" && (unnumbered || req.Mode == "extras" || galleryExtras) {
 		// 走本机命名和重名保护，避免下载器为多项强加前缀或接管同名文件。
 		req.Naming = "{标题}"
 		if batch && !unnumbered {
@@ -561,12 +590,23 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 	t.Expanded, t.Selection = true, make([]int, n)
 	t.Details, t.Estimates = make([]mediaDetails, n), make([]sizeEstimate, n)
 	t.Mode, t.Codec, t.Naming = req.Mode, req.Codec, req.Naming
+	t.MediaOptions, t.OutputVersion = req.MediaOptions, 1
+	t.Danmaku = slices.Clone(req.Danmaku)
+	if t.ExtraAudio {
+		t.AudioBytes = make([]int64, n)
+	}
 	t.Cover, t.Caption, t.Subtitles = req.Cover, req.Caption, slices.Clone(req.Subtitles)
 	if t.Naming != "" {
 		t.Names = make([]nameFields, n)
 	}
 	if len(req.Formats) > 0 || len(req.AudioTracks) > 0 {
 		t.FormatIDs, t.Specs = make([]string, n), make([]trackSpec, n)
+		if t.ExtraAudio {
+			t.AudioSpecs = make([]trackSpec, n)
+		}
+	}
+	if len(skipParts) > 0 {
+		t.SkipParts = make([]string, n)
 	}
 	j := 0
 	for i := range c.rows {
@@ -579,6 +619,7 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 			return task{}, false
 		}
 		t.URLs[j], t.Selection[j], t.Details[j] = row.target.url, row.target.index, row.details(*selected)
+		t.Details[j].Origin = row.origin()
 		choice := req.Formats[i+1]
 		if choice == 0 {
 			if req.Codec != "" {
@@ -590,10 +631,33 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 			}
 			t.ChosenCodecs[j] = code
 		}
-		if req.AudioTracks[i+1] > 0 {
+		if t.FormatIDs != nil {
+			t.FormatIDs[j], t.Specs[j] = selected.selector, selected.trackSpec()
+			if id := t.audioID(j); t.ExtraAudio && id != "" {
+				audio := formatOption{selector: id, AudioCodec: selected.AudioCodec, AudioRate: selected.AudioRate, Language: selected.Language}
+				t.AudioSpecs[j] = audio.trackSpec()
+			}
+		}
+		if t.SkipParts != nil {
+			t.SkipParts[j] = skipParts[i+1]
+		}
+		itemTask := t.forItem(j)
+		if itemTask.Mode == "audio" && t.ExtraAudio {
+			t.Estimates[j] = outputEstimate(row.item, 0, "audio")
+			if selected.AudioSize > 0 {
+				t.Estimates[j] = sizeEstimate{Bytes: selected.AudioSize, Estimated: true, Merge: true}
+			}
+		} else if req.AudioTracks[i+1] > 0 {
 			t.Estimates[j] = sizeEstimate{Bytes: selected.Size, Estimated: selected.Estimated || req.Mode == "audio", Merge: true}
 		} else {
-			t.Estimates[j] = outputEstimate(row.item, choice, req.Mode)
+			t.Estimates[j] = outputEstimate(row.item, choice, itemTask.Mode)
+		}
+		itemTask.updateEstimate(j, row.item.Duration, selected.AudioSize)
+		if row.item.direct && row.item.Status == "resolved" && row.item.Size > 0 && !row.item.Estimated && row.item.ImageCount == 0 && row.target.index == 0 && itemTask.Mode == "" && !itemTask.ExtraAudio && choice == 0 && len(row.item.Options) == 0 {
+			if len(t.Direct) == 0 {
+				t.Direct = make([]bool, n)
+			}
+			t.Direct[j] = true
 		}
 		if t.Names != nil {
 			t.Names[j] = row.nameFields(i+1, choice, *selected)
@@ -603,9 +667,6 @@ func (c *videoCatalog) selection(req request) (task, bool) {
 				t.CIDs = make([]int64, n)
 			}
 			t.CIDs[j] = row.target.cid
-		}
-		if t.FormatIDs != nil {
-			t.FormatIDs[j], t.Specs[j] = selected.selector, selected.trackSpec()
 		}
 		j++
 	}
@@ -627,8 +688,8 @@ func alignedColumns(count int, lengths ...int) bool {
 func (t task) validSelection() bool {
 	// 旧版整批任务没有逐项选择，也就不能有逐项画质、大小估计或 CID。
 	if !alignedColumns(len(t.URLs), len(t.Details), len(t.Recorded), len(t.Selection)) ||
-		!alignedColumns(len(t.Selection), len(t.FormatIDs), len(t.Estimates), len(t.CIDs)) ||
-		!alignedColumns(len(t.FormatIDs), len(t.Specs)) || len(t.Selection) != 0 && !t.Expanded ||
+		!alignedColumns(len(t.Selection), len(t.FormatIDs), len(t.Estimates), len(t.CIDs), len(t.Direct)) ||
+		!alignedColumns(len(t.FormatIDs), len(t.Specs), len(t.AudioSpecs)) || !alignedColumns(len(t.Selection), len(t.SkipParts), len(t.AudioBytes)) || len(t.Selection) != 0 && !t.Expanded ||
 		!t.validNames() || !t.validOutputOptions() {
 		return false
 	}
@@ -641,6 +702,21 @@ func (t task) validSelection() bool {
 	}
 	for i, spec := range t.Specs {
 		if !spec.valid(t.FormatIDs[i]) {
+			return false
+		}
+	}
+	for i, spec := range t.AudioSpecs {
+		if !t.ExtraAudio || spec.Height != 0 || !spec.valid(t.audioID(i)) {
+			return false
+		}
+	}
+	for i, part := range t.SkipParts {
+		if !t.ExtraAudio || part != "" && (part != "video" && part != "audio" || t.details(i).ImageCount > 0) {
+			return false
+		}
+	}
+	for i, n := range t.AudioBytes {
+		if !t.ExtraAudio || n < 0 || n > 18e15 || n > 0 && (!t.forItem(i).ExtraAudio || i >= len(t.Estimates) || n > t.Estimates[i].Bytes) {
 			return false
 		}
 	}

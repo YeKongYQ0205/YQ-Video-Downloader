@@ -50,6 +50,11 @@ func (p locations) checkWork() error {
 }
 
 func (p locations) createBatch(t task) (locations, error) {
+	return p.createBoundBatch(&t)
+}
+
+func (p locations) createBoundBatch(job *task) (locations, error) {
+	t := *job
 	if !idPattern.MatchString(t.ID) {
 		return locations{}, errors.New("invalid batch id")
 	}
@@ -58,8 +63,12 @@ func (p locations) createBatch(t task) (locations, error) {
 	if err := p.checkWork(); err != nil {
 		return locations{}, err
 	}
-	if err := p.prepareRoot(p.taskRoot(t)); err != nil {
-		return locations{}, err
+	if t.ParentIdentity == "" {
+		if err := p.prepareRoot(p.taskRoot(t)); err != nil {
+			return locations{}, err
+		}
+	} else if !p.safeRoot(p.taskRoot(t)) || !validTrackDigest(t.ParentIdentity) || t.Destination != "" {
+		return locations{}, errDestinationUncertain
 	}
 	if err := os.MkdirAll(base, 0700); err != nil {
 		return locations{}, err
@@ -67,17 +76,31 @@ func (p locations) createBatch(t task) (locations, error) {
 	if err := os.Mkdir(p.work, 0700); err != nil {
 		return locations{}, err
 	}
+	if t.ParentIdentity != "" {
+		// Reserve the local checkpoint now. Only the worker may create the
+		// remote batch directory after rechecking the selected parent.
+		if err := p.save(t); err != nil {
+			return locations{}, err
+		}
+		return p, nil
+	}
 	// Roll back only empty directories created by this attempt. In
 	// particular, an existing destination never belongs to this job.
 	if err := os.Mkdir(p.out(t), 0755); err != nil {
 		_ = os.Remove(p.work)
 		return locations{}, err
 	}
+	identity, err := folderIdentity(p.out(t))
+	if err != nil {
+		return locations{}, err
+	}
+	t.Destination = identity
 	if err := p.save(t); err != nil {
-		_ = os.Remove(p.out(t))
+		p.removeEmptyDestination(t)
 		_ = os.Remove(p.work)
 		return locations{}, err
 	}
+	*job = t
 	return p, nil
 }
 
@@ -90,6 +113,7 @@ func (p locations) restoreBatches() ([]savedBatch, string) {
 	load := func(dir locations) {
 		t, err := dir.load()
 		if os.IsNotExist(err) {
+			dir.clearFinalMarker()
 			return
 		}
 		if err != nil || seen[t.ID] {

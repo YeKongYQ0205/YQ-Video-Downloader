@@ -6,11 +6,15 @@ param(
     [switch]$PackagePortable,
     [switch]$SignUpdates,
     [string]$SigningKeyName,
-    [switch]$TestUI
+    [switch]$TestUI,
+    [switch]$LocalPackage
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell 7.3 or newer on Windows.' }
+if ($LocalPackage -and ($SignUpdates -or $SigningKeyName -or $TestUI)) {
+    throw 'LocalPackage cannot be combined with signing or UI tests.'
+}
 $releaseDir=$PSScriptRoot
 $root=(Resolve-Path -LiteralPath "$releaseDir\..\..").Path
 $cache=[IO.Path]::GetFullPath($Cache)
@@ -48,9 +52,13 @@ foreach ($file in @('ISCC.exe','ISCmplr.dll','ISPP.dll')) {
 if ($TestUI) { & "$root\desktop\build.ps1" -Cache $cache -TestUI }
 & "$root\desktop\build.ps1" -Cache $cache -Check -Stage -Output $portable -Package:$PackagePortable
 New-YQWizardArt $cache
-& "$root\desktop\tests\installer.ps1"
-New-YQDownloader "$assets\YQVideoDownloader-Download.exe"
-New-YQDownloader "$stage\ReleaseTests.exe" -Test
+if ($LocalPackage) {
+    Write-Host 'Local package only. Install/uninstall smoke test skipped. No online download assistant.'
+} else {
+    & "$root\desktop\tests\installer.ps1"
+    New-YQDownloader "$assets\YQVideoDownloader-Download.exe"
+    New-YQDownloader "$stage\ReleaseTests.exe" -Test
+}
 Invoke-YQInstallerCompiler -OutputDirectory $assets
 $setup=Join-Path $assets "YQVideoDownloader-Setup-$($product.Version)-x64.exe"
 if ($SignUpdates) {
@@ -61,7 +69,8 @@ if ($SignUpdates) {
 }
 Copy-Item -LiteralPath "$portable\licenses\THIRD-PARTY.txt" -Destination "$assets\THIRD-PARTY.txt"
 Copy-Item -LiteralPath "$portable\使用说明.txt" -Destination "$assets\Guide.zh-CN.txt"
-$names=@('YQVideoDownloader-Download.exe',"YQVideoDownloader-Setup-$($product.Version)-x64.exe",'Guide.zh-CN.txt','THIRD-PARTY.txt')
+$names=@("YQVideoDownloader-Setup-$($product.Version)-x64.exe",'Guide.zh-CN.txt','THIRD-PARTY.txt')
+if (!$LocalPackage) { $names=@('YQVideoDownloader-Download.exe')+$names }
 if ($SignUpdates) { $names+='latest.json' }
 $hashes=foreach ($name in $names) {
     (Get-FileHash -LiteralPath (Join-Path $assets $name)).Hash.ToLowerInvariant()+'  '+$name

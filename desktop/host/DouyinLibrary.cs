@@ -12,8 +12,20 @@ namespace YQDesktop
     {
         private static readonly string LibraryReader="(()=>{\n"+ScriptSource("douyin-library.js")+"\nreturn readDouyinLibrary(";
         private CancellationTokenSource libraryRead;
-        private int librarySerial,libraryScope;
-        private string libraryIdentity;
+        private int librarySerial,libraryScope,libraryGroupOffset;
+        private string librarySource;
+        private readonly Dictionary<int,string> libraryBatches=new Dictionary<int,string>();
+        private bool libraryMoreGroups;
+        private LibraryScan librarySnapshot;
+
+        private void ClearLibrarySource()
+        {
+            librarySource=null;
+            librarySnapshot=null;
+            libraryBatches.Clear();
+            libraryGroupOffset=0;
+            libraryMoreGroups=false;
+        }
 
         private static string Limited(Dictionary<string,object> result,string field,int length)
         {
@@ -31,9 +43,9 @@ namespace YQDesktop
         // and completion evidence in the host, never in the remote document.
         private sealed class LibraryGroup
         {
-            internal readonly string Type,Name,Key,Folder;
+            internal readonly string Type,Name,Key,Folder,Owner;
             private readonly HashSet<string> seen=new HashSet<string>();
-            private readonly HashSet<int> positions=new HashSet<int>();
+            private readonly Dictionary<int,string> positions=new Dictionary<int,string>();
             private int expected,highest;
             private bool ended;
 
@@ -46,12 +58,38 @@ namespace YQDesktop
                 Name=Limited(data,"name",120);
                 Key=Limited(data,"key",120);
                 Folder=Limited(data,"folder",120);
+                Owner=Limited(data,"owner",120);
             }
             internal bool Matches(Dictionary<string,object> data)
             {
                 return Type==BiliSpace.Field(data,"type") && Name==Limited(data,"name",120) && Key==Limited(data,"key",120);
             }
             internal string Identity { get { return Type+":"+Key.Length+":"+Key+Name; } }
+            internal bool NeedsWitness { get { return Type!="mix" && Owner==""; } }
+            internal bool Includes(LibraryGroup snapshot)
+            {
+                return !NeedsWitness || seen.Count==0 || snapshot.seen.Count>0 && snapshot.seen.IsSubsetOf(seen);
+            }
+            internal bool Overlaps(LibraryGroup prior)
+            {
+                return !NeedsWitness || seen.Overlaps(prior.seen);
+            }
+            // A relative profile URL can silently change accounts. Without a
+            // visible owner, successive windows must share actual work IDs.
+            internal bool Continues(Dictionary<string,object> data,bool requireOverlap)
+            {
+                if (!NeedsWitness || seen.Count==0) return true;
+                bool any=false,overlap=false;
+                foreach (Dictionary<string,object> row in (IList)data["rows"])
+                {
+                    string id=BiliSpace.Field(row,"id"),prior;
+                    if (String.IsNullOrEmpty(id) || !WorkId.IsMatch(id)) continue;
+                    if (positions.TryGetValue(Number(row,"position"),out prior) && prior!=id) return false;
+                    any=true;
+                    if (seen.Contains(id)) overlap=true;
+                }
+                return !requireOverlap || !any || overlap;
+            }
             internal int Total { get {return expected;} }
             internal bool LimitedAccess { get; private set; }
             internal bool Complete
@@ -84,7 +122,7 @@ namespace YQDesktop
                     if (position<0 || position>1000000) position=0;
                     string key=id!="" ? id : position>0 ? "p"+position : "i"+index;
                     if (!seen.Add(key)) continue;
-                    if (position>0) {positions.Add(position);highest=Math.Max(highest,position);}
+                    if (position>0) {positions[position]=key;highest=Math.Max(highest,position);}
                     added.Add(new {id,kind=BiliSpace.Field(row,"kind")=="note"?"note":"video",
                         title=Limited(row,"title",120),position,disabled});
                 }
@@ -95,8 +133,10 @@ namespace YQDesktop
         private sealed class LibraryScan
         {
             internal readonly List<LibraryGroup> Groups=new List<LibraryGroup>();
+            internal readonly List<object> Unconfirmed=new List<object>();
             internal int Count;
-            internal bool Complete {get {return Groups.Count>0 && Groups.TrueForAll(g=>g.Complete);}}
+            internal bool MoreChunks;
+            internal bool Complete {get {return !MoreChunks && Groups.Count>0 && Groups.TrueForAll(g=>g.Complete);}}
 
             internal bool Matches(IList entries)
             {
@@ -146,7 +186,7 @@ namespace YQDesktop
             return entries;
         }
 
-        private async Task<string> ScanLibrary(string source,LibraryScan seed,LibraryScan scan,int serial,CancellationToken token)
+        private async Task<string> ScanLibrary(string source,LibraryScan seed,LibraryScan scan,int serial,int groupOffset,bool relative,CancellationToken token)
         {
             await slots.WaitAsync(token);
             try
@@ -172,6 +212,7 @@ namespace YQDesktop
                     string path=new Uri(source).AbsolutePath.TrimEnd('/');
                     string bound=null;
                     var target=seed.Groups[0];
+                    bool witness=relative && seed.Groups.Exists(g=>g.NeedsWitness);
                     int offset=0,idle=0,emptyPasses=0,passStart=0,attempts=0,settled=0,verify=0;
                     bool tabTried=false,folderTried=false;
                     while (true)
@@ -189,7 +230,7 @@ namespace YQDesktop
                         // An SPA can omit the selected tab/folder from its URL.
                         // Restore navigation once, only in this detached view.
                         var restore=bound!=null?null:new {type=target.Type,key=target.Key,folder=target.Folder,hasRows=seed.Count>0,tabTried,folderTried};
-                        var result=await LibraryPass(core,new {start=bound==null,advance=true,offset,restore},token);
+                        var result=await LibraryPass(core,new {start=bound==null,advance=true,offset,groupOffset,restore},token);
                         string state=result==null?"":BiliSpace.Field(result,"state");
                         if (state=="tab") tabTried=true;
                         if (state=="folder") folderTried=true;
@@ -217,13 +258,39 @@ namespace YQDesktop
                             if (bound==null) continue;
                             return "changed";
                         }
+                        for (int i=0;i<entries.Count;i++)
+                        {
+                            var entry=(Dictionary<string,object>)entries[i];
+                            if (relative && seed.Groups[i].Owner!=Limited(entry,"owner",120)) return "account";
+                            if (witness && (!seed.Groups[i].Continues(entry,false) ||
+                                bound!=null && !scan.Groups[i].Continues(entry,true))) return "account";
+                        }
                         bound=address;
                         int before=scan.Count;
-                        var chunks=scan.Append(entries,offset,seed);
                         int next=Number(result,"next");
-                        if (next!=0 && (next<=offset || next-offset>240)) throw new InvalidOperationException();
+                        int overlap=witness?8:0;
+                        if (next!=0 && (next<=offset+overlap || next-offset>240)) throw new InvalidOperationException();
+                        scan.MoreChunks=true;
+                        var chunks=scan.Append(entries,offset,seed);
+                        scan.MoreChunks=next!=0;
                         if (scan.Count!=before)
-                            emit(new {status="douyinLibraryPage",serial,scope=libraryScope,groups=chunks,count=scan.Count},false);
+                        {
+                            // The foreground may have been scrolled well past
+                            // row one. Keep early chunks private until the
+                            // reader has located the foreground work IDs.
+                            bool confirmed=true;
+                            if (witness)
+                                for (int i=0;i<entries.Count;i++)
+                                    if (!scan.Groups[i].Includes(seed.Groups[i])) confirmed=false;
+                            var frame=new {status="douyinLibraryPage",serial,scope=libraryScope,groups=chunks,count=scan.Count};
+                            if (!confirmed) scan.Unconfirmed.Add(frame);
+                            else
+                            {
+                                foreach (var earlier in scan.Unconfirmed) emit(earlier,false);
+                                scan.Unconfirmed.Clear();
+                                emit(frame,false);
+                            }
+                        }
                         if (next==0)
                         {
                             if (scan.Complete) return "";
@@ -236,18 +303,54 @@ namespace YQDesktop
                             emptyPasses=grew?0:emptyPasses+1;
                             if (idle>=(scan.Count==0?56:22) || emptyPasses>=80) return "stalled";
                         }
-                        offset=next;
+                        offset=next==0?0:next-overlap;
                     }
                 }
             }
             finally {slots.Release();}
         }
 
-        private async Task ReadLibrary(DouyinPage current)
+        private void BindLibrary(string source,int groupOffset,LibraryScan seed,int serial,bool relative)
+        {
+            // Batch navigation retains the scope, but never reuse a former
+            // group's selections when its source or visible owner changed.
+            string identity=json.Serialize(seed.Groups.ConvertAll(g=>new {g.Identity,g.Owner}));
+            string prior;
+            bool changed=source!=librarySource || libraryBatches.TryGetValue(groupOffset,out prior) && prior!=identity;
+            if (!changed && relative && librarySnapshot!=null)
+            {
+                if (groupOffset!=libraryGroupOffset)
+                    changed=seed.Groups[0].Owner!=librarySnapshot.Groups[0].Owner || seed.Groups.Exists(g=>g.NeedsWitness);
+                else
+                    for (int i=0;i<seed.Groups.Count;i++)
+                        if (!seed.Groups[i].Overlaps(librarySnapshot.Groups[i])) changed=true;
+            }
+            if (changed) {libraryBatches.Clear();libraryScope=serial;}
+            libraryBatches[groupOffset]=identity;
+            librarySnapshot=relative?seed:null;
+            librarySource=source;
+            libraryGroupOffset=groupOffset;
+        }
+
+        private async Task ReadLibrary(DouyinPage current,string command)
         {
             var core=current.View.CoreWebView2;
             string source=core.Source;
             if (!Allowed(source)) return;
+            int groupOffset=0;
+            if (command=="libraryNext" || command=="libraryPrev")
+            {
+                if (source!=librarySource || (command=="libraryNext"?!libraryMoreGroups:libraryGroupOffset==0))
+                {
+                    current.Status("网页已变化，请重新读取当前页。");
+                    return;
+                }
+                groupOffset=libraryGroupOffset+(command=="libraryNext"?24:-24);
+            }
+            else if (command=="libraryRetry" && source==librarySource) groupOffset=libraryGroupOffset;
+            string path=new Uri(source).AbsolutePath.TrimEnd('/');
+            bool relative=path=="/user/self" || path.StartsWith("/favorite",StringComparison.Ordinal) ||
+                path=="/collect" || path.StartsWith("/collect/",StringComparison.Ordinal);
             var cancel=libraryRead=new CancellationTokenSource();
             int serial=++librarySerial;
             string reason="",type="";
@@ -268,7 +371,7 @@ namespace YQDesktop
                     if (libraryRead==cancel) snapshot.CancelAfter(750);
                     else snapshot.Cancel();
                 }))
-                    result=await LibraryPass(core,new {advance=false},snapshot.Token);
+                    result=await LibraryPass(core,new {advance=false,groupOffset},snapshot.Token);
                 if (libraryRead!=cancel || disposed || window!=current) return;
                 if (core.Source!=source || current.Loading) {reason="changed";return;}
                 if (result==null) {reason="error";return;}
@@ -276,13 +379,13 @@ namespace YQDesktop
                 if (state!="ok") {type=BiliSpace.Field(result,"type");reason=state;return;}
                 fallback=seed.Append(LibraryEntries(result),0);
                 type=seed.Groups[0].Type;
-                string identity=json.Serialize(new {source,lists=seed.Groups.ConvertAll(g=>g.Identity)});
-                if (identity!=libraryIdentity) {libraryIdentity=identity;libraryScope=serial;}
+                BindLibrary(source,groupOffset,seed,serial,relative);
+                libraryMoreGroups=LibraryFlag(result,"moreGroups");
                 cancel.Token.ThrowIfCancellationRequested();
                 // A visible end marker may belong to only the last virtual
                 // window. Only an exact, fully mounted total can skip a scan.
                 if (Number(result,"next")==0 && seed.Complete && seed.Groups.TrueForAll(g=>g.Total>0)) return;
-                reason=await ScanLibrary(source,seed,scan,serial,cancel.Token);
+                reason=await ScanLibrary(source,seed,scan,serial,groupOffset,relative,cancel.Token);
             }
             catch (OperationCanceledException) {reason="stopped";}
             catch (Exception) {reason="error";}
@@ -293,6 +396,13 @@ namespace YQDesktop
                 cancel.Dispose();
                 if (currentRun && !disposed && window==current)
                 {
+                    if (scan.Unconfirmed.Count>0) reason="account";
+                    if (reason=="account")
+                    {
+                        ClearLibrarySource();
+                        fallback=null;
+                        scan=new LibraryScan();
+                    }
                     // Never prepend a foreground slice to a scan that starts at
                     // row one. Retain the original slice if opening failed.
                     if (scan.Count==0 && fallback!=null && reason!="private")
@@ -300,8 +410,9 @@ namespace YQDesktop
                         scan=seed;
                         emit(new {status="douyinLibraryPage",serial,scope=libraryScope,groups=fallback,count=seed.Count},false);
                     }
-                    emit(new {status="douyinLibrary",serial,reason,type,
-                        complete=scan.Groups.ConvertAll(g=>g.Complete && (scan!=seed || reason==""))},false);
+                    emit(new {status="douyinLibrary",serial,reason,type,groupOffset,
+                        moreGroups=fallback!=null && libraryMoreGroups,
+                        complete=scan.Groups.ConvertAll(g=>!scan.MoreChunks && g.Complete && (scan!=seed || reason==""))},false);
                 }
             }
         }

@@ -104,15 +104,23 @@ func websiteFailure(line, fallback string) (string, resolveIssue) {
 		return issue.Error(), issue
 	case has("timed out"), has("timeout"):
 		issue = issueTimeout
-	case has("connection reset"), has("connection refused"), has("connection aborted"), has("connection closed"),
-		has("remote end closed"), has("remote disconnected"), has("network is unreachable"), has("network error"),
-		has("unable to connect to proxy"), has("failed to establish a new connection"), has("network unreachable"),
-		has("getaddrinfo"), has("failed to resolve"), has("name resolution"), has("name or service not known"),
-		has("incomplete read"), has("incompleteread"), has("unexpected eof"), has("bytes read,"),
-		has("winerror 10054"), has("winerror 10060"), has("winerror 10061"):
+	case transportFailure(s):
 		issue = issueNetwork
 	default:
 		return reason(s, fallback), ""
 	}
 	return issue.Error(), issue
+}
+
+func transportFailure(s string) bool {
+	for _, part := range []string{"connection reset", "connection refused", "connection aborted", "connection closed",
+		"remote end closed", "remote disconnected", "network is unreachable", "network error", "network unreachable",
+		"unable to connect to proxy", "failed to establish a new connection", "network is down", "internet disconnected",
+		"getaddrinfo", "failed to resolve", "name resolution", "name or service not known",
+		"incomplete read", "incompleteread", "unexpected eof", "bytes read,", "winerror 10054", "winerror 10060", "winerror 10061"} {
+		if strings.Contains(s, part) {
+			return true
+		}
+	}
+	return false
 }

@@ -349,7 +349,7 @@ namespace YQDesktop
             // A second, delayed reset could hide a newly opened WebView.
             var old=window;
             window=null;
-            libraryIdentity=null;
+            ClearLibrarySource();
             StopLibrary(false);
             if (old!=null) old.Dispose();
         }
@@ -365,7 +365,16 @@ namespace YQDesktop
         internal async void Command(string command,int inset)
         {
             var current=window;
-            if (disposed || current==null || current.IsDisposed) return;
+            if (disposed) return;
+            if (current==null || current.IsDisposed)
+            {
+                if (command=="home")
+                {
+                    ClosePage();
+                    emit(new {status="douyinPageClosed"},false);
+                }
+                return;
+            }
             try
             {
                 switch (command)
@@ -374,15 +383,18 @@ namespace YQDesktop
                     case "cover":current.Cover(true);return;
                     case "uncover":current.Cover(false);return;
                     case "stopLibrary":StopLibrary(true);return;
-                    case "home":await current.Park();return;
+                    case "home":
+                        if (!await current.Park() && current==window && !disposed)
+                            emit(new {status="douyinParkFailed"},false);
+                        return;
                 }
                 if (!current.Active || !current.View.Visible || current.Busy) return;
                 if (command=="back") {current.Back();return;}
                 if (command=="reload") {current.Reload();return;}
                 if (current.Loading || current.Failed) return;
-                if (command=="library")
+                if (command=="library" || command=="libraryNext" || command=="libraryPrev" || command=="libraryRetry")
                 {
-                    if (libraryRead==null) await ReadLibrary(current);
+                    if (libraryRead==null) await ReadLibrary(current,command);
                     return;
                 }
                 current.SetBusy(true);
@@ -396,7 +408,12 @@ namespace YQDesktop
                 }
                 finally { if (window==current) current.SetBusy(false); }
             }
-            catch (Exception) {if (current==window) current.Status("读取失败，请刷新网页后再试");}
+            catch (Exception)
+            {
+                if (current!=window || disposed) return;
+                if (command=="home") emit(new {status="douyinParkFailed"},false);
+                else current.Status("读取失败，请刷新网页后再试");
+            }
         }
 
         private async Task SelectCurrent(DouyinPage current)

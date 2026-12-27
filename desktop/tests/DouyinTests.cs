@@ -690,8 +690,10 @@ namespace YQDesktop
             await Script(@"var q=document.querySelector('.quality select');q.value='2';q.dispatchEvent(new Event('change',{bubbles:true}))");
             await Wait("manual portrait override", "document.querySelector('.quality .selectedFormat').textContent==='720p'");
             await ClickUI("#resolve");
-            await Wait("re-resolve keeps the selection and resets manual override",
-                "model.catalog?.phase==='resolved' && model.catalog.selected.size===1 && document.querySelector('.quality .selectedFormat').textContent==='1080p'",35);
+            await Wait("re-resolve keeps the selected portrait quality despite a different default",
+                @"model.catalog?.phase==='resolved' && model.catalog.selected.size===1 && prefs.quality==='1080' &&
+                model.catalog.choices.get(1)===2 && model.catalog.submission(prefs).request.formats[1]===2 &&
+                document.querySelector('.quality .selectedFormat').textContent==='720p'",35);
             await Script("saveOption('quality','720')");
             await DownloadSelection();
             await Wait("verified vertical media saved", "model.state.status==='done' && model.state.completed===1",35);

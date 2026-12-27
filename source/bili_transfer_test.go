@@ -60,6 +60,8 @@ func TestBiliLocalTransfer(t *testing.T) {
 	p, _ := parallelFixture(t)
 	p.bin = bin
 	batch := newTask([]string{ep34489})
+	batch.pool = newSlots(4)
+	batch.pool.configure(4, 64)
 	if err := p.prepareParts(); err != nil {
 		t.Fatal(err)
 	}

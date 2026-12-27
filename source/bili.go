@@ -437,6 +437,7 @@ func biliDownloads(ctx context.Context, p locations, t task, i int) ([]downloadC
 	plan := biliResolveMode(ctx, t.target(i), t.Quality, true, t.Mode == "audio", t.audioID(i))
 	row := plan.item
 	if row.Status != "resolved" {
+		noteConnection(ctx, plan.issue)
 		return nil, row.Message
 	}
 	choice := row.Options[row.Preferred-1].selector

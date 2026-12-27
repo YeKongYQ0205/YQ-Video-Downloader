@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 const maxBatchNumber = 1_000_000_000
@@ -15,6 +16,9 @@ type batchJob struct {
 	state           view
 	cancel          context.CancelFunc
 	stop, cleanupTo string
+	pendingRemovals map[int]bool
+	pendingResumes  map[int]uint64
+	resumeSerial    uint64
 }
 
 type batchManager struct {
@@ -22,6 +26,8 @@ type batchManager struct {
 	client          context.Context
 	send            func(view)
 	events          chan event
+	cleared         chan cleanupResult
+	cleaning        int
 	pool            *transferSlots
 	run             func(context.Context, locations, task, chan<- event)
 	jobs            map[string]*batchJob
@@ -29,12 +35,15 @@ type batchManager struct {
 }
 
 func newBatchManager(base locations, ctx context.Context, send func(view)) *batchManager {
-	return &batchManager{base: base, client: ctx, send: send, events: make(chan event, 32),
+	return &batchManager{base: base, client: ctx, send: send, events: make(chan event, 32), cleared: make(chan cleanupResult, 4),
 		pool: newSlots(5), run: prepareBatch, jobs: make(map[string]*batchJob)}
 }
 
 func (m *batchManager) publish(b *batchJob, reply string) {
 	s := b.state
+	if b.cancel != nil && m.pool != nil && b.stop == "" {
+		s.Schedule = m.pool.pressureFor(b.task.ID)
+	}
 	if b.page > 0 && b.page != s.Page {
 		s = s.forPage(b.page)
 	}
@@ -44,6 +53,8 @@ func (m *batchManager) publish(b *batchJob, reply string) {
 	s.ID, s.Batch, s.Reply, s.Running = b.task.ID, b.task.Batch, reply, m.running
 	s.Quality = b.task.Quality
 	s.Caption = b.task.Caption
+	s.MediaOptions = b.task.MediaOptions
+	s.Partial = s.Partial || strings.Contains(s.Message, "部分完成")
 	if reply == "startSelected" {
 		s.Skipped = b.task.skipped
 	}
@@ -73,16 +84,30 @@ func (m *batchManager) restore() string {
 		}
 		m.serial = max(m.serial, b.task.Batch)
 		m.jobs[b.task.ID] = b
-		b.state = b.paths.batchView(b.task, "paused")
-		if b.paths.cancelled(b.task.ID) {
-			// 清理被占用的文件时退出过。不得再把用户取消的批次恢复为下载任务。
-			b.cleanupTo = "removed"
-			m.clear(b, "removed", "restore")
-			continue
-		}
-		m.stopped(b, "restore")
+		m.restoreJob(b, "restore")
 	}
 	return warning
+}
+
+func (m *batchManager) restoreJob(b *batchJob, reply string) {
+	b.state = b.paths.batchView(b.task, "paused")
+	b.cleanupTo = ""
+	if b.paths.cancelled(b.task.ID) {
+		b.cleanupTo = "removed"
+		m.clear(b, "removed", reply)
+		return
+	}
+	// 成功后的清理可能已经移除了回执。先确认标记，避免重复记历史或重新下载。
+	if count, err := b.paths.completed(b.task); err != nil {
+		b.cleanupTo, b.state.Status = "verify", "cleanup"
+		b.state.Message = "无法核对批次完成记录，已保留任务数据。请检查文件占用后重试清理。"
+		m.publish(b, reply)
+	} else if count > 0 {
+		b.cleanupTo, b.state.Completed = "done", count
+		m.clear(b, "done", reply)
+	} else {
+		m.stopped(b, reply)
+	}
 }
 
 func (m *batchManager) start(t task, reply string) error {
@@ -105,7 +130,7 @@ func (m *batchManager) start(t task, reply string) error {
 			return errors.New("no available batch number")
 		}
 	}
-	dir, err := m.base.createBatch(t)
+	dir, err := m.base.createBoundBatch(&t)
 	if err != nil {
 		return err
 	}
@@ -121,6 +146,11 @@ func (m *batchManager) launch(b *batchJob, reply string) {
 	b.task.controls = make(chan itemControl, 32)
 	b.task.pool = m.pool
 	ctx, cancel := context.WithCancel(m.client)
+	// 由命令循环按启动顺序冻结其他活动批次，磁盘查询留给工作线程。
+	// 在登记本批之前取快照，避免把自己再算一次。
+	if active := m.reservations(); len(active) > 0 {
+		ctx = context.WithValue(ctx, reservationKey{}, active)
+	}
 	b.cancel = cancel
 	m.running++
 	b.state = b.paths.batchView(b.task, "preparing")
@@ -133,17 +163,54 @@ func (m *batchManager) forget(b *batchJob, reply, message string) {
 	m.send(view{Status: "removed", ID: b.task.ID, Batch: b.task.Batch, Running: m.running, Reply: reply, Message: message})
 }
 
+type cleanupResult struct {
+	job             *batchJob
+	target, reply   string
+	historyErr, err error
+}
+
 func (m *batchManager) clear(b *batchJob, target, reply string) {
-	saved := b.state.Completed
-	if b.cleanupTo == "" {
-		if err := b.paths.history().remember(b.task); err != nil {
-			m.send(view{Status: "note", ID: b.task.ID, Reply: "history", Running: m.running, Message: historyWarning})
+	// A paused network job can still have media to capture for history.
+	// Hold this job until cleanup returns, without blocking other commands.
+	paths, t, saved, remember := b.paths, b.task, b.state.Completed, b.cleanupTo == ""
+	run := func() cleanupResult {
+		r := cleanupResult{job: b, target: target, reply: reply}
+		if remember {
+			r.historyErr = paths.history().remember(t)
 		}
+		r.err = paths.finishBatch(t, target == "removed", saved)
+		return r
 	}
-	if err := b.paths.finishBatch(b.task, target == "removed"); err != nil {
+	if networkFolder(paths.taskRoot(t)) {
+		b.stop = "cleanup"
+		m.cleaning++
+		if target == "removed" {
+			b.state.Status = "cancelling"
+		} else {
+			b.state.Status = "merging"
+		}
+		b.state.Message = "正在核对网络存储中的成品并清理临时文件。"
+		m.publish(b, reply)
+		go func() { m.cleared <- run() }()
+		return
+	}
+	m.finishCleanup(run())
+}
+
+func (m *batchManager) finishCleanup(r cleanupResult) {
+	b, target, reply := r.job, r.target, r.reply
+	if b.stop == "cleanup" {
+		b.stop = ""
+		m.cleaning--
+	}
+	saved, warning, items := b.state.Completed, b.state.Warning, b.state.ItemWarnings
+	if r.historyErr != nil {
+		m.send(view{Status: "note", ID: b.task.ID, Reply: "history", Running: m.running, Message: historyWarning})
+	}
+	if r.err != nil {
 		b.cleanupTo = target
 		b.state = b.paths.batchView(b.task, "cleanup")
-		b.state.Completed = saved
+		b.state.Completed, b.state.Warning, b.state.ItemWarnings = saved, warning, items
 		b.state.Message = "临时文件被占用。关闭占用程序后，请重试清理。"
 		m.publish(b, reply)
 		return
@@ -154,15 +221,28 @@ func (m *batchManager) clear(b *batchJob, target, reply string) {
 		return
 	}
 	b.state = view{Status: "done", ID: b.task.ID, Folder: b.paths.out(b.task), Links: len(b.task.URLs),
-		Completed: saved, Notify: b.task.Notify, Finished: b.task.finishedLinks(), Removed: b.task.removedCount()}
+		Completed: saved, Warning: warning, ItemWarnings: items, Notify: b.task.Notify, Finished: b.task.finishedLinks(), Removed: b.task.removedCount()}
 	m.publish(b, reply)
 	// Only the receipt and output path are needed for this window's history.
-	b.task = task{ID: b.task.ID, Batch: b.task.Batch, Quality: b.task.Quality, Mode: b.task.Mode, Codec: b.task.Codec, Cover: b.task.Cover, Caption: b.task.Caption, Subtitles: b.task.Subtitles}
+	b.task = task{MediaOptions: b.task.MediaOptions, ID: b.task.ID, Batch: b.task.Batch, Quality: b.task.Quality, Mode: b.task.Mode, Codec: b.task.Codec, Cover: b.task.Cover, Caption: b.task.Caption, Subtitles: b.task.Subtitles}
 }
 
 func (m *batchManager) stopped(b *batchJob, reply string) {
-	b.state.Completed, _ = b.paths.verifyFinished(&b.task)
+	if networkFolder(b.paths.taskRoot(b.task)) && b.task.removedCount() < len(b.task.URLs) {
+		b.task.showStopped(&b.state, nil)
+		b.state.Warning = "网络存储中的进度待核对，点击继续后检查原位置。"
+		b.state.Completed = 0
+		m.publish(b, reply)
+		return
+	}
+	var err error
+	b.state.Completed, _, err = b.paths.checkedFinished(&b.task)
 	b.task.showStopped(&b.state, nil, b.paths)
+	if err != nil {
+		b.state.storageFailure(err)
+		m.publish(b, reply)
+		return
+	}
 	switch {
 	case b.state.Removed == len(b.task.URLs):
 		m.clear(b, "removed", reply)
@@ -203,9 +283,15 @@ func (m *batchManager) command(req request) {
 		b.page = max(1, min(req.Page, max(1, b.state.Pages)))
 		m.publish(b, action)
 	case b.stop != "":
-		m.publish(b, action)
+		if action == "removeItem" {
+			note("批次正在停止，尚未移除该项。请稍后重试。")
+		} else {
+			m.publish(b, action)
+		}
 	case b.cleanupTo != "":
-		if action == "clean" {
+		if action == "clean" && b.cleanupTo == "verify" {
+			m.restoreJob(b, action)
+		} else if action == "clean" {
 			m.clear(b, b.cleanupTo, action)
 		} else {
 			m.publish(b, action)
@@ -244,8 +330,26 @@ func (m *batchManager) command(req request) {
 			// The next snapshot may refer to different URLs at these positions.
 			note("正在确认列表顺序，请在下载项显示后重试。")
 		case b.cancel != nil:
+			cmd := itemControl{Link: req.Link, Pause: action == "pauseItem", Remove: remove, Picture: req.Picture}
+			if action == "resumeItem" && i < len(b.task.Estimates) && b.task.Estimates[i].Bytes > 0 {
+				b.resumeSerial++
+				cmd.resume = &itemReservation{serial: b.resumeSerial, others: m.otherReservations(b)}
+			}
 			select {
-			case b.task.controls <- itemControl{Link: req.Link, Pause: action == "pauseItem", Remove: remove, Picture: req.Picture}:
+			case b.task.controls <- cmd:
+				if cmd.resume != nil {
+					// 等调度器发回包含本次操作的队列，期间新批次也要为该项留空间。
+					if b.pendingResumes == nil {
+						b.pendingResumes = make(map[int]uint64)
+					}
+					b.pendingResumes[i] = cmd.resume.serial
+				}
+				if remove {
+					if b.pendingRemovals == nil {
+						b.pendingRemovals = make(map[int]bool)
+					}
+					b.pendingRemovals[i] = true
+				}
 				m.publish(b, action)
 			default:
 				note("操作过于频繁，请稍后再试。")
@@ -275,6 +379,9 @@ func (m *batchManager) command(req request) {
 		b.task.resumeOnly(0)
 		m.launch(b, action)
 	case action == "resume" && b.cancel == nil:
+		for i := range b.task.Failures {
+			b.task.retryMissingAssets(i)
+		}
 		b.task.Paused = nil
 		m.launch(b, action)
 	case action == "cancel" && b.cancel == nil:
@@ -291,6 +398,19 @@ func (m *batchManager) command(req request) {
 	}
 }
 
+// 暂停或退出可能早于调度器读取指令，终态也可能已经在消息队列里。
+// 等写入者交回任务后，只补记仍未完成、未移除的项。已发布的成品优先。
+func (b *batchJob) finishRemovals(t *task) bool {
+	var pending []int
+	for i := range b.pendingRemovals {
+		if t.unfinished(i) {
+			pending = append(pending, i)
+		}
+	}
+	b.pendingRemovals = nil
+	return len(pending) == 0 || t.remove(b.paths, pending...)
+}
+
 func (m *batchManager) receive(ev event) {
 	b := m.jobs[ev.state.ID]
 	if b == nil || b.cancel == nil {
@@ -298,6 +418,11 @@ func (m *batchManager) receive(ev event) {
 	}
 	if ev.end == nil {
 		if b.stop == "" {
+			for i, serial := range b.pendingResumes {
+				if serial <= ev.resumed {
+					delete(b.pendingResumes, i)
+				}
+			}
 			b.state = ev.state
 			m.publish(b, "")
 		}
@@ -307,9 +432,15 @@ func (m *batchManager) receive(ev event) {
 	m.running--
 	last := b.state.knownItems()
 	b.cancel, b.task, b.state = nil, *ev.end, ev.state
+	b.pendingResumes = nil
 	b.task.controls, b.task.pool, b.task.existing = nil, nil, nil
 	stop := b.stop
 	b.stop = ""
+	removing := len(b.pendingRemovals) > 0
+	if stop != "cancel" && !b.finishRemovals(&b.task) {
+		m.send(view{Status: "note", ID: b.task.ID, Reply: "removeItem", Running: m.running,
+			Message: "未能保存移除操作，请检查任务记录和磁盘空间后重试。"})
+	}
 	switch {
 	case b.task.removedCount() == len(b.task.URLs):
 		m.clear(b, "removed", "")
@@ -318,14 +449,31 @@ func (m *batchManager) receive(ev event) {
 	case stop == "cancel":
 		m.clear(b, "removed", "")
 	default:
-		b.state.Completed, _ = b.paths.verifyFinished(&b.task)
+		remote := networkFolder(b.paths.taskRoot(b.task))
+		var verifyErr error
+		if !remote {
+			b.state.Completed, _, verifyErr = b.paths.checkedFinished(&b.task)
+			// 补记的移除可能正好是最后一个待下载项。复核已有成品后正常结算。
+			if removing && verifyErr == nil && b.state.Completed > 0 &&
+				len(b.task.finishedLinks())+b.task.removedCount() == len(b.task.URLs) {
+				m.clear(b, "done", "")
+				return
+			}
+		}
 		b.state.Speed, b.state.ETA = 0, 0
 		if stop == "pause" || b.state.Status == "paused" {
 			b.state.Status, b.state.Message = "paused", ""
 		} else {
 			b.state.Status = "failed"
 		}
-		b.task.showStopped(&b.state, last, b.paths)
+		if remote {
+			b.task.showStopped(&b.state, last)
+		} else {
+			b.task.showStopped(&b.state, last, b.paths)
+			if verifyErr != nil {
+				b.state.storageFailure(verifyErr)
+			}
+		}
 		m.retryRemoved(b)
 		m.publish(b, "")
 	}
@@ -350,9 +498,17 @@ func (m *batchManager) shutdown() {
 		}
 		b.cancel = nil
 		m.running--
+		if b.stop != "cancel" {
+			b.finishRemovals(ev.end)
+		}
 		if ev.ok || b.stop == "cancel" || ev.end.removedCount() == len(ev.end.URLs) {
 			_ = b.paths.history().remember(*ev.end)
-			_ = b.paths.finishBatch(*ev.end, !ev.ok)
+			_ = b.paths.finishBatch(*ev.end, !ev.ok, ev.state.Completed)
 		}
+	}
+	// The pipe may be gone. Wait for checkpoint writers without publishing.
+	for m.cleaning > 0 {
+		<-m.cleared
+		m.cleaning--
 	}
 }

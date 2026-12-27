@@ -43,8 +43,7 @@ body.dyActive :is(#toolbar,#workspace,#space,#statusBar){visibility:hidden;point
 #dyFrame svg{width:22px;height:22px}
 #dyFlight{position:fixed;z-index:13;object-fit:cover;pointer-events:none;transform-origin:0 0}
 #dyBasketShortcut{position:absolute;top:-4px;right:-4px;background:var(--primary);border:2px solid var(--bg);color:white;min-width:22px;padding:0 4px;height:22px;border-radius:12px;font:600 12px/18px 'Segoe UI',sans-serif}
-#dyResume{display:flex;width:min(100%,500px);height:auto;gap:14px;margin:clamp(15px,3.8vh,32px) auto 0;padding:10px 16px 10px 10px;text-align:left;background:var(--surface);border:1px solid var(--edge);border-radius:13px}
-#dyResume:hover:enabled{background:var(--control);border-color:var(--line)}
+#dyResume{gap:14px;padding:10px 16px 10px 10px;text-align:left}
 #dyThumb{display:grid;place-items:center;position:relative;overflow:hidden;flex:none;width:90px;aspect-ratio:16/9;background:var(--tint);border-radius:7px;color:var(--accent)}
 #dyThumb>svg{width:23px;height:23px}
 #dyThumb>img{position:absolute;width:100%;height:100%;inset:0;object-fit:cover}
@@ -55,7 +54,6 @@ body.dyActive :is(#toolbar,#workspace,#space,#statusBar){visibility:hidden;point
 .dyResumeInfo small{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 .dyContinue{display:flex;align-items:center;gap:3px;font-size:13px;font-weight:600;color:var(--accent)}
 .dyContinue svg{width:16px;height:16px}
-.home:has(#dyResume:not([hidden])) #batchNotice{margin-top:9px}
 @media(max-width:830px){
   #dyWebTools{padding-inline:10px;gap:4px}
   #dyWebTools button{font-size:13px;padding-inline:9px;gap:5px}
@@ -77,20 +75,18 @@ body.dyActive :is(#toolbar,#workspace,#space,#statusBar){visibility:hidden;point
   #dyWebTools #dyWebAdd{min-width:92px;padding-inline:6px}
   #dyWebTools #dyWebAdd svg,#dyWebTools>i{display:none}
 }
-@media(max-height:600px){
-  #compose:has(#dyResume:not([hidden])){padding-block:6px 12px}
-  .home:has(#dyResume:not([hidden])) .wordmark{margin-bottom:13px;font-size:26px}
-  .home:has(#dyResume:not([hidden])) .shortcuts{margin-top:15px}
-  #dyResume{margin-top:13px;padding-block:7px}
+@media(max-height:650px){
+  #dyResume{padding-block:7px}
   #dyThumb{width:74px}
-  .home:has(#dyResume:not([hidden])) #batchNotice{margin-top:5px;height:26px;font-size:13px}
+}
+@media(max-height:550px){
+  #dyResume{padding-block:4px}
+  #dyThumb{width:60px}
 }
 @media(max-height:470px){
   .shortcuts #batchCount,.shortcuts #dyBasketShortcut{right:-9px;top:-6px;line-height:17px;font-size:11px;height:21px}
-  .home:has(#dyResume:not([hidden])) .shortcuts{margin-top:10px}
   .home:has(#dyResume:not([hidden])) .shortcuts button{gap:4px}
   .home:has(#dyResume:not([hidden])) .shortcuts button>span{width:42px;height:42px}
-  #dyResume{margin-top:10px}
 }
 .dyDialog{max-height:calc(100vh - 38px);padding:20px 24px 22px;width:min(500px,94vw);overflow:auto}
 .dyHeading,.dyTools label,.dyWork label{display:flex;align-items:center;gap:10px}

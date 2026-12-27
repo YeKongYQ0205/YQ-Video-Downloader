@@ -5,6 +5,23 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {parse,droppedLinks,shortcutUrl,preferences,Catalog,size,formatSize,describe,time,qualityNumbers}=require('../web/model.js');
 
+test('保存逐项勾选和手动规格，重开仍需核验，不重复套用或自动联网',()=>{
+  const c=new Catalog('session');
+  c.update({id:c.id,phase:'searching',searchID:'saved',restored:true,selectionSaved:true,items:[
+    {link:1,status:'pending'}, {link:2,status:'pending',preselected:true}, {link:3,status:'live',liveID:'7',readOnly:true,preselected:true}
+  ]});
+  c.update({id:c.id,phase:'results',restored:true,selectionSaved:true});
+  assert.deepEqual([...c.selected],[2]);
+  assert.equal(c.autoResolution(preferences({autoResolve:true})),null);
+  assert.equal(c.needsVerification(),true);
+  assert.deepEqual(c.selectionRequest(),{id:'session',selected:[2],formats:{},audioTracks:{}});
+  c.update({id:c.id,phase:'resolving'});
+  c.update({id:c.id,phase:'resolved',items:[{link:2,status:'resolved',options:[{},{}],originalFormat:2,audioTracks:[{}],originalAudio:1}]});
+  c.selected.clear();
+  assert.deepEqual(c.selectionRequest(),{id:'session',selected:[],formats:{2:2},audioTracks:{2:1}});
+  c.update({id:c.id,phase:'results',restored:true,selectionSaved:true});
+  assert.equal(c.selected.size,0);
+});
 test('大图集补图编号保持一一对应，兼容旧的缺图数组',()=>{
   const {missingPictures}=require('../web/model.js');
   assert.deepEqual(missingPictures({imageCount:4,missing:[2,4]}),[2,4]);
@@ -81,11 +98,12 @@ test('Internet shortcuts only contribute their HTTP(S) target, never metadata',(
   assert.ok(parse(shortcutUrl(prefix+'URL=https://user:pass@test.invalid/')).error);
 });
 test('Preferences reject invalid or untrusted values',()=>{
-  const defaults={concurrency:5,quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,caption:false,subtitles:[],codec:'',
-    subtitleLanguages:['auto'],audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true,autoNumber:true};
+  const defaults={concurrency:5,performanceMode:'balanced',quality:'best',theme:'dark',closeAction:'tray',notify:false,biliSession:false,douyinAccess:false,mode:'',cover:false,caption:false,subtitles:[],codec:'',
+    extraAudio:false,saveImages:null,subtitleLanguages:['auto'],audioQuality:'best',autoResolve:false,resolveScope:'selected',autoUpdate:true,autoNumber:true,
+    videoFormat:'auto',audioFormat:'m4a',saveMode:'separate',chapters:false,danmaku:[],danmakuFormats:['ass'],danmakuExternal:false};
   assert.deepEqual(preferences(null),defaults);
-  assert.deepEqual(preferences({concurrency:9,quality:'4K',theme:'alt',notify:'true',biliSession:'yes'}),defaults);
-  const set={...defaults,concurrency:8,quality:'1080',theme:'system',closeAction:'exit',notify:true,biliSession:true,douyinAccess:true};
+  assert.deepEqual(preferences({concurrency:9,quality:'4K',theme:'alt',notify:'true',biliSession:'yes',extraAudio:'true',saveImages:1}),defaults);
+  const set={...defaults,concurrency:8,quality:'1080',theme:'system',closeAction:'exit',notify:true,biliSession:true,douyinAccess:true,extraAudio:true,saveImages:false};
   assert.deepEqual(preferences(set),set);
   assert.deepEqual(preferences({...set,access:'login',account:'example'}),set);
 });
@@ -132,6 +150,124 @@ test('下载内容偏好仅保留有效编码和字幕，自动模式与手选�
   assert.deepEqual(p.subtitles,['zh-Hans','zh-Hant','en','ja','ko']);
   assert.deepEqual(p.subtitleLanguages,['zh-Hans','zh-Hant','en','ja','ko']);
   assert.match(outputLabel(p),/H\.264.*封面.*简体中文.*繁体中文.*英语.*日语.*韩语/);
+});
+test('媒体格式仅接受白名单，未开启的弹幕记住格式但不发给引擎',()=>{
+  const {outputFields,mediaConfig}=require('../web/model.js');
+  const p=preferences({videoFormat:'mov',audioFormat:'toString',saveMode:'raw',chapters:1,danmaku:['__proto__','js']});
+  assert.deepEqual(p,preferences());
+  const formats=preferences({danmakuFormats:['json','xml','xml','x']});
+  assert.deepEqual(formats.danmakuFormats,['xml','json']);
+  assert.equal(outputFields(formats).danmaku,undefined);
+  assert.deepEqual(preferences({...formats,...mediaConfig()}),preferences());
+});
+test('确认窗按可下载作品取并集，隐藏的默认勾选不会进入本批请求',()=>{
+  const {availableContent,checkedContent,withContent,hasContent}=require('../web/model.js');
+  const items=[{source:'www.bilibili.com'},{source:'抖音'},{source:'抖音',imageCount:3},{source:'example.org'}];
+  const ignored=[{source:'抖音',readOnly:true,imageCount:1},{biliAccess:'public',liveID:'1'},{status:'protected'}];
+  const keys=flags=>Object.keys(flags).filter(k=>flags[k]);
+  assert.deepEqual(keys(availableContent(ignored)),[]);
+  const all=availableContent(items);
+  assert.equal(keys(all).length,7);
+  const defaults=withContent(preferences({subtitleLanguages:['en'],danmakuFormats:['xml']}),all);
+  const expected=[
+    ['video','audio','cover','subtitles','danmaku'],['video','audio','cover','caption'],
+    ['cover','images','caption'],['video','audio','cover','subtitles']
+  ];
+  for (const [i,item] of items.entries()) {
+    const visible=availableContent([item,...ignored]);
+    const batch=withContent(defaults,visible);
+    assert.deepEqual(new Set(keys(checkedContent(batch))),new Set(expected[i]));
+    assert.deepEqual(batch.subtitles,visible.subtitles?['en']:[]);
+    assert.deepEqual(batch.danmaku,visible.danmaku?['xml']:[]);
+    assert.equal(hasContent(withContent(batch,availableContent([]))),false);
+  }
+  assert.deepEqual(checkedContent(defaults),all);
+});
+test('本批调整应用到预检、重试与提交，保留默认值、原勾选和手选轨道',()=>{
+  const {outputLabel,namingPreview,mp4Conflict}=require('../web/model.js');
+  const c=new Catalog('media');
+  c.update({id:c.id,phase:'results',items:[
+    {link:1,source:'www.bilibili.com',status:'resolved',preselected:true,options:[{video:true},{video:true}],audioTracks:[{},{}]},
+    {link:2,source:'抖音',status:'resolved',preselected:true}
+  ]});
+  c.choices.set(1,2);
+  c.audioChoices.set(1,2);
+  const global=preferences({videoFormat:'mp4',subtitles:['en']});
+  const selected={...global,danmaku:['xml','json','ass'],saveMode:'both',chapters:true,subtitles:['en','zh-Hans']};
+  assert.equal(mp4Conflict(selected),true);
+  assert.equal(c.submission(selected),null);
+  const keep=c.submission({...selected,danmakuExternal:true}).request;
+  assert.equal(keep.videoFormat,'mp4');
+  assert.equal(keep.danmakuExternal,true);
+  const metadataOnly={...selected,danmaku:['xml','json'],saveMode:'embed'};
+  assert.deepEqual(c.submission({...metadataOnly,danmakuExternal:true}).request.danmaku,['xml','json']);
+  const automatic=c.submission({...metadataOnly,videoFormat:'auto'});
+  assert.deepEqual(automatic.request.danmaku,['ass']);
+  assert.equal(automatic.previews[0].format,'MKV');
+  assert.notEqual(automatic.previews[1].format,'MKV');
+  assert.equal(automatic.request.danmakuExternal,undefined);
+  const batch=preferences({...selected,videoFormat:'mkv'});
+  const {request,previews}=c.submission(batch);
+  assert.deepEqual(c.submission(batch,{action:'plan'}).request,{...request,action:'plan'});
+  assert.deepEqual(c.submission(batch,{repeat:'again'}).request,{...request,repeat:'again',duplicates:undefined});
+  assert.deepEqual(request.danmaku,['ass','xml','json']);
+  assert.equal(request.saveMode,'both');
+  assert.equal(request.chapters,true);
+  assert.equal(request.audioFormat,undefined);
+  assert.equal(request.danmakuExternal,undefined);
+  assert.equal(previews[0].format,'MKV');
+  assert.equal(request.formats[1],2);
+  assert.equal(request.audioTracks[1],2);
+  assert.match(outputLabel(batch),/MKV.*内嵌.*字幕.*弹幕.*章节/);
+  assert.match(namingPreview('{标题}',batch),/\.mkv$/);
+  assert.equal(c.submission(global).request.videoFormat,'mp4');
+  assert.equal(c.submission(global).request.danmaku,undefined);
+  assert.deepEqual([...c.selected],[1,2]);
+});
+test('仅附件按来源过滤，五语字幕与三种弹幕共存，历史重下保留类型',()=>{
+  const {replayFields}=require('../web/model.js');
+  const c=new Catalog('mixed');
+  c.update({id:c.id,phase:'results',items:['抖音','www.bilibili.com','other.test'].map((source,i)=>({
+    link:i+1,source,status:'resolved',preselected:true
+  }))});
+  const p=preferences({mode:'extras',danmaku:['ass','json','xml'],videoFormat:'mkv',saveMode:'both',chapters:true});
+  for (const action of ['plan','startSelected']) {
+    const {request}=c.submission(p,{action});
+    assert.deepEqual(request.selected,[2]);
+    for (const key of ['videoFormat','saveMode','audioFormat','chapters','danmakuExternal']) assert.equal(request[key],undefined);
+    assert.deepEqual(c.submission({...p,caption:true},{action}).request.selected,[1,2]);
+    const translated=c.submission({...p,subtitles:['zh-Hans','zh-Hant','en','ja','ko']},{action}).request;
+    assert.deepEqual(translated.selected,[2,3]);
+    assert.equal(translated.subtitles.length,5);
+    assert.equal(translated.danmaku.length,3);
+  }
+  assert.deepEqual([...c.selected],[1,2,3]);
+  const duplicate=c.submission({...p,caption:true},{repeat:'partial',revision:'snapshot',duplicates:[1],skip:[1]});
+  assert.deepEqual(duplicate.request.selected,[1,2]);
+  assert.deepEqual(duplicate.request.skip,[1]);
+  assert.deepEqual(duplicate.previews.map(i=>i.original),[2]);
+  const replay=replayFields({type:'extras',extras:['danmaku-json','cover','en','danmaku-ass']},true);
+  assert.deepEqual(replay.danmaku,['ass','json']);
+  assert.deepEqual(replay.subtitles,['en']);
+  assert.equal(replay.cover,true);
+  c.selected.delete(2);
+  assert.equal(c.submission(p),null);
+});
+test('五种音频输出保留所选格式，不携带视频封装、内嵌和章节选项',()=>{
+  const {outputLabel,namingPreview}=require('../web/model.js');
+  const c=new Catalog('formats');
+  c.update({id:c.id,phase:'results',items:[{link:1,status:'resolved',preselected:true}]});
+  for (const audioFormat of ['m4a','mp3','flac','wav','original']) {
+    const p=preferences({mode:'audio',audioFormat,videoFormat:'mkv',chapters:true,saveMode:'embed'});
+    const {request,previews}=c.submission(p);
+    assert.equal(request.audioFormat,audioFormat);
+    assert.equal(request.videoFormat,undefined);
+    assert.equal(request.chapters,undefined);
+    assert.equal(request.saveMode,undefined);
+    assert.equal(previews[0].format,audioFormat==='original'?'保留原音轨':audioFormat.toUpperCase());
+    assert.ok(outputLabel(p).includes(previews[0].format));
+    if(audioFormat!=='original') assert.ok(namingPreview('{标题}',p).endsWith('.'+audioFormat));
+  }
 });
 test('未启用字幕时保留语言偏好，预检与下载都不请求字幕',()=>{
   const {mediaConfig,outputLabel}=require('../web/model.js');
@@ -1077,4 +1213,28 @@ test('首页区分排队、运行和失败，退出保护也覆盖排队任务',
   q.remove('a');
   assert.equal(q.running,0);
   assert.deepEqual(q.counts,{running:0,queued:0,failed:1,remaining:4});
+});
+
+test('等待网络的批次仍受退出保护，手动暂停后停止自动重试',()=>{
+  const {Batches,runningBatch}=require('../web/model.js');
+  const q=new Batches();
+  const s={id:'pending',status:'reconnecting',links:3,finished:[1]};
+  q.update({...s,reply:'startSelected',status:'preparing'});
+  q.update(s);
+  assert.ok(runningBatch(s));
+  assert.equal(q.running,1);
+  assert.equal(q.remaining,2);
+  q.update({...s,status:'paused'});
+  assert.equal(q.running,0);
+});
+
+test('共享调度模式可升级旧偏好并独立于输出格式',()=>{
+  const old={concurrency:7,rateKiB:4096,mode:'audio'};
+  for (const raw of [undefined,'bad','speed',{},null,true,'eco','performance','balanced']) {
+    const expected=['eco','performance','balanced'].includes(raw)?raw:'balanced';
+    const got=preferences({...old,performanceMode:raw});
+    assert.equal(got.performanceMode,expected);
+    for (const key of Object.keys(old)) assert.equal(got[key],old[key]);
+    assert.deepEqual(preferences(JSON.parse(JSON.stringify(got))),got);
+  }
 });

@@ -108,16 +108,34 @@ func (p locations) review(c *videoCatalog, req request, root string, h downloadH
 		result.Block = "请在当前检索结果中选择视频，并检查画质和并发数。"
 		return task{}, result
 	}
-	report, err := h.checkDuplicates(t, req.Selected)
-	if err != nil {
-		result.Warning = historyWarning
+	// A fresh copy needs no permission to skip existing files. Keep the
+	// preview lightweight, then verify file contents before applying skips.
+	if req.Action != "startSelected" || req.RepeatPolicy != "copy" || req.Repeat != "" || len(req.Duplicates) != 0 {
+		report, err := h.compareDownloads(t, req.Selected, req.Action == "startSelected")
+		if err != nil {
+			result.Warning = historyWarning
+		}
+		result.duplicateReport = report
 	}
-	result.duplicateReport = report
-	result.Skipped = result.decide(req)
+	skips := result.decide(req)
 	if result.Block != "" {
 		return task{}, result
 	}
-	if len(result.Skipped) > 0 {
+	if len(skips) > 0 {
+		partial := make(map[int]string)
+		for _, m := range result.Matches {
+			if m.SavedPart == "video" || m.SavedPart == "audio" {
+				partial[m.Link] = m.SavedPart
+			}
+		}
+		parts := make(map[int]string)
+		for _, n := range skips {
+			if part := partial[n]; part != "" {
+				parts[n] = part
+			} else {
+				result.Skipped = append(result.Skipped, n)
+			}
+		}
 		filtered := req.without(result.Skipped)
 		if len(filtered.Selected) == 0 {
 			result.AllSkipped = true
@@ -126,7 +144,7 @@ func (p locations) review(c *videoCatalog, req request, root string, h downloadH
 			}
 			return task{}, result
 		}
-		if t, ok = c.selection(filtered); !ok {
+		if t, ok = c.selectionWithSkips(filtered, parts); !ok {
 			result.Block = "勾选已变化，请重新确认。"
 			return task{}, result
 		}
@@ -137,6 +155,9 @@ func (p locations) review(c *videoCatalog, req request, root string, h downloadH
 	planRoot := p
 	planRoot.work = filepath.Join(p.stateRoot(), "batches", t.ID)
 	result.spacePlan = planRoot.measureReserved(t, readSpace, active)
+	if result.fileWarning != "" {
+		result.Warning += result.fileWarning
+	}
 	if req.RecentFolder > 0 && result.OutputUnavailable {
 		result.Block = "无法访问此位置，请检查设备连接或重新选择文件夹。"
 	}
@@ -189,4 +210,38 @@ func (q *previews) submit(j previewRequest) {
 	default:
 	}
 	q.requests <- j
+}
+
+type startReview struct {
+	req  request
+	task task
+	plan downloadPlan
+}
+
+// The command owner alone registers jobs. Slow duplicate/space checks
+// run against a frozen selection, with no writes or late auto-starts.
+func reviewStart(j previewRequest) <-chan startReview {
+	j.catalog.rows = slices.Clone(j.catalog.rows)
+	j.catalog.groups = nil
+	done := make(chan startReview, 1)
+	go func() {
+		r := startReview{req: j.req}
+		if j.req.Action == "startSelected" {
+			r.task, r.plan = j.p.review(&j.catalog, j.req, j.root, j.p.history(), j.active...)
+		} else {
+			r.task = newTask(j.req.URLs)
+			r.task.Root = j.root
+			r.task.Concurrency, r.task.Quality, r.task.Notify = j.req.Concurrency, j.req.Quality, j.req.Notify
+		}
+		if r.plan.Block == "" && !r.plan.Confirm && networkFolder(r.task.Root) {
+			id, err := folderIdentity(r.task.Root)
+			if err != nil {
+				r.plan.Block = storageAdvice(storageReason(err))
+			} else {
+				r.task.ParentIdentity = id
+			}
+		}
+		done <- r
+	}()
+	return done
 }

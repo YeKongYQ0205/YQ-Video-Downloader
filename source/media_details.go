@@ -33,18 +33,19 @@ type workEdition struct {
 // Only public, reusable metadata is carried from a catalog to its task.
 // The URLs used to fetch streams never cross this boundary.
 type mediaDetails struct {
-	ImageCount  int    `json:"imageCount,omitempty"`
-	AlbumDigest string `json:"albumDigest,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Author      string `json:"author,omitempty"`
-	Platform    string `json:"platform,omitempty"`
-	Page        string `json:"page,omitempty"`
-	Alias       string `json:"alias,omitempty"`
-	Season      string `json:"season,omitempty"`
-	Total       int    `json:"total,omitempty"`
-	Index       int    `json:"index,omitempty"`
-	CID         int64  `json:"cid,omitempty"`
-	Audio       string `json:"audio,omitempty"`
+	Origin      searchIdentity `json:"origin,omitzero"`
+	ImageCount  int            `json:"imageCount,omitempty"`
+	AlbumDigest string         `json:"albumDigest,omitempty"`
+	Title       string         `json:"title,omitempty"`
+	Author      string         `json:"author,omitempty"`
+	Platform    string         `json:"platform,omitempty"`
+	Page        string         `json:"page,omitempty"`
+	Alias       string         `json:"alias,omitempty"`
+	Season      string         `json:"season,omitempty"`
+	Total       int            `json:"total,omitempty"`
+	Index       int            `json:"index,omitempty"`
+	CID         int64          `json:"cid,omitempty"`
+	Audio       string         `json:"audio,omitempty"`
 }
 
 var avNumber = regexp.MustCompile(`^av[1-9][0-9]{0,15}$`)
@@ -166,7 +167,7 @@ func (d mediaDetails) valid(key string) bool {
 // A valid legacy receipt may have no reusable page. Return the URL we actually
 // checked so restored cards never need to parse or trust a second target.
 func (d mediaDetails) checkedPage() (*url.URL, bool) {
-	if d.Total < 0 || d.Total > 1000000 || d.CID < 0 || d.CID > maxBiliCID || d.Index < 0 || d.Index > maxExpandedLinks ||
+	if !d.Origin.valid() || d.Total < 0 || d.Total > 1000000 || d.CID < 0 || d.CID > maxBiliCID || d.Index < 0 || d.Index > maxExpandedLinks ||
 		len(d.Title) > 2048 || len(d.Author) > 2048 || len(d.Platform) > 512 || len(d.Audio) > 128 ||
 		d.Alias != "" && !avNumber.MatchString(d.Alias) || d.Season != "" && !seasonNumber.MatchString(d.Season) {
 		return nil, false

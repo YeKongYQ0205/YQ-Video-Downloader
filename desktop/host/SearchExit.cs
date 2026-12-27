@@ -7,7 +7,7 @@ namespace YQDesktop
     {
         // Only the host can request a shutdown. The engine freezes dispatch
         // before we ask, so a completed job cannot start its successor mid-dialog.
-        private enum SearchExitStage { None, Freezing, Asking, Waiting, Failed, Finishing }
+        private enum SearchExitStage { None, Freezing, FreezingForLive, Asking, Waiting, Failed, Finishing }
         private SearchExitStage searchExitStage;
         private int pendingSearch, searchExitTicket, searchQueued;
         private bool searchBusy, searchRunning, searchSaving, searchFailed, trayAfterSearch;
@@ -50,7 +50,7 @@ namespace YQDesktop
             return true;
         }
 
-        private void SendSearchExit(string mode)
+        private void SendSearchExit(string mode, bool liveExit = false)
         {
             int ticket = searchExitTicket == int.MaxValue ? 1 : searchExitTicket + 1;
             if (engine == null || !engine.Send(json.Serialize(new { action="searchExit", mode, ticket })))
@@ -62,8 +62,11 @@ namespace YQDesktop
             }
             searchExitCommand = mode;
             searchExitTicket = ticket;
-            searchExitStage = mode == "freeze" ? SearchExitStage.Freezing : SearchExitStage.Waiting;
-            if (mode == "confirm" || mode == "retry" || mode == "discard") ShowSearchExit("saving");
+            searchExitStage = mode == "freeze"
+                ? (liveExit ? SearchExitStage.FreezingForLive : SearchExitStage.Freezing)
+                : SearchExitStage.Waiting;
+            if (mode == "confirm" || mode == "retry" || mode == "discard")
+                ShowSearchExit(liveExit ? "finishing" : "saving");
         }
 
         private void SearchExitChoice(Dictionary<string,object> data)
@@ -82,7 +85,7 @@ namespace YQDesktop
 
         private static bool ChangesSearch(string action)
         {
-            return action=="searchAdd" || action=="searchLimit" || action=="searchForget";
+            return action=="searchAdd" || action=="searchPick" || action=="searchLimit" || action=="searchForget";
         }
 
         private void ReceiveSearch(Dictionary<string,object> data, string raw)
@@ -109,8 +112,12 @@ namespace YQDesktop
             switch (BiliSpace.Field(data,"phase"))
             {
                 case "frozen":
+                    // The user already confirmed the recordings. A search may
+                    // have arrived meanwhile and still needs its own decision.
+                    bool liveOnly = searchExitStage == SearchExitStage.FreezingForLive && !searchBusy && pendingSearch == 0;
                     searchExitStage = SearchExitStage.Asking;
-                    ShowSearchExit("ask");
+                    if (liveOnly) SendSearchExit("confirm", true);
+                    else ShowSearchExit("ask");
                     break;
                 case "resumed":
                     searchExitStage = SearchExitStage.None;

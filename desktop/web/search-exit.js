@@ -21,7 +21,7 @@ const searchExit=(()=>{
   };
   stop.onclick=e=>{
     if (state.phase!=='failed') return send('confirm');
-    // A double click on "stop and exit" must never discard an unsaved batch.
+    // A double click on "save and exit" must never discard an unsaved batch.
     if (e.detail>1 || waiting) return;
     title.textContent='放弃未保存的检索结果？';
     body.textContent='这批结果尚未写入本机。放弃后将无法找回，已保存的其他批次会保留。';
@@ -53,7 +53,7 @@ const searchExit=(()=>{
     discard.hidden=true;
     back.parentElement.hidden=waiting;
     back.textContent=failed?'返回':'取消';
-    stop.textContent=failed?'放弃未保存结果并退出':'停止并退出';
+    stop.textContent=failed?'放弃未保存结果并退出':'保存并退出';
     proceed.textContent=failed?'重试保存':'转到托盘继续';
     if(waiting){
       const live=s.phase==='finishing';
@@ -63,10 +63,10 @@ const searchExit=(()=>{
       title.textContent='检索结果尚未保存';
       body.textContent=(s.message||'写入本机失败。')+'\n可以返回查看结果或重试保存。放弃后将无法找回未保存的结果。';
     }else{
-      title.textContent=s.running||s.queued?'停止检索并退出？':'退出下载器？';
+      title.textContent=s.running||s.queued?'保存检索进度并退出？':'退出下载器？';
       const lines=[];
-      if(s.running)lines.push('退出前会停止本批检索，保存已找到的有效作品。');
-      if(s.queued)lines.push('将取消 '+s.queued+' 批排队任务，重启后不会恢复。');
+      if(s.running)lines.push('将保存检索进度，下次打开时自动继续。');
+      if(s.queued)lines.push('另有 '+s.queued+' 批排队任务，下次打开时按原顺序继续。');
       if(s.failed)lines.push('有一批检索结果保存失败，退出前可以重试或放弃保存。');
       else if(s.saving)lines.push('正在写入的检索结果会先保存完成。');
       if(s.downloads)lines.push('下载会暂停，下次打开可继续。');

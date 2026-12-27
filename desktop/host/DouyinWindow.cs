@@ -280,8 +280,17 @@ namespace YQDesktop
             }
             catch (Exception) { /* A failed preview must never trap the user in the tab. */ }
             if (IsDisposed || turn!=revision) return false;
+            bool wasShown=shown;
             Active=switching=false;
-            SyncVisibility(false);
+            try { SyncVisibility(false); }
+            catch (Exception)
+            {
+                // SyncVisibility can fail after changing its cached visibility.
+                // Let a retry actually mute and hide the view again.
+                Active=true;
+                shown=wasShown;
+                return false;
+            }
             Preview=preview;
             emit(new {status="douyinParked",title,at,duration,live,video,preview=preview!=null},false);
             return true;

@@ -27,17 +27,22 @@ func (t task) removedCount() int {
 
 // Keep the original slot, filename prefix, format choice and resume index
 // for every other worker. Record removal before stopping or cleaning a slot.
-func (t *task) remove(p locations, i int) bool {
-	if !t.unfinished(i) {
+func (t *task) remove(p locations, slots ...int) bool {
+	if len(slots) == 0 {
 		return false
 	}
 	next := *t
 	next.Removed = make([]bool, len(t.URLs))
 	copy(next.Removed, t.Removed)
-	next.Removed[i] = true
-	if t.failure(i) != "" {
-		next.Failures = slices.Clone(t.Failures)
-		next.Failures[i] = ""
+	next.Failures = slices.Clone(t.Failures)
+	for _, i := range slots {
+		if !t.unfinished(i) {
+			return false
+		}
+		next.Removed[i] = true
+		if i < len(next.Failures) {
+			next.Failures[i] = ""
+		}
 	}
 	if p.save(next) != nil {
 		return false
@@ -46,7 +51,7 @@ func (t *task) remove(p locations, i int) bool {
 	return true
 }
 
-var inputRecord = regexp.MustCompile(`^(?:ids(?:\.stale-\d+)?|files\.json(?:\.tmp|\.stale-\d+)?|extras\.json(?:\.tmp)?)$`)
+var inputRecord = regexp.MustCompile(`^(?:ids(?:\.stale-\d+)?|files\.json(?:\.tmp|\.stale-\d+)?|(?:audio\.files|extras|pending)\.json(?:\.tmp)?)$`)
 
 // link 为正时只处理刚退出的那一项。零表示整个队列已停止，可以重试所有已移除项。
 func (p locations) clearRemoved(t task, link int) error {
@@ -118,10 +123,11 @@ func (t task) showStopped(v *view, previous []itemView, paths ...locations) {
 		row.Link, row.Status, row.Speed, row.ETA = i+1, "paused", 0, 0
 		row.Priority = 0
 		row.Message = t.failure(i)
+		row.Issue = failureCode(row.Message)
 		if row.Message != "" {
 			row.Status, v.Status = "failed", "failed"
 			if v.Failed == 0 && v.Message == "" {
-				v.Message = row.Message
+				v.Message, v.Issue = row.Message, row.Issue
 			}
 			v.Failed++
 		} else {

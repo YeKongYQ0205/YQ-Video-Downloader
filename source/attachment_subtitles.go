@@ -30,6 +30,10 @@ var subtitleLabels = map[string]string{
 
 func attachmentLabel(kind string) string {
 	switch kind {
+	case "chapters":
+		return "章节"
+	case "danmaku-ass", "danmaku-xml", "danmaku-json":
+		return strings.ToUpper(strings.TrimPrefix(kind, "danmaku-")) + " 弹幕"
 	case "cover":
 		return "封面"
 	case "caption":
@@ -88,8 +92,8 @@ func attachmentLanguage(raw string) string {
 	return lang
 }
 
-func (s attachmentSource) subtitle(ctx context.Context, p locations, client *http.Client, kind string) ([]byte, string) {
-	if attachmentLabel(kind) == "" {
+func (s attachmentSource) subtitle(ctx context.Context, p locations, client *http.Client, kind string, langOut ...*string) ([]byte, string) {
+	if subtitleLabels[kind] == "" {
 		return nil, "语言选项无效。"
 	}
 	type choice struct {
@@ -138,6 +142,9 @@ func (s attachmentSource) subtitle(ctx context.Context, p locations, client *htt
 			data = s.read(ctx, client, t.URL, attachmentTextLimit)
 		}
 		if result := convertAttachmentSRT(ctx, p, t.Ext, data); len(result) > 0 {
+			if kind == "auto" && len(langOut) > 0 && langOut[0] != nil {
+				*langOut[0] = attachmentLanguage(t.lang)
+			}
 			return result, ""
 		}
 	}

@@ -3,6 +3,21 @@
 // The host owns the release URL, signature checks, executable and launch path.
 // This view may request an action, but never supplies a path or a command.
 const updates={phase:'idle',version:'',installed:false,latest:'',notes:'',bytes:0,total:0};
+let pendingUpdateNotice='';
+
+// The host sends one reminder per version. Keep it until the current message
+// and every open dialog have gone, unless the user already viewed the update.
+function showPendingUpdate() {
+  if (!pendingUpdateNotice) return;
+  if (!prefs.autoUpdate || $('updateDialog').open || updates.latest!==pendingUpdateNotice ||
+      !['available','ready'].includes(updates.phase)) {
+    pendingUpdateNotice='';
+    return;
+  }
+  if (document.hidden || !$('note').hidden || document.querySelector('dialog[open]')) return;
+  pendingUpdateNotice='';
+  note('发现新版本 v'+updates.latest+'，可在「设置 → 关于软件」查看。',true);
+}
 
 function updateWarning(message='') {
   text('updateWarning',message);
@@ -23,8 +38,8 @@ function receiveUpdate(s) {
   }
   Object.assign(updates,s);
   paintUpdates();
-  if (s.remind && $('note').hidden && !document.querySelector('dialog[open]'))
-    note('发现新版本 v'+s.latest+'，可在「设置 → 关于软件」查看。',true);
+  if (s.remind) pendingUpdateNotice=s.latest;
+  showPendingUpdate();
 }
 
 function paintUpdates() {
@@ -56,6 +71,7 @@ function paintUpdates() {
 }
 
 function maintenanceBlock() {
+  if (localDownloads.writing) return '请等待附件保存或本地记录更新完成。';
   if (liveUI.state.running) return '请先在「下载管理 → 直播录制」停止录制，等待最后一段保存完成。';
   if (searches.busy) return '请先在「下载管理 → 检索记录」处理检索队列，等待结果保存完成。';
   if (model.pending || batches.running) return '请先暂停所有正在下载的批次，或等待当前操作完成。';
@@ -106,6 +122,10 @@ function showGuide(content) {
 
 function initUpdates() {
   const dialog=$('updateDialog');
+  const noticeObserver=new MutationObserver(showPendingUpdate);
+  noticeObserver.observe($('note'),{attributes:true,attributeFilter:['hidden']});
+  document.querySelectorAll('dialog').forEach(d=>noticeObserver.observe(d,{attributes:true,attributeFilter:['open']}));
+  document.addEventListener('visibilitychange',showPendingUpdate);
   $('autoUpdate').checked=prefs.autoUpdate;
   $('viewManual').onclick=()=>post('guide');
   $('closeGuide').onclick=()=>$('guideDialog').close();
@@ -118,12 +138,7 @@ function initUpdates() {
   };
   setTimeout(()=>{if (updates.phase==='idle') automatic();},4500);
   setInterval(automatic,6*60*60*1000);
-  $('autoUpdate').onchange=e=>{
-    if (!saveOptions({autoUpdate:e.target.checked},true)) {
-      e.target.checked=prefs.autoUpdate;
-      updateWarning('自动检查选项保存失败，请重试。');
-    }
-  };
+  $('autoUpdate').onchange=e=>saveOption('autoUpdate',e.target.checked);
   $('aboutUpdate').onclick=()=>{
     closeMenu();
     updateWarning();

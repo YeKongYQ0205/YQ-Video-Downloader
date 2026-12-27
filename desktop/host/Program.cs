@@ -18,6 +18,7 @@ namespace YQDesktop
     {
         internal const string Name = "YQ视频下载器";
         internal static Action AfterExit;
+        internal static bool Reopen;
         internal static readonly string Bin = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "runtime");
         internal static readonly string Profile =
 #if UITEST
@@ -32,14 +33,32 @@ namespace YQDesktop
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
-                foreach (string dll in new[] { "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll" })
+                int result;
+                do
                 {
-                    if (File.Exists(Path.Combine(Bin, dll))) continue;
-                    Error("缺少 " + dll + "。请完整解压桌面版，保留程序旁的 runtime 文件夹。");
-                    return 1;
-                }
-                Directory.CreateDirectory(Profile);
-                int result = RunOnce();
+                    Reopen=false;
+                    string problem=StartupDiagnostic.MissingComponent(Bin);
+                    if (problem=="")
+                    {
+                        try
+                        {
+#if UITEST
+                            if (Environment.GetEnvironmentVariable("YQ_TEST_PHASE")=="profile-denied") throw new UnauthorizedAccessException();
+#endif
+                            Directory.CreateDirectory(Profile);
+                            if (HostChecks.Profile(Profile)!="profile-ok") problem="profile-denied";
+                        }
+                        catch (Exception) { problem="profile-denied"; }
+                    }
+                    if (problem!="")
+                    {
+                        if (StartupDiagnostic.Show(null,problem,false)!=DialogResult.Retry) return 1;
+                        Reopen=true;
+                        result=1;
+                        continue;
+                    }
+                    result=RunOnce();
+                } while (Reopen && AfterExit==null);
                 if (AfterExit != null)
                 {
                     try { AfterExit(); }

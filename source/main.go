@@ -33,51 +33,54 @@ const (
 )
 
 type request struct {
-	invalidCommand bool
-	Fresh          bool              `json:"fresh,omitempty"`
-	Limit          int               `json:"limit,omitempty"`
-	FollowSessions map[string]string `json:"followSessions,omitempty"`
-	FollowRun      string            `json:"followRun,omitempty"`
-	FollowPage     *followPage       `json:"followPage,omitempty"`
-	FollowEdit     *followEdit       `json:"followEdit,omitempty"`
-	Caption        bool              `json:"caption,omitempty"`
-	Picture        int               `json:"picture,omitempty"`
-	Rooms          []liveOptions     `json:"rooms,omitempty"`
-	Filter         historyFilter     `json:"filter,omitempty"`
-	Record         string            `json:"record,omitempty"`
-	Records        []string          `json:"records,omitempty"`
-	PickedFile     string            `json:"pickedFile,omitempty"`
-	ReuseSpec      bool              `json:"reuseSpec,omitempty"`
-	Mode           string            `json:"mode,omitempty"`
-	Codec          string            `json:"codec,omitempty"`
-	Cover          bool              `json:"cover,omitempty"`
-	Subtitles      []string          `json:"subtitles,omitempty"`
-	Douyin         *douyinResult     `json:"douyin,omitempty"`
-	Bili           *biliResult       `json:"bili,omitempty"`
-	Action         string            `json:"action"`
-	ID             string            `json:"id"`
-	Link           int               `json:"link"`
-	Page           int               `json:"page,omitempty"`
-	URLs           []string          `json:"urls"`
-	Totals         []int             `json:"totals,omitempty"`
-	FromSpace      bool              `json:"fromSpace,omitempty"`
-	FromBasket     bool              `json:"fromBasket,omitempty"`
-	Concurrency    int               `json:"concurrency"`
-	RateKiB        int               `json:"rateKiB,omitempty"`
-	Quality        string            `json:"quality"`
-	Notify         bool              `json:"notify"`
-	Selected       []int             `json:"selected"`
-	Formats        map[int]int       `json:"formats"`
-	AudioTracks    map[int]int       `json:"audioTracks,omitempty"`
-	Naming         string            `json:"naming,omitempty"`
-	AutoNumber     *bool             `json:"autoNumber,omitempty"`
-	Ticket         int               `json:"ticket,omitempty"`
-	Confirmed      bool              `json:"confirmed"`
-	Repeat         string            `json:"repeat,omitempty"`
-	RepeatPolicy   string            `json:"repeatPolicy,omitempty"`
-	Revision       string            `json:"revision,omitempty"`
-	Skip           []int             `json:"skip,omitempty"`
-	Duplicates     []int             `json:"duplicates,omitempty"`
+	MediaOptions
+	invalidCommand  bool
+	Fresh           bool              `json:"fresh,omitempty"`
+	Transient       bool              `json:"transient,omitempty"`
+	Limit           int               `json:"limit,omitempty"`
+	FollowSessions  map[string]string `json:"followSessions,omitempty"`
+	FollowRun       string            `json:"followRun,omitempty"`
+	FollowPage      *followPage       `json:"followPage,omitempty"`
+	FollowEdit      *followEdit       `json:"followEdit,omitempty"`
+	Caption         bool              `json:"caption,omitempty"`
+	Picture         int               `json:"picture,omitempty"`
+	Rooms           []liveOptions     `json:"rooms,omitempty"`
+	Filter          historyFilter     `json:"filter,omitempty"`
+	Record          string            `json:"record,omitempty"`
+	Records         []string          `json:"records,omitempty"`
+	PickedFile      string            `json:"pickedFile,omitempty"`
+	ReuseSpec       bool              `json:"reuseSpec,omitempty"`
+	Mode            string            `json:"mode,omitempty"`
+	Codec           string            `json:"codec,omitempty"`
+	Cover           bool              `json:"cover,omitempty"`
+	Subtitles       []string          `json:"subtitles,omitempty"`
+	Douyin          *douyinResult     `json:"douyin,omitempty"`
+	Bili            *biliResult       `json:"bili,omitempty"`
+	Action          string            `json:"action"`
+	ID              string            `json:"id"`
+	Link            int               `json:"link"`
+	Page            int               `json:"page,omitempty"`
+	URLs            []string          `json:"urls"`
+	Totals          []int             `json:"totals,omitempty"`
+	FromSpace       bool              `json:"fromSpace,omitempty"`
+	FromBasket      bool              `json:"fromBasket,omitempty"`
+	Concurrency     int               `json:"concurrency"`
+	PerformanceMode string            `json:"performanceMode,omitempty"`
+	RateKiB         int               `json:"rateKiB,omitempty"`
+	Quality         string            `json:"quality"`
+	Notify          bool              `json:"notify"`
+	Selected        []int             `json:"selected"`
+	Formats         map[int]int       `json:"formats"`
+	AudioTracks     map[int]int       `json:"audioTracks,omitempty"`
+	Naming          string            `json:"naming,omitempty"`
+	AutoNumber      *bool             `json:"autoNumber,omitempty"`
+	Ticket          int               `json:"ticket,omitempty"`
+	Confirmed       bool              `json:"confirmed"`
+	Repeat          string            `json:"repeat,omitempty"`
+	RepeatPolicy    string            `json:"repeatPolicy,omitempty"`
+	Revision        string            `json:"revision,omitempty"`
+	Skip            []int             `json:"skip,omitempty"`
+	Duplicates      []int             `json:"duplicates,omitempty"`
 
 	UsePickedFolder bool `json:"usePickedFolder,omitempty"`
 	RecentFolder    int  `json:"recentFolder,omitempty"`
@@ -86,10 +89,15 @@ type request struct {
 }
 
 type view struct {
+	Schedule string `json:"schedule,omitempty"`
+	Issue    string `json:"issue,omitempty"`
+	MediaOptions
+	Partial bool `json:"partial,omitempty"`
 	*SearchQueueView
 	SearchID       string        `json:"searchID,omitempty"`
 	SearchSource   string        `json:"searchSource,omitempty"`
 	Restored       bool          `json:"restored,omitempty"`
+	SelectionSaved bool          `json:"selectionSaved,omitempty"`
 	FollowFailures []followIssue `json:"followFailures,omitempty"`
 	Avatar         string        `json:"avatar,omitempty"`
 	Following      *followUpdate `json:"following,omitempty"`
@@ -101,6 +109,7 @@ type view struct {
 	ImageDone      int           `json:"imageDone,omitempty"`
 	Missing        []int         `json:"missing,omitempty"`
 	picture        int
+	resume         *itemReservation
 	Author         string `json:"author,omitempty"`
 	Elapsed        int    `json:"elapsed,omitempty"`
 	StopAt         int64  `json:"stopAt,omitempty"`
@@ -156,6 +165,7 @@ type view struct {
 	PageSize       int           `json:"pageSize,omitempty"`
 	Waiting        int           `json:"waiting,omitempty"`
 	queue          *queueSnapshot
+	removedItems   []bool
 	Total          int        `json:"total,omitempty"`
 	Bytes          int64      `json:"bytes,omitempty"`
 	Size           int64      `json:"size,omitempty"`
@@ -169,11 +179,14 @@ type view struct {
 	RecentFolders  []string        `json:"recentFolders,omitempty"`
 	Episodes       []episodeState  `json:"episodes,omitempty"`
 	Covers         []coverState    `json:"covers,omitempty"`
+	ItemWarnings   map[int]string  `json:"itemWarnings,omitempty"`
 }
 
 type locations struct{ root, legacyRoot, work, bin string }
 
 type itemControl struct {
+	resume   *itemReservation
+	Wake     bool
 	Picture  int
 	Priority bool
 	Link     int
@@ -182,8 +195,17 @@ type itemControl struct {
 }
 
 type task struct {
+	MediaOptions
+	ParentIdentity          string `json:"parentIdentity,omitempty"`
+	Destination             string `json:"destination,omitempty"`
+	OutputVersion           int    `json:"outputVersion,omitempty"`
+	materialDir             string
+	reuseVideoTrack         string // selected video track, only while filling a missing audio file
+	durationMS              int64
+	autoLang                *string
 	Caption                 bool `json:"caption,omitempty"`
 	retryLink, retryPicture int
+	retryAssets             map[int]bool      // 仅本次用户重试，断点和断网自动恢复不继承。
 	Mode                    string            `json:"mode,omitempty"`
 	Codec                   string            `json:"codec,omitempty"`
 	Cover                   bool              `json:"cover,omitempty"`
@@ -202,6 +224,10 @@ type task struct {
 	CIDs           batchList[int64]        `json:"cids,omitempty"`
 	FormatIDs      batchList[string]       `json:"formatIDs,omitempty"`
 	Specs          batchList[trackSpec]    `json:"specs,omitempty"`
+	AudioSpecs     batchList[trackSpec]    `json:"audioSpecs,omitempty"`
+	AudioBytes     batchList[int64]        `json:"audioBytes,omitempty"`
+	SkipParts      batchList[string]       `json:"skipParts,omitempty"`
+	Direct         batchList[bool]         `json:"direct,omitempty"`
 	Estimates      batchList[sizeEstimate] `json:"estimates,omitempty"`
 	Naming         string                  `json:"naming,omitempty"`
 	PrefixNumber   bool                    `json:"prefixNumber,omitempty"`
@@ -219,7 +245,6 @@ type task struct {
 	skipped        []int // 仅在创建批次的回执中用于同步原始勾选项与预览
 	controls       chan itemControl
 	pool           *transferSlots
-	rateBytes      int64 // the current slot's media bandwidth, never persisted in a batch
 	attachmentFor  *historyEntry
 }
 
@@ -269,7 +294,11 @@ func (p locations) save(t task) error {
 	if err := p.checkWork(); err != nil {
 		return err
 	}
-	return saveBoundedJSON(filepath.Join(p.work, "task.json"), t, maxTaskBytes)
+	data, err := t.checkpoint()
+	if err != nil {
+		return err
+	}
+	return saveStateBytes(filepath.Join(p.work, "task.json"), data)
 }
 
 func saveJSON(name string, value any) error {
@@ -310,6 +339,9 @@ func saveStateBytes(name string, data []byte) error {
 		return err
 	}
 	_, err = f.Write(data)
+	if err == nil && (strings.HasSuffix(name, ".pending.json") || strings.HasSuffix(name, ".files.json") || strings.HasSuffix(name, ".completed.json") || filepath.Base(name) == "transfer.json" || filepath.Base(name) == "task.json") {
+		err = f.Sync()
+	}
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(tmp, name)
 	}
@@ -324,11 +356,11 @@ func (p locations) load() (task, error) {
 	if err := p.checkWork(); err != nil {
 		return t, err
 	}
-	b, err := readStateBytes(filepath.Join(p.work, "task.json"), maxTaskBytes, nil)
+	b, err := readStateBytes(filepath.Join(p.work, "task.json"), maxCheckpointBytes, nil)
 	if err != nil {
 		return t, err
 	}
-	if json.Unmarshal(b, &t) != nil {
+	if err := decodeCheckpoint(b, &t); err != nil {
 		return task{}, errors.New("invalid task")
 	}
 	// Checkpoints predating folder selection belong to the original Downloads directory.
@@ -336,7 +368,7 @@ func (p locations) load() (task, error) {
 		t.Root = p.legacyRoot
 	}
 	t.Legacy = t.ReceiptVersion == 0
-	if t.ReceiptVersion < 0 || t.ReceiptVersion > 1 || !p.owns(t.ID) || t.Batch < 0 || t.Batch > maxBatchNumber || !validQueue(t.URLs) ||
+	if t.ParentIdentity != "" && (t.Destination != "" || !validTrackDigest(t.ParentIdentity)) || t.Destination != "" && !validTrackDigest(t.Destination) || t.ReceiptVersion < 0 || t.ReceiptVersion > 1 || !p.owns(t.ID) || t.Batch < 0 || t.Batch > maxBatchNumber || !validQueue(t.URLs) ||
 		len(t.URLs) != len(t.Finished) || (len(t.Paused) != 0 && len(t.Paused) != len(t.URLs)) || !p.safeRoot(p.taskRoot(t)) ||
 		!validOptions(t.Concurrency, t.Quality) || (!t.Expanded && len(t.URLs) > 50) || !t.validSelection() ||
 		(len(t.Removed) != 0 && len(t.Removed) != len(t.URLs)) || !t.validFailures() {
@@ -353,21 +385,23 @@ func (p locations) load() (task, error) {
 }
 
 func (p locations) cleanup() error {
-	return p.clearWork("")
+	return p.clearWork("", false)
 }
 
-func (p locations) clearWork(cancelledID string) error {
+func (p locations) clearWork(id string, completed bool) error {
 	if err := p.checkWork(); err != nil {
 		return err
 	}
 	names := []string{"task.json.tmp", "task.json"}
-	if cancelledID != "" {
-		if !p.owns(cancelledID) {
-			return errors.New("unexpected batch id")
-		}
+	if id != "" && !p.owns(id) {
+		return errors.New("unexpected batch id")
+	}
+	if completed {
+		names = append(names, id+".completed.json")
+	} else if id != "" {
 		// 独立的零字节标记不需要重写被占用的记录，也不复制任务中的链接。
 		// 先标记，再清分片和任务记录。只有最后一步才移除标记。
-		marker := cancelledID + ".cancelled"
+		marker := id + ".cancelled"
 		f, err := os.OpenFile(filepath.Join(p.work, marker), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if os.IsNotExist(err) {
 			return nil // 工作目录已经清理，无需重建。
@@ -375,7 +409,7 @@ func (p locations) clearWork(cancelledID string) error {
 		if err == nil {
 			err = f.Close()
 		}
-		if err != nil && !p.cancelled(cancelledID) {
+		if err != nil && !p.cancelled(id) {
 			return err
 		}
 		names = append(names, marker)
@@ -498,15 +532,16 @@ func writeMessage(w io.Writer, v view) error {
 }
 
 type event struct {
-	state view
-	end   *task
-	ok    bool
+	state   view
+	end     *task
+	ok      bool
+	resumed uint64
 }
 
 func (p locations) batchView(t task, status string) view {
 	finished := t.finishedLinks()
-	return view{Status: status, Mode: t.Mode, Codec: t.Codec, Cover: t.Cover, Caption: t.Caption, Subtitles: t.Subtitles, ID: t.ID, Folder: p.out(t), Links: len(t.URLs),
-		Completed: len(finished), Finished: finished, Removed: t.removedCount(), estimates: t.Estimates}
+	return view{MediaOptions: t.MediaOptions, Status: status, Mode: t.Mode, Codec: t.Codec, Cover: t.Cover, Caption: t.Caption, Subtitles: t.Subtitles, ID: t.ID, Folder: p.out(t), Links: len(t.URLs),
+		Completed: len(finished), Finished: finished, Removed: t.removedCount(), removedItems: slices.Clone(t.Removed), estimates: t.Estimates}
 }
 
 // A paused legacy job can acquire per-input state before its first
@@ -579,6 +614,8 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 	probes := newSlots(5)
 	client = context.WithValue(client, probeBudgetKey{}, probes)
 	batches := newBatchManager(p, client, send)
+	batches.pool.coalesce = true
+	batches.pool.setMode("balanced")
 	defer batches.shutdown()
 	local := newHistoryActions(client, p.history())
 	defer local.close()
@@ -607,13 +644,13 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 	var checkingEpisodes <-chan view
 	var nextEpisodes request
 	startEpisodeCheck := func(req request) <-chan view {
-		if req.ID != catalog.id || req.Ticket <= 0 || len(catalog.rows) == 0 || req.Mode != "" && req.Mode != "audio" {
+		if req.ID != catalog.id || req.Ticket <= 0 || len(catalog.rows) == 0 || req.Mode != "" && req.Mode != "audio" && req.Mode != "extras" {
 			return nil
 		}
 		snapshot := catalog
 		snapshot.rows = slices.Clone(catalog.rows)
 		snapshot.groups = nil
-		active := batches.activeMedia(req.Mode)
+		active := batches.activeEpisodes(req)
 		results := make(chan view, 1)
 		go func() { results <- p.history().episodeView(snapshot, req, active) }()
 		return results
@@ -624,22 +661,27 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 	var picker <-chan folderResult
 	var pickerCatalog string
 	var pickerDraft bool
+	var applying int
 	var pickerLive request
 	var draft folderDraft
-	root, prefErr := p.loadRoot()
+	root, customRoot, prefErr := p.rootPreference()
 	recent := p.loadRecentFolders()
 	preferences := func(status, reply string) view {
 		v := view{Status: status, Reply: reply, Folder: root, CanChoose: true, CanChooseBatch: true,
-			CanSearch: true, CanPlan: true, CanBili: true, Custom: root != p.root, RecentFolders: recent}
+			CanSearch: true, CanPlan: true, CanBili: true, Custom: customRoot, RecentFolders: recent}
 		if prefErr != nil {
 			v.Warning = "无法读取保存位置，当前使用默认目录。请重新选择文件夹。"
 		}
 		return v
 	}
+	diagnostics := newDiagnosticRunner()
+	defer diagnostics.stop()
+	var starting <-chan startReview
 	send(preferences("idle", ""))
 	if disconnected {
 		return
 	}
+	search.restore()
 	if warning := batches.restore(); warning != "" {
 		send(view{Status: "note", Message: warning})
 	}
@@ -676,6 +718,47 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			} else {
 				send(result)
 			}
+		case reply := <-diagnostics.done:
+			if v, ok := diagnostics.receive(reply); ok {
+				send(v)
+			}
+		case result := <-starting:
+			starting = nil
+			req, plan, t := result.req, result.plan, result.task
+			if req.Action == "startSelected" && (catalog.id != req.ID || catalog.cancel != nil) {
+				plan.Block = "检索结果已变化，请重新确认。"
+			}
+			if plan.Confirm || plan.Block != "" {
+				response := req.reply(plan)
+				response.Running = batches.running
+				send(response)
+				continue
+			}
+			batches.pool.resize(t.Concurrency)
+			if err := batches.start(t, req.Action); err != nil {
+				send(view{Status: "note", ID: req.ID, Reply: req.Action, Running: batches.running, Message: "新建失败，请检查下载目录权限和剩余空间。", Issue: storageReason(err)})
+				continue
+			}
+			var recentErr error
+			recent, recentErr = p.rememberFolder(recent, t.Root)
+			catalog.afterStart(recent)
+			var warning string
+			if recentErr != nil {
+				warning = "本次位置已加入列表，但未能保存到下次启动。"
+			}
+			if req.Action == "startSelected" && req.RememberFolder && (!customRoot || !strings.EqualFold(t.Root, root)) {
+				if err := p.storeReviewedRoot(t.Root); err != nil {
+					warning += "本批已使用所选目录，但未能保存为默认位置。"
+				} else {
+					root, customRoot, prefErr = t.Root, true, nil
+				}
+			}
+			v := preferences("preferences", "rememberFolder")
+			v.Warning += warning
+			send(v)
+			if plan.Warning != "" {
+				send(view{Status: "note", Reply: "history", Message: plan.Warning, Running: batches.running})
+			}
 		case preview := <-previews.done:
 			if preview.ID == catalog.id {
 				preview.Running = batches.running
@@ -694,6 +777,8 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			}
 		case ev := <-batches.events:
 			batches.receive(ev)
+		case result := <-batches.cleared:
+			batches.finishCleanup(result)
 		case result := <-opening.done:
 			delete(opening.pending, result.folder)
 			if result.err != nil {
@@ -703,6 +788,21 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			}
 		case choice := <-picker:
 			picker = nil
+			if applying != 0 {
+				ticket := applying
+				applying = 0
+				saved, err := "", choice.err
+				if err == nil {
+					saved, err = draft.apply(p, ticket)
+				}
+				if err != nil {
+					send(view{Status: "note", Reply: "applyFolder", Ticket: ticket, Running: batches.running, Message: err.Error()})
+					continue
+				}
+				root, customRoot, prefErr = saved, !draft.reset, nil
+				send(preferences("preferences", "applyFolder"))
+				continue
+			}
 			if pickerLive.Action == "followChoose" {
 				send(follow.folderChoice(pickerLive, choice))
 				pickerLive = request{}
@@ -710,7 +810,7 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			}
 			if pickerLive.Action == "liveChoose" {
 				v := view{Status: "liveFolder", Reply: "liveChoose", ID: pickerLive.ID, Link: pickerLive.Link}
-				if choice.err != nil || choice.folder != "" && (p.prepareRoot(choice.folder) != nil || storagePath(choice.folder) != nil) {
+				if choice.err != nil {
 					v.Message = "无法使用此文件夹，请重新选择。"
 				} else {
 					v = live.choose(pickerLive.ID, pickerLive.Link, choice.folder)
@@ -731,13 +831,15 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 			}
 			v := preferences("preferences", "choose")
 			switch {
+			case choice.err == errFolderUnavailable:
+				v.Warning = choice.err.Error()
 			case choice.err != nil:
 				v.Warning = "无法打开文件夹选择窗口，请重试。"
 			case choice.folder == "":
-			case p.saveRoot(choice.folder) != nil:
+			case p.storeReviewedRoot(choice.folder) != nil:
 				v.Warning = "无法保存此位置，请选择其他文件夹或检查目录权限。"
 			default:
-				root, prefErr = choice.folder, nil
+				root, customRoot, prefErr = choice.folder, true, nil
 				v = preferences("preferences", "choose")
 			}
 			send(v)
@@ -787,8 +889,24 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 				}
 			case action == "biliResult" || action == "douyinResult":
 				bridge.receive(req)
+			case action == "diagnose":
+				target := batches.diagnosticTarget(req, root)
+				diagnostics.start(client, req, target.run)
+			case action == "diagnosticCancel":
+				diagnostics.cancel(req.Ticket)
+			case action == "windowState":
+				batches.pool.background.Store(req.Mode == "background")
+			case action == "environmentChanged":
+				for _, b := range batches.jobs {
+					if b.cancel != nil && b.stop == "" {
+						select {
+						case b.task.controls <- itemControl{Wake: true}:
+						default:
+						}
+					}
+				}
 			case action == "limit":
-				batches.pool.configure(req.Concurrency, req.RateKiB)
+				batches.pool.setPolicy(req.Concurrency, req.RateKiB, req.PerformanceMode)
 				probes.resize(req.Concurrency)
 			case action == "open":
 				folder := root
@@ -847,84 +965,59 @@ func sessionContext(ctx context.Context, p locations, owner uintptr, chooseFolde
 				}
 				ch := make(chan folderResult, 1)
 				picker = ch
-				go func(initial string) {
+				go func(initial string, draft bool) {
 					folder, err := chooseFolder(initial, owner)
-					ch <- folderResult{folder, err}
-				}(initial)
+					choice := folderResult{folder, err}
+					if !draft {
+						choice = p.validateChoice(ctx, choice)
+					}
+					ch <- choice
+				}(initial, pickerDraft)
 			case action == "discardFolder":
 				if req.Ticket == draft.ticket {
 					draft.folder = ""
 				}
+			case (action == "applyFolder" || action == "defaultFolder") && picker != nil:
+				notify("请先完成文件夹选择。")
 			case action == "applyFolder":
-				saved, err := draft.apply(p, req.Ticket)
-				if err != nil {
-					notify(err.Error())
+				if req.Ticket <= 0 || req.Ticket != draft.ticket || draft.folder == "" {
+					notify("保存位置已变化，请重新选择文件夹。")
 					continue
 				}
-				root, prefErr = saved, nil
-				send(preferences("preferences", action))
+				ch := make(chan folderResult, 1)
+				picker, applying = ch, req.Ticket
+				go func(d folderDraft) {
+					choice := folderResult{folder: d.folder}
+					if !d.reset {
+						choice = p.validateChoice(ctx, choice)
+					}
+					ch <- choice
+				}(draft)
 			case action == "defaultFolder" && req.DraftFolder:
 				send(draft.preview(p, action, folderResult{folder: p.root}))
 			case action == "defaultFolder":
-				if p.saveRoot(p.root) != nil {
+				if p.storeFolder(p.root, true) != nil {
 					notify("无法恢复默认保存位置，请检查目录权限。")
 					continue
 				}
-				root, prefErr = p.root, nil
+				root, customRoot, prefErr = p.root, false, nil
 				send(preferences("preferences", action))
 			case action == "plan":
 				previews.submit(previewRequest{p, catalog, req, root, batches.reservations()})
 			case action == "start" || action == "startSelected":
-				var t task
-				var plan downloadPlan
-				if action == "startSelected" {
-					t, plan = p.review(&catalog, req, root, p.history(), batches.reservations()...)
-					if plan.Confirm || plan.Block != "" {
-						response := req.reply(plan)
-						response.Running = batches.running
-						send(response)
-						continue
-					}
-				} else if catalog.id != "" || !validLinks(req.URLs) {
+				if starting != nil {
+					notify("正在核对上一次提交，请稍后重试。")
+					continue
+				}
+				if action == "start" && (catalog.id != "" || !validLinks(req.URLs)) {
 					notify("请输入 1–50 个有效的 http 或 https 链接。")
 					continue
-				} else {
-					t = newTask(req.URLs)
-					t.Root = root
 				}
 				if !validOptions(req.Concurrency, req.Quality) {
 					notify("请检查并发数和画质设置。")
 					continue
 				}
-				t.Concurrency, t.Quality, t.Notify = req.Concurrency, req.Quality, req.Notify
-				batches.pool.resize(t.Concurrency)
-				if batches.start(t, action) != nil {
-					notify("新建失败，请检查下载目录权限和剩余空间。")
-					continue
-				}
-				if !slices.ContainsFunc(catalog.rows, func(row candidate) bool { return row.item.LiveID != "" }) {
-					catalog.close()
-				}
-				// A cancelled, blocked or entirely skipped batch must not change preferences.
-				var recentErr error
-				recent, recentErr = p.rememberFolder(recent, t.Root)
-				var warning string
-				if recentErr != nil {
-					warning = "本次位置已加入列表，但未能保存到下次启动。"
-				}
-				if action == "startSelected" && req.RememberFolder && !strings.EqualFold(t.Root, root) {
-					if err := p.saveRoot(t.Root); err != nil {
-						warning += "本批已使用所选目录，但未能保存为默认位置。"
-					} else {
-						root, prefErr = t.Root, nil
-					}
-				}
-				v := preferences("preferences", "rememberFolder")
-				v.Warning += warning
-				send(v)
-				if plan.Warning != "" {
-					send(view{Status: "note", Reply: "history", Message: plan.Warning, Running: batches.running})
-				}
+				starting = reviewStart(previewRequest{p, catalog, req, root, batches.reservations()})
 			default:
 				batches.command(req)
 			}

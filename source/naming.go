@@ -182,8 +182,10 @@ func (t task) disambiguate() {
 	}
 	keys := make([]string, len(t.Names))
 	used := make(map[string]int, len(keys))
+	// 使用每项已选规格。跳过已保存的视频时，剩余项使用音频命名。
+	keyFor := func(i int) string { return strings.ToLower(t.forItem(i).stem(i, 0, "")) }
 	for i := range t.Names {
-		keys[i] = strings.ToLower(t.stem(i, 1080, "h264"))
+		keys[i] = keyFor(i)
 		used[keys[i]]++
 	}
 	next := map[string]int{}
@@ -194,7 +196,7 @@ func (t task) disambiguate() {
 		for {
 			next[key]++
 			t.Names[i].Duplicate = next[key]
-			candidate := strings.ToLower(t.stem(i, 1080, "h264"))
+			candidate := keyFor(i)
 			if used[candidate] == 0 {
 				used[candidate] = 1
 				break
@@ -231,6 +233,33 @@ func (t task) stem(i, height int, codec string) string {
 	return prefix + name + suffix
 }
 
+// 预览采用输出设置和已选音轨，真正落盘时使用核验过的输出编码。
+func audioNameCodec(format, codec, selected string) string {
+	switch format {
+	case "mp3", "flac":
+		return strings.ToUpper(format)
+	case "wav":
+		return "PCM"
+	case "original":
+		if codec == "" {
+			codec, _, _ = strings.Cut(selected, " ")
+		}
+		codec = strings.ToLower(codec)
+		if strings.HasPrefix(codec, "pcm_") || codec == "pcm" {
+			return "PCM"
+		}
+		switch codec {
+		case "dts", "truehd", "mp2", "mp1":
+			return strings.ToUpper(codec)
+		}
+		return cmp.Or(audioLabel(codec), "原音轨")
+	}
+	if strings.EqualFold(codec, "alac") {
+		return "ALAC"
+	}
+	return "AAC"
+}
+
 // 过长的剧名和标题优先缩短，尽量为集号、画质及编码保留位置。
 func (t task) expandName(i, height int, codec string, limit int) string {
 	f := t.Names[i]
@@ -242,7 +271,7 @@ func (t task) expandName(i, height int, codec string, limit int) string {
 	audio := cmp.Or(f.Audio, "音质未知")
 	switch t.Mode {
 	case "audio":
-		quality, code = "音频", "AAC"
+		quality, code = "音频", audioNameCodec(t.AudioFormat, codec, f.Audio)
 	case "extras":
 		quality, code, audio = "附件", "附件", "附件"
 	}

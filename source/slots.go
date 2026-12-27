@@ -3,29 +3,32 @@ package main
 import (
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // The session shares one budget across batches. Lowering it lets current
 // transfers drain. Give the next free slot to the least represented batch,
 // then the least recently served batch. Keep FIFO order within a batch.
 type transferSlots struct {
+	coalesce     bool
+	background   atomic.Bool
 	mu           sync.Mutex
 	limit, used  int
 	turn         uint64
 	nextPriority uint64
-	rateBytes    int64
+	bandwidth    mediaBudget
+	policy       schedulePolicy
 	running      map[string]int
 	last         map[string]uint64
 	queue        []*slot
 }
 
 type slot struct {
-	pool      *transferSlots
-	id        string
-	ready     chan struct{}
-	granted   bool
-	priority  uint64
-	rateBytes int64
+	pool     *transferSlots
+	id       string
+	ready    chan struct{}
+	granted  bool
+	priority uint64
 }
 
 func newSlots(limit int) *transferSlots {
@@ -48,7 +51,8 @@ func (p *transferSlots) configure(n, rateKiB int) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.limit, p.rateBytes = n, int64(rateKiB)*1024
+	p.limit = n
+	p.bandwidth.configure(int64(rateKiB) * 1024)
 	p.dispatch()
 }
 
@@ -58,8 +62,23 @@ func (p *transferSlots) reserve(id string) *slot {
 }
 
 func (p *transferSlots) requestSlot(id string, first bool) (*slot, uint64) {
+	t := p.requestTarget(id, "", first)
+	return t, t.priority
+}
+func (p *transferSlots) requestTarget(id, target string, first bool) *slot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if target != "" {
+		a := &p.policy
+		if a.target == nil {
+			a.target = make(map[string]string)
+			a.volumes = make(map[string]*writeLoad)
+		}
+		a.target[id] = target
+		if a.volumes[target] == nil {
+			a.volumes[target] = &writeLoad{}
+		}
+	}
 	t := &slot{pool: p, id: id, ready: make(chan struct{})}
 	if first {
 		p.nextPriority++
@@ -67,7 +86,7 @@ func (p *transferSlots) requestSlot(id string, first bool) (*slot, uint64) {
 	}
 	p.queue = append(p.queue, t)
 	p.dispatch()
-	return t, t.priority
+	return t
 }
 
 // A request can cross the worker's grant in flight. Never revoke a
@@ -85,9 +104,17 @@ func (s *slot) promote() uint64 {
 }
 
 func (p *transferSlots) dispatch() {
-	for p.used < p.limit && len(p.queue) > 0 {
-		best := 0
+	defer p.sampleWhenActive()
+	for p.used < p.effective() && len(p.queue) > 0 {
+		best := -1
 		for i, s := range p.queue {
+			if !p.allow(s.id) {
+				continue
+			}
+			if best < 0 {
+				best = i
+				continue
+			}
 			if s.priority != p.queue[best].priority {
 				if s.priority > p.queue[best].priority {
 					best = i
@@ -99,16 +126,19 @@ func (p *transferSlots) dispatch() {
 				best = i
 			}
 		}
+		if best < 0 {
+			return
+		}
 		s := p.queue[best]
+		if v := p.volume(s.id); v != nil {
+			v.running++
+		}
 		p.queue = slices.Delete(p.queue, best, best+1)
 		p.used++
 		p.running[s.id]++
 		p.turn++
 		p.last[s.id] = p.turn
 		s.granted = true
-		// A media process has a fixed rate for its lifetime. Capture the
-		// current share on grant, not when its batch joined the queue.
-		s.rateBytes = p.rateBytes / int64(p.limit)
 		close(s.ready)
 	}
 }
@@ -119,6 +149,9 @@ func (s *slot) release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s.granted {
+		if v := p.volume(s.id); v != nil {
+			v.running--
+		}
 		p.running[s.id]--
 		p.used--
 	} else if i := slices.Index(p.queue, s); i >= 0 {
@@ -127,6 +160,18 @@ func (s *slot) release() {
 	if p.running[s.id] == 0 && !slices.ContainsFunc(p.queue, func(other *slot) bool { return other.id == s.id }) {
 		delete(p.running, s.id)
 		delete(p.last, s.id)
+		target := p.policy.target[s.id]
+		delete(p.policy.target, s.id)
+		active := false
+		for _, name := range p.policy.target {
+			if name == target {
+				active = true
+				break
+			}
+		}
+		if !active {
+			delete(p.policy.volumes, target)
+		}
 	}
 	p.dispatch()
 }

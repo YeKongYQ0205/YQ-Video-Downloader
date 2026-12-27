@@ -1,33 +1,52 @@
 'use strict';
 
+const performanceHints={
+  balanced:'根据传输速度、保存盘写入和系统负载，逐步调整并发。',
+  performance:'优先使用空闲名额。内存紧张或写入变慢时会减少新任务。',
+  eco:'最多同时下载 2 项，错开封装和文件核验，降低资源占用。'
+};
+function showPerformanceMode(){
+  $('performanceMode').value=prefs.performanceMode;
+  text('performanceHint',performanceHints[prefs.performanceMode]);
+}
 function initBandwidth() {
+  const mode=$('rateMode');
+  for (const option of $('performanceMode').options) mode.add(new Option(option.text,option.value));
+  $('performanceMode').onchange=()=>{
+    saveOption('performanceMode',$('performanceMode').value);
+    showPerformanceMode();
+  };
   const dialog=$('rateDialog'), input=$('rateInput'), slots=$('rateSlots');
   for (let n=1;n<=8;n++) slots.add(new Option(n+' 项',n));
   const presets=[...dialog.querySelectorAll('[data-rate]')];
   function previewRate() {
-    const rate=input.valueAsNumber, n=Number(slots.value);
+    const rate=input.valueAsNumber, n=Math.min(Number(slots.value),mode.value==='eco'?2:8);
+    text('rateModeHint',performanceHints[mode.value]);
     const ok=input.validity.valid && Number.isInteger(rate);
     for (const button of presets) button.setAttribute('aria-pressed',String(rate===Number(button.dataset.rate)));
     text('rateEstimate',!ok?'请输入 0 至 1048576 之间的整数，0 表示不限速。':
       !rate?'不限速。所有批次最多同时传输 '+n+' 项。':
-      '每项上限约为 '+size(Math.floor(rate*1024/n))+'/s。空闲名额的带宽会保留。');
+      n===1?'单项可用 '+size(rate*1024)+'/s。':
+      '仅 1 项时可用 '+size(rate*1024)+'/s，'+n+' 项同时传输时每项约 '+size(Math.floor(rate*1024/n))+'/s。');
     $('rateApply').disabled=!ok;
   }
   $('bandwidth').onclick=$('settingsRate').onclick=()=>{
     input.value=prefs.rateKiB||0;
     slots.value=prefs.concurrency;
+    mode.value=prefs.performanceMode;
     previewRate();
     dialog.showModal();
     input.focus();
     input.select();
   };
-  slots.onchange=input.oninput=previewRate;
+  mode.onchange=slots.onchange=input.oninput=previewRate;
   for (const button of presets) button.onclick=()=>{input.value=button.dataset.rate;previewRate();};
   $('rateCancel').onclick=()=>dialog.close();
   $('rateForm').onsubmit=e=>{
     e.preventDefault();
     if ($('rateApply').disabled) return;
-    saveOptions({concurrency:Number(slots.value),rateKiB:input.valueAsNumber});
+    saveOptions({concurrency:Number(slots.value),rateKiB:input.valueAsNumber,performanceMode:mode.value});
+    showPerformanceMode();
     $('concurrency').value=prefs.concurrency;
     settings.update();
     dialog.close();
@@ -255,11 +274,108 @@ function initUninstall() {
   };
 }
 
+// 仅复用内容勾选区。确认窗口使用独立快照，格式、语言和章节取自设置页。
+function createMediaEditor(batch,onSave) {
+  const root=batch?$('contentOptions').cloneNode(true):$('contentOptions');
+  if (batch) {
+    for (const node of [root,...root.querySelectorAll('[id]')])
+      node.id='batch'+node.id[0].toUpperCase()+node.id.slice(1);
+    $('batchMedia').append(root);
+  }
+  const boxes=[...root.querySelectorAll('[data-content]')];
+  const all=root.querySelector('.contentHeading input'), hint=root.querySelector('.contentHint');
+  const languages=batch?[]:[...$('subtitleOptions').querySelectorAll('input')];
+  const formats=batch?[]:[...$('dmTypes').querySelectorAll('input')];
+  const selectors=batch?[]:['videoFormat','saveMode','audioFormat','quality','codec','audioQuality'];
+  const choices=()=>Object.fromEntries(boxes.map(box=>[box.dataset.content,!box.disabled && box.checked]));
+  let current;
+
+  function fill(value,available) {
+    let p=VideoBatch.mediaConfig(value);
+    const checked=VideoBatch.checkedContent(p);
+    for (const box of boxes) {
+      const key=box.dataset.content;
+      if (available) box.parentElement.hidden=box.disabled=!available[key];
+      box.checked=!box.disabled && checked[key];
+    }
+    if (available) {
+      for (const line of root.querySelectorAll('.contentLine'))
+        line.hidden=!line.querySelector('label:not([hidden])');
+      p=VideoBatch.withContent(p,choices());
+    }
+    current=p;
+    const visible=boxes.filter(box=>!box.disabled);
+    const n=visible.filter(box=>box.checked).length;
+    all.disabled=!visible.length;
+    all.checked=n>0 && n===visible.length;
+    all.indeterminate=n>0 && !all.checked;
+    const {video,audio,images}=VideoBatch.contentChoices(p);
+    hint.classList.toggle('invalid',!n);
+    hint.textContent=!n?'请至少勾选一项下载内容。':
+      video && audio?'视频保留原声，同时另存一份音频文件。':
+      video?'视频保留原声。勾选「音频」可另存音频文件。':
+      audio && images?'分别保存视频中的音频和图文作品中的原图。':
+      audio?'仅提取音频，不保存视频文件。':
+      images?'图文按顺序保存原图，文案可单独勾选。':'只保存已勾选的内容。';
+    if (batch) return p;
+
+    for (const name of selectors) $(name).value=p[name];
+    for (const box of languages) box.checked=p.subtitleLanguages.includes(box.value);
+    for (const box of formats) box.checked=p.danmakuFormats.includes(box.value);
+    $('chapters').checked=p.chapters;
+    const embedded=p.saveMode!=='separate';
+    const audioHint=p.audioFormat==='original'?'保留音轨原有编码，扩展名随音轨而定。':
+      ['wav','flac'].includes(p.audioFormat)?'转换为无损格式不会提升源音质。':'';
+    text('formatHint',(embedded?(p.saveMode==='both'?'内嵌到视频，同时保留独立文件。':'内嵌到视频，文案始终另存。'):
+      '封面、字幕和弹幕与视频分别保存。')+audioHint);
+    text('dmHint',p.danmakuExternal?'保留 MP4，弹幕单独保存。':
+      embedded?'内嵌弹幕使用 MKV 和 ASS 格式，勾选的格式用于独立保存。'+
+        (p.subtitles.length && p.danmaku.length?'同时生成字幕和弹幕的组合轨道。':''):
+      '勾选「弹幕」后生效。可多选格式，ASS 可在播放器中显示滚动弹幕。');
+    return p;
+  }
+  function commit(value) {
+    fill(value);
+    onSave(current);
+  }
+  function change({target}) {
+    if (target===all) for (const box of boxes) box.checked=!box.disabled && all.checked;
+    const next={...current};
+    if (!batch) {
+      if (languages.includes(target) && target.checked) {
+        if (target===$('subAuto')) {
+          for (const box of languages) box.checked=target===box;
+        } else $('subAuto').checked=false;
+      }
+      if (!languages.some(box=>box.checked)) $('subAuto').checked=true;
+      if (!formats.some(box=>box.checked)) $('dmAss').checked=true;
+      const checked=inputs=>inputs.filter(box=>box.checked).map(box=>box.value);
+      next.subtitleLanguages=checked(languages);
+      next.danmakuFormats=checked(formats);
+      next.chapters=$('chapters').checked;
+      for (const name of selectors) next[name]=$(name).value;
+      if (target===$('videoFormat') || target===$('saveMode')) next.danmakuExternal=false;
+    }
+    const media=VideoBatch.withContent(next,choices());
+    if (!VideoBatch.mp4Conflict(media)) return commit(media);
+    fill(current);
+    const dialog=$('mp4Conflict');
+    dialog.returnValue='cancel';
+    dialog.onclose=()=>{
+      if (dialog.returnValue==='external') commit({...media,danmakuExternal:true});
+      if (dialog.returnValue==='mkv') commit({...media,videoFormat:'mkv',danmakuExternal:false});
+    };
+    dialog.showModal();
+  }
+  for (const input of [...boxes,all,...languages,...formats,...selectors.map($)]) input.onchange=change;
+  if (!batch) $('chapters').onchange=change;
+  return {fill};
+}
 // 有效值直接写入当前偏好。数值和文件名独立校验，编辑中的无效输入不会覆盖其他选项。
 function initSettings() {
   const radios=name=>[...document.querySelectorAll('input[name='+name+']')];
-  const modes=radios('mode'), languages=radios('subtitles'), themes=radios('theme'), closeActions=radios('closeAction');
-  const count=$('concurrency'), naming=$('naming'), cover=$('cover'), caption=$('caption'), subs=$('withSubtitles'), all=$('allExtras');
+  const themes=radios('theme'), closeActions=radios('closeAction');
+  const count=$('concurrency'), naming=$('naming');
   const policyHelp={
     ask:'发现已保存的项目时，逐项选择跳过或另存一份。',
     match:'仅自动跳过已核实的相同规格。规格不同或无法确认时仍会询问。',
@@ -300,7 +416,7 @@ function initSettings() {
   function validCount() {
     return count.validity.valid && Number.isInteger(count.valueAsNumber);
   }
-  function update(requireAttachment=false) {
+  function update() {
     const nameError=VideoBatch.validNaming(naming.value.trim())?'':'请插入有效字段，勿使用路径或特殊符号。';
     const invalidCount=!validCount();
     count.setAttribute('aria-invalid',String(invalidCount));
@@ -315,8 +431,6 @@ function initSettings() {
     text('namingHelp','点击字段添加，拖动可排序。'+(explicitNumber?
       '已按「序号」字段的位置编号，移除该字段后可切换自动编号。':
       prefs.autoNumber?'集号沿用原集号或分 P，序号按本批下载顺序排列。':'同批重名时用「夏日 (1)」「夏日 (2)」这样的后缀区分。'));
-    all.checked=cover.checked && caption.checked && subs.checked;
-    all.indeterminate=!all.checked && (cover.checked || caption.checked || subs.checked);
     show('scopeOption',prefs.autoResolve);
     $('resolveScope').disabled=!prefs.autoResolve;
     text('resolveHint',!prefs.autoResolve?'开启后自动获取可用画质、音轨和大小，下载前仍需确认。':
@@ -326,25 +440,14 @@ function initSettings() {
     text('closeHint',prefs.closeAction==='tray'?'隐藏后继续检索、下载和录制，右键点击托盘图标可退出。':'有检索、下载或录制任务时，退出前会先询问。');
     text('audioHint',prefs.audioQuality==='best'?'优先无损或高码率音轨，解析后可逐项改选。':
       '优先选择最接近 '+prefs.audioQuality+' kbps 的独立音轨。手选优先，混流沿用原声。');
-    $('outputHint').classList.toggle('invalid',requireAttachment);
-    text('outputHint',requireAttachment?'至少选择一项附件，已保留'+(cover.checked?'封面原图':caption.checked?'抖音文案':'字幕')+'。':
-      prefs.mode==='audio'?'保存为 M4A。没有独立音轨时先下载视频再提取。':
-      prefs.mode==='extras'?'只保存下方勾选的附件，至少选择一项。':'视频可逐项选画质和音轨，图文按原图顺序保存。');
     preview(nameError);
   }
-  function fillMedia(value) {
-    for (const radio of modes) radio.checked=radio.value===value.mode;
-    $('quality').value=value.quality;
-    $('codec').value=value.codec;
-    $('audioQuality').value=value.audioQuality;
-    cover.checked=value.cover;
-    caption.checked=value.caption;
-    subs.checked=value.subtitles.length>0;
-    for (const box of languages) box.checked=value.subtitleLanguages.includes(box.value);
-  }
+  const globalEditor=createMediaEditor(false,value=>{saveOptions(value);update();});
+  const batchEditor=createMediaEditor(true,updateBatchMedia);
   function load() {
     searches.loadSettings();
-    fillMedia(prefs);
+    showPerformanceMode();
+    globalEditor.fill(prefs);
     for (const radio of [...themes,...closeActions]) radio.checked=radio.value===prefs[radio.name];
     for (const id of ['notify','autoResolve']) $(id).checked=prefs[id];
     $('resolveScope').value=prefs.resolveScope;
@@ -355,30 +458,9 @@ function initSettings() {
     displayFolder();
     update();
   }
-  function applyMedia(e) {
-    const mode=modes.find(r=>r.checked).value;
-    if (e.target===all) cover.checked=caption.checked=subs.checked=all.checked;
-    const requireAttachment=mode==='extras' && !cover.checked && !caption.checked && !subs.checked;
-    if (requireAttachment) {
-      if (e.target===caption) caption.checked=true;
-      else if (e.target===subs) subs.checked=true;
-      else cover.checked=true;
-    }
-    if (e.target.name==='subtitles' && e.target.checked) {
-      if (e.target===$('subAuto')) {
-        for (const box of languages) if (box!==e.target) box.checked=false;
-      } else $('subAuto').checked=false;
-    }
-    if (!languages.some(el=>el.checked)) $('subAuto').checked=true;
-    const subtitleLanguages=languages.filter(box=>box.checked).map(box=>box.value);
-    saveOptions({mode,quality:$('quality').value,codec:$('codec').value,audioQuality:$('audioQuality').value,
-      cover:cover.checked,caption:caption.checked,subtitleLanguages,subtitles:subs.checked?subtitleLanguages:[]});
-    update(requireAttachment && e.target!==$('modeExtras'));
-  }
-  for (const el of [...modes,...languages,cover,caption,subs,all,$('codec'),$('quality'),$('audioQuality')]) el.onchange=applyMedia;
   $('resetOutput').onclick=()=>{
     const defaults=VideoBatch.mediaConfig();
-    fillMedia(defaults);
+    globalEditor.fill(defaults);
     saveOptions(defaults);
     update();
   };
@@ -404,5 +486,5 @@ function initSettings() {
     count.value=Math.max(1,Math.min(8,prefs.concurrency+step));
     count.oninput();
   };
-  return {load,receivePreview,update};
+  return {load,receivePreview,update,batchEditor};
 }

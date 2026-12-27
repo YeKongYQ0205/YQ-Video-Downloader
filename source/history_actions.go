@@ -41,6 +41,33 @@ func (e historyEntry) restoreVariant(item *itemView) {
 	}
 }
 
+func (e historyEntry) attachmentStem() string {
+	if e.Mode == "note" {
+		return "作品"
+	}
+	return strings.TrimSuffix(e.File.Name, filepath.Ext(e.File.Name))
+}
+
+func attachmentSuffix(kind, name string) string {
+	switch {
+	case kind == "cover":
+		return ".cover" + filepath.Ext(name)
+	case kind == "caption":
+		return ".txt"
+	case isDanmaku(kind):
+		return ".danmaku." + strings.TrimPrefix(kind, "danmaku-")
+	default:
+		return "." + kind + ".srt"
+	}
+}
+
+// A relink changes the main file only. An old receipt can still serve as
+// a local source but cannot stand in for a companion of the new filename.
+func (e historyEntry) attachmentCurrent(kind, name string) bool {
+	return e.Directory == "" || e.Mode == "extras" || e.Mode == "note" ||
+		strings.EqualFold(name, e.attachmentStem()+attachmentSuffix(kind, name))
+}
+
 func (h downloadHistory) attach(ctx context.Context, e historyEntry, req request) error {
 	if e.Mode == "live" {
 		return errors.New("直播分段不提供作品附件。")
@@ -48,14 +75,19 @@ func (h downloadHistory) attach(ctx context.Context, e historyEntry, req request
 	if e.Details.Page == "" {
 		return errNoPage
 	}
-	if e.Mode == "extras" || !validOutputOptions("extras", "", req.Cover || req.Caption, req.Subtitles) || len(req.Subtitles) > 1 || (req.Cover || req.Caption) && len(req.Subtitles) != 0 || req.Caption && (req.Cover || e.Details.Platform != "抖音") {
-		return errors.New("请逐项选择要补下的封面、文案或字幕。")
+	if len(req.Danmaku) > 0 && (len(req.Danmaku) != 1 || !req.MediaOptions.valid("extras") || biliTarget(e.Details.Page) == "" || req.Cover || req.Caption || len(req.Subtitles) > 0) {
+		return errors.New("请为哔哩哔哩点播作品选择一种弹幕格式。")
+	}
+	if e.Mode == "extras" || !validOutputOptions("extras", "", req.Cover || req.Caption || len(req.Danmaku) > 0, req.Subtitles) || len(req.Subtitles) > 1 || (req.Cover || req.Caption) && len(req.Subtitles) != 0 || req.Caption && (req.Cover || e.Details.Platform != "抖音") {
+		return errors.New("请逐项选择要补下的封面、文案、字幕或弹幕。")
 	}
 	if state, why := e.fileState(); state != "saved" {
 		return errors.New(why)
 	}
 	kind := "cover"
-	if req.Caption {
+	if len(req.Danmaku) == 1 {
+		kind = "danmaku-" + req.Danmaku[0]
+	} else if req.Caption {
 		kind = "caption"
 	} else if !req.Cover {
 		kind = req.Subtitles[0]
@@ -63,35 +95,60 @@ func (h downloadHistory) attach(ctx context.Context, e historyEntry, req request
 			return errors.New("抖音暂不支持字幕下载。")
 		}
 	}
-	if missing, err := e.Extras.missing(e.dir(), []string{kind}); err != nil {
-		return errors.New("同名附件已变化，已保留原文件。")
-	} else if len(missing) == 0 {
-		return nil
-	}
 	// The UI can only select the record and the kind. Neither the target
 	// directory nor the basename ever comes from a web message.
 	job := task{ID: e.ID, URLs: []string{e.Details.Page}, Selection: []int{e.Details.Index}, CIDs: []int64{e.Details.CID}, attachmentFor: &e}
-	stem := strings.TrimSuffix(e.File.Name, filepath.Ext(e.File.Name))
-	if e.Mode == "note" {
-		stem = "作品"
-	}
+	stem := e.attachmentStem()
+	recorded := false
 	record := func(category, name string) error {
-		if category != kind {
+		if category != kind || !strings.EqualFold(name, stem+attachmentSuffix(kind, name)) {
 			return errRecordGone
 		}
 		file, err := sidecarInfo(e.dir(), kind, name)
 		if err != nil {
 			return err
 		}
-		return h.revise(e, func(row *historyEntry) {
+		err = h.revise(e, func(row *historyEntry) {
 			if row.Extras == nil {
 				row.Extras = make(sidecarFiles)
 			}
 			row.Extras[kind] = file
 		})
+		recorded = err == nil
+		return err
 	}
-	if msg := fetchAttachments(ctx, h.locations, job, 0, stem, []string{kind}, record); msg != "" {
+	if old, ok := e.Extras[kind]; ok {
+		current := e.attachmentCurrent(kind, old.Name)
+		missing, err := e.Extras.missing(e.dir(), []string{kind})
+		if current && err != nil {
+			return errors.New("同名附件已变化，已保留原文件。")
+		}
+		if err == nil && len(missing) == 0 {
+			if current {
+				return nil
+			}
+			// Only reuse the original, unchanged sidecar in its original
+			// batch directory, and only after an explicit attachment request.
+			suffix := attachmentSuffix(kind, old.Name)
+			if strings.EqualFold(e.dir(), filepath.Join(e.Root, e.ID)) && old.Size <= attachmentImageLimit &&
+				strings.HasSuffix(strings.ToLower(old.Name), strings.ToLower(suffix)) {
+				data, readErr := readStateBytes(filepath.Join(e.dir(), old.Name), attachmentImageLimit, nil)
+				after, statErr := sidecarInfo(e.dir(), kind, old.Name)
+				if readErr != nil || statErr != nil || !old.matches(after) || int64(len(data)) != old.Size {
+					return errors.New("无法核对原附件，已保留原文件。")
+				}
+				if msg := saveAttachmentIn(ctx, h.locations, job, e.dir(), stem+suffix, data); msg != "" {
+					return errors.New(msg)
+				}
+				return record(kind, stem+suffix)
+			}
+		}
+	}
+	if msg := fetchExportAssets(ctx, h.locations, job, 0, stem, []string{kind}, record); msg != "" {
 		return errors.New(msg)
+	}
+	if !recorded {
+		return errors.New("未能确认新附件已保存，请核对后重试。")
 	}
 	return nil
 }
@@ -109,7 +166,7 @@ func (h downloadHistory) perform(ctx context.Context, req request) view {
 	var err error
 	switch req.Action {
 	case "historyList":
-		result.History, err = h.list(req.Filter, req.Page)
+		result.History, err = h.listContext(ctx, req.Filter, req.Page)
 	case "historyForget":
 		err = h.forget(req)
 	case "historyRelink":
@@ -135,6 +192,13 @@ func (h downloadHistory) perform(ctx context.Context, req request) view {
 			if state, why := e.fileState(); state != "saved" {
 				err = errors.New(why)
 				break
+			}
+			if req.Action == "historyPlay" && e.Mode != "extras" && e.File.Hash != "" {
+				sum, verifyErr := mediaDigest(ctx, e.dir(), e.File)
+				if verifyErr != nil || sum != e.File.Hash {
+					err = errors.New("媒体内容已变化或暂时无法核验。请检查原文件，或重新关联后播放。")
+					break
+				}
 			}
 			if e.Mode == "extras" {
 				if req.Action == "historyPlay" {

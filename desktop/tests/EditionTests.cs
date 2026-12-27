@@ -7,6 +7,37 @@ namespace YQDesktop
 {
     internal sealed partial class DesktopWindow
     {
+        private async Task TestNetworkRecovery()
+        {
+            await Wait("ready for recovery", "editing() && model.home.canPlan");
+            await Script(@"saveOptions({mode:'',autoResolve:false,quality:'best',codec:'',theme:'dark',subtitles:[],cover:false,
+                concurrency:1,rateKiB:128,repeatPolicy:'copy',naming:'',biliSession:false})");
+            await Search("/interrupted.mp4",1);
+            await ClickUI("#all");
+            await DownloadSelection();
+            await Wait("actual download has a nonempty prefix", "model.state.status==='downloading' && model.state.items[0].bytes>0",30);
+            await Script("window.interruptedBatch=model.state.id");
+            await Wait("connection loss automatically parks the download", @"model.state.status==='reconnecting' &&
+                model.state.id===interruptedBatch && model.state.items[0].status==='reconnecting' &&
+                $('stage').textContent.includes('等待网络') && !$('toggle').disabled && !model.state.eta",60);
+            await VerifyPartial("recovery");
+            await Snapshot("network-waiting");
+            await ClickUI("#items .inspectIssue");
+            await Wait("task diagnostic receives the selected issue","!$('diagnosticOptions').hidden && !$('diagnosticTarget').hidden && $('check-network').dataset.state==='warn'");
+            await Snapshot("diagnostic-task");
+            await ClickUI("#backToTask");
+            await Wait("return retains the original batch and keyboard anchor","!model.side && model.state.id===interruptedBatch && document.activeElement===document.querySelector('#items .inspectIssue')");
+            File.WriteAllText(Path.Combine(Program.Profile,"online"),"ready");
+            await Wait("the original task resumes without a click", @"model.state.id===interruptedBatch &&
+                model.state.status==='downloading' && model.state.items[0].bytes>524288",45);
+            await ClickUI("#bandwidth");
+            await Script("$('rateMode').value='performance';$('rateMode').onchange();$('rateInput').value='2048';$('rateInput').dispatchEvent(new Event('input'))");
+            await ClickUI("#rateApply");
+            await Wait("limit changes mid-transfer and original batch finishes", @"prefs.rateKiB===2048 && prefs.performanceMode==='performance' &&
+                model.state.status==='done' && model.state.completed===1 && model.state.id===interruptedBatch",12);
+            await Script("saveOption('rateKiB',0)");
+        }
+
         private async Task TestQueueControl()
         {
             await Wait("ready for queue control", "editing() && model.home.canPlan");
@@ -18,7 +49,8 @@ namespace YQDesktop
             await ClickUI("#manager");
             await ClickUI("#bandwidth");
             await Script("$('rateSlots').value='2';$('rateInput').value='384';$('rateInput').dispatchEvent(new Event('input'))");
-            await Wait("two 192 KB/s shares", "$('rateEstimate').textContent.includes('192 KB/s')");
+            await Wait("one active transfer can use the full 384 KB/s, two share",
+                "$('rateEstimate').textContent.includes('384 KB/s') && $('rateEstimate').textContent.includes('192 KB/s')");
             await Snapshot("bandwidth");
             await ClickUI("#rateApply");
             await Wait("bandwidth saved", "JSON.parse(localStorage.preferences).rateKiB===384 && prefs.concurrency===2");
@@ -43,7 +75,7 @@ namespace YQDesktop
             await Script("$('rateSlots').value='1';$('rateInput').value='1024';$('rateInput').dispatchEvent(new Event('input'))");
             await ClickUI("#rateApply");
             await Wait("next grant honors pin and new limit", "queueRow(5)?.status==='downloading' && queueRow(4)?.status==='queued' && queueRow(3)?.status==='paused'",35);
-            if (timer.Elapsed.TotalSeconds<9) throw new Exception("Active slots exceeded the original media budget");
+            if (timer.Elapsed.TotalSeconds<4) throw new Exception("Active slots exceeded the increased media budget");
             await Script("lane(3).querySelector('.itemToggle').click()");
             await Wait("all five files saved", "model.state.status==='done' && model.state.completed===5",48);
             string folder=Path.Combine(Program.Profile,"队列样例");
@@ -76,7 +108,12 @@ namespace YQDesktop
                 paint();
                 const pinned=list.firstElementChild===second && second.dataset.priority==='true';
                 paint('pausing');
+                const lockChanges=new MutationObserver(()=>{});
+                lockChanges.observe(row(2),{subtree:true,childList:true,characterData:true});
                 const locked=row(2).querySelector('.itemToggle').disabled;
+                paint();
+                const unlock=!row(2).querySelector('.itemToggle').disabled && !lockChanges.takeRecords().length;
+                lockChanges.disconnect();
                 Object.assign(items[0],{status:'failed',imageCount:3,missing:[1,3]});
                 paint();
                 items[0].missing=[2];
@@ -87,7 +124,7 @@ namespace YQDesktop
                 paint();
                 const removed=!second.isConnected && list.children.length===50 && row(1).querySelector('progress').value===50;
                 list.replaceChildren();
-                return writes===0 && advanced && pinned && locked && changed && removed || {writes,advanced,pinned,locked,changed,removed};
+                return writes===0 && advanced && pinned && locked && unlock && changed && removed || {writes,advanced,pinned,locked,unlock,changed,removed};
             })()");
             if (result != "true") throw new Exception("Unexpected queue repaint: " + result);
             Log("OK  progress leaves unchanged rows alone and updates priority, pause and image retries");
@@ -97,6 +134,53 @@ namespace YQDesktop
         {
             await Script(@"$('historyRows').firstElementChild.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:500,clientY:180}))");
             await ClickUI("#historyMenu [data-act='" + action + "']");
+        }
+
+        private async Task CheckPlayMode(string action, string expected)
+        {
+            Environment.SetEnvironmentVariable("YQ_TEST_PLAY_METHOD",null);
+            await Script("note()");
+            await HistoryCommand(action);
+            await Wait("verified launch via "+action, "$('note').textContent.includes('已请求播放器打开文件')");
+            if (Environment.GetEnvironmentVariable("YQ_TEST_PLAY_METHOD")!=expected || testHistoryAction!="historyPlay")
+                throw new Exception("Playback method was not preserved");
+        }
+
+        private async Task TestHistoryPlayer()
+        {
+            string path=Path.Combine(Program.Profile,"本地播放器.exe");
+            string other=Path.Combine(Program.Profile,"临时播放器.exe");
+            if (phase=="local-history")
+            {
+                await CheckPlayMode("Play","system");
+                File.Copy(Environment.GetEnvironmentVariable("YQ_TEST_ENGINE"),path);
+                Environment.SetEnvironmentVariable("YQ_TEST_PLAYER",path);
+                await Script("post('playerSelect')");
+                await Wait("persistent selection", "!$('playerReset').hidden && $('playerName').textContent==='本地播放器.exe'");
+                await CheckPlayMode("Play",Path.GetFileName(path));
+                return;
+            }
+            await Wait("player survives restart","!$('playerReset').hidden && $('playerName').textContent==='本地播放器.exe'");
+            File.Copy(path,other);
+            Environment.SetEnvironmentVariable("YQ_TEST_PLAYER",other);
+            await CheckPlayMode("Once",Path.GetFileName(other));
+            await CheckPlayMode("System","system");
+            await CheckPlayMode("Play",Path.GetFileName(path));
+            if (LocalPlayer.Load(Program.Profile).Name!=Path.GetFileName(path))
+                throw new Exception("One-off player selection changed the profile");
+            File.Move(path,path+".moved");
+            Environment.SetEnvironmentVariable("YQ_TEST_PLAY_METHOD",null);
+            await HistoryCommand("Play");
+            await Wait("no unrequested fallback on missing program", "historyReady() && $('note').textContent.includes('所选播放器已移动')");
+            if (Environment.GetEnvironmentVariable("YQ_TEST_PLAY_METHOD")!=null)
+                throw new Exception("Unexpected playback fallback");
+            await HistoryCommand("Advice");
+            await Wait("playback advice", "$('playbackAdvice').open && $('playbackInfo').innerText.length>20");
+            await Snapshot("playback-advice");
+            await ClickUI("#playbackClose");
+            await Script("post('playerReset')");
+            await Wait("reset to shell", "$('playerReset').hidden && $('playerName').textContent==='系统默认播放器'");
+            if (LocalPlayer.Load(Program.Profile)!=null) throw new Exception("Reset player persisted");
         }
 
         private async Task TestDownloadHistory()
@@ -124,6 +208,7 @@ namespace YQDesktop
             await Script("filterLocal('shoreline 140');$('historyPlatform').value='127.0.0.1';$('historyType').value='video';$('historyType').dispatchEvent(new Event('change'))");
             await Wait("combined history search", "historyReady() && currentRecord().title.includes('Shoreline') && currentRecord().path.includes('历史样例')");
             await Wait("completed metadata", "currentRecord().date>0 && currentRecord().size>0 && currentRecord().canSearch && currentRecord().canRelink && currentRecord().state==='saved'");
+            await TestHistoryPlayer();
             if (phase == "local-history") return;
             string folder = Path.Combine(Program.Profile, "历史样例");
             string[] saved = Directory.GetFiles(folder,"*.mp4",SearchOption.AllDirectories);

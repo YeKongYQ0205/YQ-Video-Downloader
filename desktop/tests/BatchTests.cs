@@ -44,7 +44,8 @@ namespace YQDesktop
                 !$('openFolder') && $('openBatch').title===model.state.folder && $('openBatch').closest('.stats') &&
                 $('openBatch').getBoundingClientRect().left>$('stage').getBoundingClientRect().right");
             await Script("document.dispatchEvent(new KeyboardEvent('keydown',{key:',',ctrlKey:true,cancelable:true}))");
-            await Wait("keyboard opens manager settings", "model.side && !$('downloadOptions').hidden");
+            await Wait("keyboard opens general settings", "model.side && !$('generalOptions').hidden");
+            await ClickUI("#downloadTab");
         }
 
         // All transfers in this scenario run the production pipeline on local HTTP

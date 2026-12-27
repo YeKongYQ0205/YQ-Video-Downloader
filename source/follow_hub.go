@@ -106,7 +106,7 @@ func (h *followHub) folderChoice(req request, choice folderResult) view {
 		v.Message = "关注列表已变化，请刷新。"
 		return v
 	}
-	if choice.folder != "" && (h.paths.prepareRoot(choice.folder) != nil || storagePath(choice.folder) != nil) {
+	if choice.err == errFolderUnavailable || choice.folder != "" && !h.paths.safeRoot(choice.folder) {
 		v.Message = "无法使用此文件夹，请重新选择。"
 		return v
 	}
@@ -346,11 +346,14 @@ func (h *followHub) observe(rooms map[string]followRoom, now int64) {
 		}
 		prior := h.book.rule(h.owner, mid)
 		r, start := prior.observe(s)
-		if s.State != "online" && s.State != "offline" && s.State != "absent" {
-			// Keep the active task addressable even when its public status fails.
-			// key() still requires a new, positively identified online session.
+		if s.State != "online" && s.State != "offline" {
+			// A missing entry can be temporary. Retain the verified session
+			// for manual stops only. key() still requires an online response.
 			prev := h.rooms[mid]
-			s.Room, s.Start, s.Title, s.Cover = prev.Room, prev.Start, prev.Title, prev.Cover
+			s.Room, s.Start = prev.Room, prev.Start
+			if s.State != "absent" {
+				s.Title, s.Cover = prev.Title, prev.Cover
+			}
 		}
 		h.rooms[mid] = s
 		changed = append(changed, mid)

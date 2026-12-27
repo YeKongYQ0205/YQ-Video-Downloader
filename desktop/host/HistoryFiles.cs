@@ -10,13 +10,45 @@ namespace YQDesktop
     internal sealed partial class DesktopWindow
     {
         private static readonly HashSet<string> MediaExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".flv", ".avi", ".mpg", ".mpeg", ".wmv", ".3gp", ".ogv", ".ts", ".m4a", ".mp3" };
+        { ".mp4", ".m4v", ".webm", ".mkv", ".mov", ".flv", ".avi", ".mpg", ".mpeg", ".wmv", ".3gp", ".ogv", ".ts", ".m4a", ".mp3", ".flac", ".wav", ".opus", ".ogg", ".mka", ".aac", ".ac3", ".eac3" };
         private static readonly HashSet<string> AttachmentExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".srt", ".txt" };
+        { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".srt", ".txt", ".ass", ".xml", ".json" };
+
+        internal static bool CanOpenExtension(string extension, bool locate)
+        {
+            return MediaExtensions.Contains(extension) || (locate && AttachmentExtensions.Contains(extension));
+        }
 
 #if UITEST
         private string pickedTestFile, testHistoryAction, testHistoryValue;
 #endif
+
+        // The history page submits one operation at a time. These writes
+        // have no resumable batch, so hold the exit guard until its own reply.
+        private string historyWriteAction;
+        private int historyWriteTicket;
+        private bool HistoryWriting { get { return historyWriteAction != null; } }
+        private const string HistoryWait = "请等待附件保存或本地记录更新完成。";
+
+        private bool ProtectHistoryExit()
+        {
+            if (!HistoryWriting) return false;
+            Note(HistoryWait);
+            return true;
+        }
+
+        private void SendHistoryWrite(Dictionary<string,object> data, string action, string raw)
+        {
+            if (SearchClosing || HistoryWriting)
+                RejectCommand(data,action,SearchClosing ? "请先完成退出确认。" : HistoryWait);
+            else if (engine == null || blocked || retiring || !engine.Send(raw))
+                RejectCommand(data,action,"引擎未连接或操作繁忙，请稍后重试。");
+            else
+            {
+                historyWriteAction = action;
+                historyWriteTicket = SearchNumber(data,"ticket");
+            }
+        }
 
         // The embedded page supplies a receipt ID only. A path may enter
         // the engine from this native picker, never from a page message.
@@ -27,6 +59,11 @@ namespace YQDesktop
             if (record == null || !Regex.IsMatch(record, @"\A[a-f0-9]{64}\z") ||
                 !data.TryGetValue("ticket", out value) || !(value is int)) return;
             int ticket = (int)value;
+            if (SearchClosing || HistoryWriting)
+            {
+                RejectCommand(data,"historyRelink",SearchClosing ? "请先完成退出确认。" : HistoryWait);
+                return;
+            }
             string path = null;
             if (!picking && engine != null && !blocked)
             {
@@ -45,7 +82,7 @@ namespace YQDesktop
                         picker.Multiselect = false;
                         picker.RestoreDirectory = true;
                         picker.DereferenceLinks = false;
-                        picker.Filter = "视频和音频|*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.flv;*.avi;*.mpg;*.mpeg;*.wmv;*.3gp;*.ogv;*.ts;*.m4a;*.mp3";
+                        picker.Filter = "视频和音频|*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.flv;*.avi;*.mpg;*.mpeg;*.wmv;*.3gp;*.ogv;*.ts;*.m4a;*.mp3;*.flac;*.wav;*.opus;*.ogg;*.mka;*.aac;*.ac3;*.eac3";
                         if (picker.ShowDialog(this) == DialogResult.OK) path = picker.FileName;
                     }
 #endif
@@ -62,18 +99,19 @@ namespace YQDesktop
                 Send(new { status = "historyResult", reply = "historyRelink", record, ticket, cancelled = true });
                 return;
             }
-            if (engine == null || !engine.Send(json.Serialize(new { action = "historyRelink", record, ticket, pickedFile = path })))
-                Send(new { status = "historyResult", reply = "historyRelink", record, ticket, message = "未连接下载引擎，请重新连接后再试。" });
+            SendHistoryWrite(data,"historyRelink",json.Serialize(new { action = "historyRelink", record, ticket, pickedFile = path }));
         }
 
         // Only the engine can issue this reply after checking the stored
         // receipt. Do not expose a general shell or clipboard command.
         private void HistoryResult(Dictionary<string, object> data, string raw)
         {
+            string action = BiliSpace.Field(data, "reply");
+            if (HistoryWriting && action == historyWriteAction && SearchNumber(data,"ticket") == historyWriteTicket)
+                historyWriteAction = null;
             string value = BiliSpace.Field(data, "nativeValue");
             if (string.IsNullOrEmpty(value)) { Post(raw); return; }
             data.Remove("nativeValue");
-            string action = BiliSpace.Field(data, "reply");
             try
             {
                 if (action == "historyCopy")
@@ -91,19 +129,19 @@ namespace YQDesktop
                 {
                     bool locate = action == "historyLocate";
                     string ext = Path.GetExtension(value);
-                    if ((!locate && action != "historyPlay") || !Path.IsPathRooted(value) ||
+                    if (!locate || !Path.IsPathRooted(value) ||
                         value.IndexOfAny(new[] { '"', '\r', '\n', '\0' }) >= 0 ||
                         !string.Equals(Path.GetFullPath(value), value, StringComparison.OrdinalIgnoreCase) ||
-                        (!MediaExtensions.Contains(ext) && !(locate && AttachmentExtensions.Contains(ext))) ||
+                        !CanOpenExtension(ext,locate) ||
                         !File.Exists(value) || (File.GetAttributes(value) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                         throw new InvalidDataException();
 #if UITEST
                     testHistoryAction = action; testHistoryValue = value;
 #else
-                    var start = locate ? new ProcessStartInfo {
+                    var start = new ProcessStartInfo {
                         FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
                         Arguments = "/select,\"" + value + "\"", UseShellExecute = false
-                    } : new ProcessStartInfo { FileName = value, Verb = "open", UseShellExecute = true };
+                    };
                     using (Process launched = Process.Start(start)) { }
 #endif
                 }

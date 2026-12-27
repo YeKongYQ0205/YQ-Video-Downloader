@@ -2,9 +2,11 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 namespace YQDesktop
 {
@@ -22,7 +24,7 @@ namespace YQDesktop
         private readonly Action disconnected;
         private readonly Task reader;
         private readonly Task writer;
-        private int closing;
+        private int closing, failed;
         internal int ProcessId { get { return process.Id; } }
 
         internal Engine(string bin, IntPtr owner, Action<string> frame, Action disconnected)
@@ -55,28 +57,54 @@ namespace YQDesktop
 
         internal bool Send(string json, bool gallery = false)
         {
+            if (Volatile.Read(ref closing) != 0 || Volatile.Read(ref failed) != 0) return false;
             byte[] body = Utf8.GetBytes(json);
-            if (body.Length == 0 || body.Length > (gallery ? MaxGalleryFrame : MaxRequest) || commands.IsAddingCompleted) return false;
+            if (body.Length == 0 || body.Length > (gallery ? MaxGalleryFrame : MaxRequest)) return false;
             try { return commands.TryAdd(body); }
             catch (InvalidOperationException) { return false; }
+        }
+
+        // The engine can close stdin while stdout remains open. Either end
+        // failing stops new commands and raises one disconnect for this process.
+        private void DisconnectOnce()
+        {
+            if (Interlocked.Exchange(ref failed, 1) != 0 || Volatile.Read(ref closing) != 0) return;
+            commands.CompleteAdding();
+            disconnected();
+        }
+
+        // .NET Framework FileStream silently accepts ERROR_NO_DATA when the
+        // child closes stdin. Check the synchronous pipe write itself.
+        [DllImport("kernel32.dll")]
+        private static extern bool WriteFile(SafeFileHandle pipe, byte[] data, int size, out int written, IntPtr overlapped);
+
+        private static bool WritePart(SafeFileHandle pipe, byte[] data)
+        {
+            int written;
+            return WriteFile(pipe, data, data.Length, out written, IntPtr.Zero) && written == data.Length;
         }
 
         private void WriteLoop()
         {
             try
             {
-                using (var pipe = new BinaryWriter(process.StandardInput.BaseStream, Utf8))
+                using (var input = process.StandardInput.BaseStream)
                 {
+                    var pipe = input as FileStream;
+                    if (pipe == null) { DisconnectOnce(); return; }
+                    var handle = pipe.SafeFileHandle;
                     foreach (byte[] data in commands.GetConsumingEnumerable())
                     {
-                        pipe.Write(data.Length);
-                        pipe.Write(data);
-                        pipe.Flush();
+                        if (!WritePart(handle, BitConverter.GetBytes(data.Length)) || !WritePart(handle, data))
+                        {
+                            DisconnectOnce();
+                            break;
+                        }
                     }
                 }
             }
-            catch (IOException) { }
-            catch (InvalidOperationException) { }
+            catch (IOException) { DisconnectOnce(); }
+            catch (InvalidOperationException) { DisconnectOnce(); }
         }
 
         private void ReadLoop()
@@ -98,11 +126,21 @@ namespace YQDesktop
             catch (IOException) { }
             catch (InvalidOperationException) { }
             catch (DecoderFallbackException) { }
-            finally
+            finally { DisconnectOnce(); }
+        }
+
+        internal bool ExitedOnDispose { get; private set; }
+        internal bool HasExited
+        {
+            get
             {
-                if (Volatile.Read(ref closing) == 0) disconnected();
+                try { return process.HasExited; }
+                catch (InvalidOperationException) { return false; }
+                catch (System.ComponentModel.Win32Exception) { return false; }
             }
         }
+
+        internal void EndCommands() { commands.CompleteAdding(); }
 
         public void Dispose()
         {
@@ -125,6 +163,7 @@ namespace YQDesktop
                 if (Task.WaitAll(new[] { reader, writer }, 1500)) commands.Dispose();
             }
             catch (AggregateException) { }
+            ExitedOnDispose=HasExited;
             process.Dispose();
         }
     }

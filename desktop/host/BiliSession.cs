@@ -43,7 +43,7 @@ namespace YQDesktop
             Send(new { status = "biliSession", enabled = bili != null, access, account = biliAccount });
         }
 
-        private async void CheckBili()
+        private async void CheckBili(int rebuildsLeft = 2)
         {
             var session = bili;
             int check = ++statusCheck;
@@ -63,9 +63,17 @@ namespace YQDesktop
             // confirmed guest session or a disabled account.
             if (biliAccess == "unknown")
             {
+                if (!session.Initialized && rebuildsLeft == 0) return;
                 await Task.Delay(60000);
-                if (!closing && session == bili && check == statusCheck &&
-                    biliAccess == "unknown" && !signingOut && qrView == null) CheckBili();
+                if (closing || session != bili || check != statusCheck ||
+                    biliAccess != "unknown" || signingOut || qrView != null) return;
+                if (session.Initialized) { CheckBili(); return; }
+                // A failed initialization task cannot become a usable view.
+                // Recreate only that view, using the existing account profile.
+                try { bili = new BiliSession(this); }
+                catch (Exception) { return; }
+                session.Dispose();
+                CheckBili(rebuildsLeft - 1);
             }
         }
 
@@ -110,6 +118,7 @@ namespace YQDesktop
         private readonly Dictionary<string, string> spaceReads = new Dictionary<string, string>();
         private readonly Task<CoreWebView2> ready;
         private bool disposed;
+        internal bool Initialized { get { return ready.Status == TaskStatus.RanToCompletion && ready.Result != null; } }
 
         internal BiliSession(Form owner)
         {

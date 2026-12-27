@@ -18,9 +18,10 @@ foreach ($rendition in @('low','high')) {
     & "$Tools\ffmpeg.exe" -nostdin -loglevel error -i $sample -t 2 -vf "scale=-2:$height" -c:v libopenh264 -b:v $bitrate -c:a aac -f mpegts "$profile\$rendition.ts"
     if ($LASTEXITCODE -ne 0) { throw "Could not create the $rendition rendition" }
 }
-$focused = !$Online -and $env:YQ_UI_CASE -in 'layout','media','tracks','plan','drops','folders','batch-folders','login','login-live','space','space-live','douyin','douyin-works','douyin-embedded','douyin-timer','douyin-live','douyin-resume','multi','destination'
+$focused = !$Online -and $env:YQ_UI_CASE -in 'faults','diagnostics','layout','media','tracks','plan','drops','folders','batch-folders','login','login-live','space','space-live','douyin','douyin-works','douyin-embedded','douyin-timer','douyin-live','douyin-resume','multi','destination'
 $steps = if ($Online) { "online-$Online" }
-    elseif ($SearchOnly -or $env:YQ_UI_CASE -eq 'search') { 'search-queue','search-restart','search-final' }
+    elseif ($SearchOnly -or $env:YQ_UI_CASE -eq 'search') { 'search-queue','search-restart','search-final','search-picks','search-verify','search-cleared' }
+    elseif ($env:YQ_UI_CASE -eq 'faults') { 'runtime-missing','profile-denied','runtime-unavailable','startup-timeout','renderer-exit','engine-offline' }
     elseif ($env:YQ_UI_CASE -eq 'resolution') { 'resolution' }
     elseif ($env:YQ_UI_CASE -eq 'douyin-resume') { 'douyin-pause','douyin-resume' }
     elseif ($env:YQ_UI_CASE -eq 'douyin-record') { 'douyin-record' }
@@ -32,12 +33,24 @@ $steps = if ($Online) { "online-$Online" }
     elseif ($env:YQ_UI_CASE -eq 'episodes') { 'episodes' }
     elseif ($env:YQ_UI_CASE -eq 'history') { 'local-history','history-restart' }
     elseif ($env:YQ_UI_CASE -eq 'queue-v14') { 'queue-v14' }
+    elseif ($env:YQ_UI_CASE -eq 'recovery') { 'recovery' }
     elseif ($focused) { $env:YQ_UI_CASE }
     else { 'first','restart','douyin','douyin-pause','douyin-resume','multi','multi-restart','plan','media','tracks','destination','destination-restart','space','space-migrate','space-restart','episodes','local-history','history-restart','queue-v14','douyin-works','douyin-record','follow-live','follow-restart','douyin-embedded' }
-if ($steps -contains 'first') { $steps += 'resolution' }
+if ($steps -contains 'first') { $steps += 'resolution','recovery' }
 if ($steps -contains 'douyin-record' -or $steps -contains 'douyin-timer' -or $steps -contains 'douyin-embedded') {
     & "$Tools\ffmpeg.exe" -nostdin -v error -f lavfi -i 'testsrc2=s=480x270:r=18:duration=8' -f lavfi -i 'anullsrc=sample_rate=44100:channel_layout=stereo:duration=8' -c:v libopenh264 -b:v 580k -threads 2 -c:a aac -shortest "$profile\live-fixture.mp4"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot generate live fixture' }
+}
+if ($steps -contains 'search-picks') {
+    New-Item -ItemType Directory -Path "$profile\dash" | Out-Null
+    Push-Location -LiteralPath "$profile\dash"
+    try {
+        & "$Tools\ffmpeg.exe" -nostdin -v error -f lavfi -i 'testsrc2=size=640x360:rate=24:duration=3' `
+            -f lavfi -i 'sine=frequency=320:sample_rate=32000:duration=3' -f lavfi -i 'sine=frequency=880:sample_rate=48000:duration=3' `
+            -map 0:v -map 0:v -map 1:a -map 2:a -c:v libopenh264 -b:v:0 800k -b:v:1 250k -filter:v:1 scale=320:180 `
+            -c:a aac -b:a:0 64k -b:a:1 192k -ac 2 -f dash -adaptation_sets 'id=0,streams=v id=1,streams=a' tracks.mpd
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot generate the selection fixture' }
+    } finally { Pop-Location }
 }
 if ($steps -contains 'tracks' -or $steps -contains 'resolution') {
     # Distinct sample rates identify each source even after a lossless remux.
@@ -61,11 +74,28 @@ foreach ($step in $steps) {
         Rename-Item -LiteralPath "$profile\startup-theme.txt" -NewName 'startup-theme-before-migration.txt'
     }
     $env:YQ_TEST_PHASE = $step
-    $process = Start-Process -FilePath $Exe -WindowStyle Hidden -WorkingDirectory $dir -PassThru
+    $testExe=$Exe
+    if($step -eq 'runtime-missing'){
+        $testExe=Join-Path $profile 'without-runtime.exe'
+        Copy-Item -LiteralPath $Exe -Destination $testExe
+    }
+    if($step -eq 'engine-offline'){
+        $env:YQ_TEST_RECONNECT=$env:YQ_TEST_ENGINE
+        $env:YQ_TEST_ENGINE=Join-Path $profile 'absent-engine.exe'
+    }
+    $process = Start-Process -FilePath $testExe -WindowStyle Hidden -WorkingDirectory $dir -PassThru
     $limit = if ($Online -eq 'previous') { 660000 } elseif ($step -in 'tracks','douyin-timer','douyin-live','douyin-embedded') { 260000 } else { 170000 }
     if (!$process.WaitForExit($limit)) {
         [void]$process.CloseMainWindow()
         throw "Desktop $step timed out, check $profile"
+    }
+    if ($step -in 'runtime-missing','profile-denied','runtime-unavailable','startup-timeout','renderer-exit'){
+        $report=Join-Path $profile 'startup-error.txt'
+        $safe=Get-Content -LiteralPath $report -Raw -Encoding UTF8
+        if($process.ExitCode -ne 1 -or !$safe.Contains($step) -or $safe -match 'https?:|[a-z]:\\|\\\\|@|\.exe|\.dll'){throw "Invalid native diagnostic for $step"}
+        Rename-Item -LiteralPath $report -NewName "$step.report.txt"
+        Write-Host "OK  $step isolated failure handled without showing raw errors"
+        continue
     }
     if (Test-Path -LiteralPath "$profile\startup-error.txt") { throw (Get-Content -LiteralPath "$profile\startup-error.txt" -Raw) }
     $report = Join-Path $profile "$step.txt"
@@ -77,10 +107,19 @@ foreach ($step in $steps) {
 }
 if ($steps -contains 'search-queue') {
     $saved = @(Get-ChildItem -LiteralPath "$profile\保存位置" -File -Filter '*.mp4' -Recurse)
-    if ($saved.Count -ne 1 -or (Get-FileHash -LiteralPath $saved[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sample).Hash) {
+    $direct=@($saved | Where-Object Name -NotLike 'pick-*')
+    $picked=@($saved | Where-Object Name -Like 'pick-*')
+    if ($direct.Count -ne 1 -or (Get-FileHash -LiteralPath $direct[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sample).Hash) {
         throw 'Restoring a saved search must download just the selected media and preserve the original bytes.'
     }
-    Write-Host 'Verified background searches, partial results on stop and exit, restart, retention and selective download.'
+    if ($picked.Count -ne 1) { throw 'Expected one selected rendition' }
+    $media=& "$Tools\ffprobe.exe" -v error -show_entries stream=codec_type,height,sample_rate -of json $picked[0].FullName | ConvertFrom-Json
+    $video=@($media.streams | Where-Object codec_type -eq 'video')
+    $audio=@($media.streams | Where-Object codec_type -eq 'audio')
+    if ($LASTEXITCODE -or $video.Count -ne 1 -or $video[0].height -ne 180 -or $audio.Count -ne 1 -or $audio[0].sample_rate -ne '32000') {
+        throw 'Restored download did not match the chosen video and audio tracks.'
+    }
+    Write-Host 'Verified queue recovery, retention, explicit clearing and selective download with 180p video and 32 kHz audio.'
     return
 }
 function Assert-NoCheckpoints {
@@ -193,7 +232,17 @@ if ($steps -contains 'douyin-timer') {
         Write-Host "Decoded $frames frames, duration $($probe.format.duration) s."
     }
 }
-if ($Online -or $focused -or $env:YQ_UI_CASE -in 'resolution','episodes','history','queue-v14','douyin-record','douyin-gallery','follow-live') { return }
+if ($steps -contains 'recovery') {
+    $ranges=@(Get-Content -LiteralPath "$profile\recovery-ranges.txt" | Where-Object { $_ })
+    $completed=@(Get-ChildItem -LiteralPath "$profile\恢复测试" -File -Filter '*.mp4' -Recurse)
+    $offset=[long](Get-Content -LiteralPath "$profile\partial-recovery.txt" -Raw)
+    if ($offset -lt 458752 -or $offset -gt 524288 -or $ranges.Count -ne 1 -or $ranges[0] -notlike "bytes=$offset-*" -or $completed.Count -ne 1 -or
+        (Get-FileHash -LiteralPath $completed[0].FullName).Hash -ne (Get-FileHash -LiteralPath $sample).Hash) {
+        throw 'Recovery must use the original prefix exactly once and produce the original hash.'
+    }
+    Write-Host "Verified HTTP recovery from byte $offset, live rate adjustment and identical final SHA-256."
+}
+if ($Online -or $focused -or $env:YQ_UI_CASE -in 'resolution','episodes','history','queue-v14','recovery','douyin-record','douyin-gallery','follow-live') { return }
 $files = @(Get-ChildItem -LiteralPath "$profile\保存位置" -File -Filter '*.mp4' -Recurse)
 if ($files.Count -ne 3) { throw "Expected exactly 3 saved videos, got $($files.Count)" }
 $verified = 0

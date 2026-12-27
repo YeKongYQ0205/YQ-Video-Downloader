@@ -433,3 +433,69 @@ func TestHistorySafeSourcesAndPageLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestPlayRejectsSameLengthAndTimestampReplacement(t *testing.T) {
+	p, _, _, _ := exampleEdition(t)
+	h := p.history()
+	rows, _ := h.read()
+	f := &rows[0].File
+	sum := sha256.Sum256([]byte("fixture media"))
+	f.Hash = hex.EncodeToString(sum[:])
+	if saveJSON(h.path, rows) != nil {
+		t.Fatal("fixture")
+	}
+	path := filepath.Join(rows[0].dir(), f.Name)
+	r := request{Action: "historyPlay", Record: rows[0].recordID()}
+	if v := h.perform(t.Context(), r); v.NativeValue != path {
+		t.Fatal("intact file rejected")
+	}
+	ts := time.Unix(0, f.Modified)
+	if os.WriteFile(path, []byte("wrong content"), 0600) != nil || os.Chtimes(path, ts, ts) != nil {
+		t.Fatal("replace")
+	}
+	if v := h.perform(t.Context(), r); v.NativeValue != "" || v.Message == "" {
+		t.Fatal("started playback for replaced content")
+	}
+}
+
+func TestHistoryPageRechecksFolderAndVolumeAfterReconnection(t *testing.T) {
+	p, b, _, _ := exampleEdition(t)
+	h := p.history()
+	old, err := h.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := old[0]
+	second := first.clone()
+	second.Receipt = strings.Repeat("d", 64)
+	second.CompletedAt = first.CompletedAt - 1
+	second.Volume = first.Volume ^ 1
+	if second.Volume == 0 {
+		second.Volume = 2
+	}
+	if err = saveJSON(h.path, []historyEntry{first, second}); err != nil {
+		t.Fatal(err)
+	}
+	assertRows := func(expected string) {
+		t.Helper()
+		page, err := h.list(historyFilter{}, 1)
+		if err != nil || len(page.Rows) != 2 || page.Rows[0].State != expected || page.Rows[1].State != "unverified" || page.Rows[0].Record != first.recordID() {
+			t.Fatal("folder or volume incorrectly reused", page, err)
+		}
+	}
+	assertRows("saved")
+	dir := p.out(b)
+	if err = os.Rename(dir, dir+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	assertRows("missing")
+	if err = os.Rename(dir+"-away", dir); err != nil {
+		t.Fatal(err)
+	}
+	assertRows("saved")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := h.perform(ctx, request{Action: "historyList"}); got.History != nil || got.Message == "" {
+		t.Fatal("history lookup ignored cancellation")
+	}
+}
