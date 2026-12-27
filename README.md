@@ -2,7 +2,7 @@
 
 批量下载哔哩哔哩视频、番剧和抖音视频、图文，也能同时录制多个直播间。粘贴链接即可选集、调画质，或单独保存音频和附件。
 
-**[下载 v2.2.0 安装版](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v2.2.0/YQVideoDownloader-Setup-2.2.0-x64.exe)** · **[下载便携版 ZIP](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v2.2.0/YQ-VideoBatch-Desktop-2.2.0-win-x64.zip)** · [在线安装助手](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/YQVideoDownloader-Download.exe) · [更新说明](docs/releases/v2.2.0.md) · [界面预览](#界面预览)
+**[下载 v2.2.0 安装版](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v2.2.0/YQVideoDownloader-Setup-2.2.0-x64.exe)** · [在线安装助手](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/YQVideoDownloader-Download.exe) · [更新说明](docs/releases/v2.2.0.md) · [界面预览](#界面预览)
 
 **v2.2.0 正式版**　重启后接着检索，保留选集和画质。一次勾选就能同时保存有声视频和独立音频，也可以将字幕、弹幕放进 MKV。下载中可调总限速，断网后自动重试。这次还改进了异常退出后的续传、附件补存和直播分段保存。
 
@@ -10,9 +10,9 @@
 
 首次使用推荐完整安装包。在线安装助手会下载并校验最新正式版。旧正式版用户可在「设置 → 关于软件」检查更新，或从托盘退出后直接覆盖安装，无需先卸载。
 
-便携版请完整解压到新目录，保留 `runtime` 文件夹，再运行 `YQ视频下载器.exe`。两种版本共用当前 Windows 用户的设置、任务和历史。想继续用便携版，请下载新版 ZIP，软件内的在线更新会安装到本机。
+发布页中的 `Source code` 是给开发者使用的源码压缩包。要运行软件，请选择完整安装包或在线安装助手。
 
-安装包适用于支持 x64 应用的 Windows 11（系统内部版本 22000 或更高）。桌面版需要 .NET Framework 4.8 或更高版本和 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。更新清单已签名，安装包未做 Windows 代码签名，系统可能显示「未知发布者」。[安装要求](desktop/README.md#构建主程序) · [SHA-256 校验值](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/latest/download/SHA256SUMS.txt)
+安装包适用于支持 x64 应用的 Windows 11（系统内部版本 22000 或更高）。桌面版需要 .NET Framework 4.8 或更高版本和 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)。更新清单已签名，安装包未做 Windows 代码签名，系统可能显示「未知发布者」。[安装要求](desktop/README.md#构建主程序) · [SHA-256 校验值](docs/releases/v2.2.0.md#下载文件校验)
 
 ## 主要功能
 
@@ -56,4 +56,4 @@
 | **抖音视频与图文** | **直播录制** |
 | ![同一批次中选择抖音视频和图文](docs/screenshots/downloads.png) | ![为不同直播间选择画质、分段时长和停止方式](docs/screenshots/presets.png) |
 
-[使用说明](desktop/使用说明.txt) · [版本记录](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases) · [v2.2.0 源码](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases/download/v2.2.0/YQVideoDownloader-Source-2.2.0.zip) · [构建指南](desktop/README.md) · [问题反馈](https://github.com/YeKongYQ0205/YQ-Video-Downloader/issues)
+[使用说明](desktop/使用说明.txt) · [版本记录](https://github.com/YeKongYQ0205/YQ-Video-Downloader/releases) · [v2.2.0 源码](https://github.com/YeKongYQ0205/YQ-Video-Downloader/archive/refs/tags/v2.2.0.zip) · [构建指南](desktop/README.md) · [问题反馈](https://github.com/YeKongYQ0205/YQ-Video-Downloader/issues)
